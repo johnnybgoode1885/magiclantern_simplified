@@ -198,10 +198,10 @@ void refresh_yuv_from_rgb(void)
     uint32_t *rgb_data = NULL;
 
 #ifdef CONFIG_5D4
-    /*
-     * 5D4: reacquire Canon's current MARV before every RGBA refresh.
-     * The surface may change during LiveView / GUI transitions.
-     */
+    /* Canon takes this semaphore before submitting its XIMR composition. */
+    struct semaphore *sem = winsys_sem;
+    if (!b || !sem || take_semaphore(sem, 50) != 0)
+        return;
     rgb_vram_preinit();
 #endif
 
@@ -211,6 +211,9 @@ void refresh_yuv_from_rgb(void)
     }
     else
     {
+#ifdef CONFIG_5D4
+        give_semaphore(sem);
+#endif
         DryosDebugMsg(0, 15, "rgb_vram_info/bitmap_data was NULL, can't refresh OSD");
         return;
     }
@@ -267,7 +270,10 @@ void refresh_yuv_from_rgb(void)
 #endif
 
     // trigger Ximr to render to OSD from RGB buffer
-#ifdef CONFIG_DIGIC_VI
+#if defined(CONFIG_5D4)
+    XimrExe((void *)XIMR_CONTEXT);
+    give_semaphore(sem);
+#elif defined(CONFIG_DIGIC_VI)
     XimrExe((void *)XIMR_CONTEXT);
 #else
     take_semaphore(winsys_sem, 0);
@@ -279,10 +285,20 @@ void refresh_yuv_from_rgb(void)
 
 void rgba_buffer_clear()
 {
+#ifdef CONFIG_5D4
+    struct semaphore *sem = winsys_sem;
+    if (!sem || take_semaphore(sem, 50) != 0)
+        return;
+    uint8_t *bitmap = rgb_vram_preinit();
+    if (bitmap)
+        bzero32(bitmap, BMP_VRAM_SIZE * 4);
+    give_semaphore(sem);
+#else
     if (rgb_vram_info == NULL || rgb_vram_info->bitmap_data == NULL)
         return;
 
     bzero32(rgb_vram_info->bitmap_data, BMP_VRAM_SIZE*4);
+#endif
 }
 
 #if defined(CONFIG_INSTALLER)
@@ -1481,8 +1497,11 @@ void bmp_zoom(uint8_t* dst, uint8_t* src, int x0, int y0, int denx, int deny)
 void *bmp_lock = NULL;
 
 
-static void bmp_init(void* unused)
+void bmp_init(void* unused)
 {
+    if (bmp_lock)
+        return;
+
     bmp_lock = CreateRecursiveLock(NULL);
     ASSERT(bmp_lock)
     bvram_mirror_init();

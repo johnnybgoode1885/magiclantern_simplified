@@ -61,6 +61,7 @@ int ml_started = 0; // 1 after ML is fully loaded
 int ml_gui_initialized = 0; // 1 after gui_main_task is started 
 struct task *first_task = 0; // first item in the array of task structs
 
+
 /**
  * Called by DryOS when it is dispatching (or creating?)
  * a new task.
@@ -405,6 +406,47 @@ static void led_fade(int arg1, void * on)
     }
 }
 
+#ifdef CONFIG_5D4
+extern void bmp_init(void *unused);
+static int startup_message_width;
+static int startup_message_done;
+
+static void show_startup_message(void *unused)
+{
+    const uint32_t font = FONT(FONT_MED, COLOR_WHITE, COLOR_BLACK);
+
+    while (1)
+    {
+        AcquireRecursiveLock(bmp_lock, 0);
+        if (startup_message_done)
+        {
+            ReleaseRecursiveLock(bmp_lock);
+            return;
+        }
+        if (DISPLAY_IS_ON)
+        {
+            startup_message_width = bmp_printf(font, 24, 40, "Magic Lantern loading...");
+            refresh_yuv_from_rgb();
+        }
+        ReleaseRecursiveLock(bmp_lock);
+        msleep(100);
+    }
+}
+
+static void clear_startup_message(void)
+{
+    BMP_LOCK(
+        startup_message_done = 1;
+        if (startup_message_width)
+        {
+            bmp_fill(0, 24, 40, (startup_message_width + 3) & ~3, fontspec_height(FONT_MED));
+            if (DISPLAY_IS_ON)
+                refresh_yuv_from_rgb();
+        }
+    )
+}
+#endif
+
 /* This runs ML initialization routines and starts user tasks.
  * Unlike init_task, from here we can do file I/O and others.
  */
@@ -471,6 +513,14 @@ static void my_big_init_task()
     return;
 #endif
 
+#ifdef CONFIG_5D4
+    if (fontspec_font(FONT_MED)->bitmap)
+    {
+        bmp_init(NULL);
+        task_create("ml_boot_msg", 0x1e, 0x2000, show_startup_message, NULL);
+    }
+#endif
+
 #ifdef CONFIG_XF605
     uart_printf("hello from ML, before early tasks");
 #endif
@@ -531,6 +581,10 @@ static void my_big_init_task()
     uart_printf("hello from ML, after late tasks");
 #endif
 
+#ifdef CONFIG_5D4
+    if (fontspec_font(FONT_MED)->bitmap)
+        clear_startup_message();
+#endif
     ml_started = 1;
 }
 
@@ -692,6 +746,11 @@ void boot_post_init_task(void)
     task_create_ex(NULL, 0x10, 0x200, cpu1_ready, NULL, 1);
 #endif
 
+    #ifdef CONFIG_5D4
+    /* Movie Live View can start before Canon exposes a GUI bitmap surface.
+     * The display task acquires it when it becomes available. */
+    rgb_vram_preinit();
+    #else
     #ifdef FEATURE_VRAM_RGBA
     while (!rgb_vram_preinit())
         msleep(100);
@@ -700,6 +759,7 @@ void boot_post_init_task(void)
     // wait for firmware to initialize
     while (!bmp_vram_raw())
         msleep(100);
+    #endif
     
     // wait for overriden gui_main_task (but use a timeout so it doesn't break if you disable that for debugging)
     for (int i = 0; i < 50; i++)
