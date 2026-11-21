@@ -24,6 +24,7 @@ static int is_5D3 = 0;
 static int is_6D = 0;
 static int is_EOSM = 0;
 static int is_basic = 0;
+static int is_5D4 = 0;
 
 static CONFIG_INT("crop.preset", crop_preset_index, 0);
 static CONFIG_INT("crop.shutter_range", shutter_range, 0);
@@ -123,6 +124,21 @@ static const char crop_choices_help_basic[] =
 
 static const char crop_choices_help2_basic[] =
     "3x3 binning in 720p (square pixels in RAW, vertical crop)";
+
+/* DIGIC 6 (5D4): no ICU CMOS_WRITE/ADTG_WRITE hooks yet */
+static enum crop_preset crop_presets_5d4[] = {
+    CROP_PRESET_OFF,
+};
+
+static const char * crop_choices_5d4[] = {
+    "OFF",
+};
+
+static const char crop_choices_help_5d4[] =
+    "5D4 DIGIC 6 crop mode backend (WIP; use Canon 4K mode for 1:1 crop)";
+
+static const char crop_choices_help2_5d4[] =
+    "DIGIC 6 sensor skip hooks not yet implemented on ICU";
 
 
 /* camera-specific parameters */
@@ -1422,8 +1438,14 @@ static void update_patch()
         /* install our hooks, if we haven't already do so */
         if (!patch_active)
         {
-            patch_hook_function(CMOS_WRITE, MEM_CMOS_WRITE, &cmos_hook, "crop_rec: CMOS[1,2,6] parameters hook");
-            patch_hook_function(ADTG_WRITE, MEM_ADTG_WRITE, &adtg_hook, "crop_rec: ADTG[8000,8806] parameters hook");
+            if (CMOS_WRITE)
+            {
+                patch_hook_function(CMOS_WRITE, MEM_CMOS_WRITE, &cmos_hook, "crop_rec: CMOS[1,2,6] parameters hook");
+            }
+            if (ADTG_WRITE)
+            {
+                patch_hook_function(ADTG_WRITE, MEM_ADTG_WRITE, &adtg_hook, "crop_rec: ADTG[8000,8806] parameters hook");
+            }
             if (ENGIO_WRITE)
             {
                 patch_hook_function(ENGIO_WRITE, MEM_ENGIO_WRITE, engio_write_hook, "crop_rec: video timers hook");
@@ -1436,8 +1458,14 @@ static void update_patch()
         /* undo active patches, if any */
         if (patch_active)
         {
-            unpatch_memory(CMOS_WRITE);
-            unpatch_memory(ADTG_WRITE);
+            if (CMOS_WRITE)
+            {
+                unpatch_memory(CMOS_WRITE);
+            }
+            if (ADTG_WRITE)
+            {
+                unpatch_memory(ADTG_WRITE);
+            }
             if (ENGIO_WRITE)
             {
                 unpatch_memory(ENGIO_WRITE);
@@ -2018,7 +2046,16 @@ static unsigned int crop_rec_init()
         crop_rec_menu[0].max        = COUNT(crop_choices_basic) - 1;
         crop_rec_menu[0].help       = crop_choices_help_basic;
         crop_rec_menu[0].help2      = crop_choices_help2_basic;
-    }      
+    }
+    else if (is_camera("5D4", "1.3.3"))
+    {
+        is_5D4 = 1;
+        crop_presets                = crop_presets_5d4;
+        crop_rec_menu[0].choices    = crop_choices_5d4;
+        crop_rec_menu[0].max        = COUNT(crop_choices_5d4) - 1;
+        crop_rec_menu[0].help       = crop_choices_help_5d4;
+        crop_rec_menu[0].help2      = crop_choices_help2_5d4;
+    }
     menu_add("Movie", crop_rec_menu, COUNT(crop_rec_menu));
     lvinfo_add_items (info_items, COUNT(info_items));
 

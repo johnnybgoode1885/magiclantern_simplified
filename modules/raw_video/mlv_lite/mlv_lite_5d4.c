@@ -1,0 +1,1051 @@
+/* 5D Mark IV 4K RAW recorder for mlv_lite ("RAW video" on the 5D4).
+ *
+ * Captures Canon's own 4K/25 Bayer frames (4104 x 2166, packed 12-bit,
+ * GBRG) while Canon records its 4K movie. The core redirects each Canon
+ * frame write and the matching read to an ML-owned buffer (EDMAC channel
+ * 22 writer, channel 41 reader), so no frame is copied from a buffer Canon
+ * can reuse. See 5D4_RAW_VIDEO_DEBUG.md "Full-frame 4K redirect confirmed".
+ *
+ * Start: enable RAW video, set Canon 4K 25p, press Canon's Record button.
+ * Frames are captured into RAM while free buffers exist and saved as MLV.
+ * With "Write while recording", frames also stream to the card during the
+ * clip, by default to the card Canon is not recording to (RAW4K/), so the
+ * RAW stream does not share a card interface with Canon's MJPEG.
+ *
+ * "Recording area" saves a centered crop of each frame (compacted in place
+ * before the write), and "Frame rate" can keep every other frame, so the
+ * data rate can fit the card for long clips. Files over ~3.75 GB continue
+ * in .M00, .M01, ... with the same GUID.
+ *
+ * Each session appends a summary to ML/LOGS/RAW4K.LOG and saves per-frame
+ * write timings to ML/LOGS/RAW4K.CSV (card throughput under real load).
+ */
+
+#include <dryos.h>
+#include <module.h>
+#include <menu.h>
+#include <config.h>
+#include <property.h>
+#include <propvalues.h>
+#include <fio-ml.h>
+#include <raw.h>
+#include <string.h>
+#include "mlv_lite_5d4.h"
+#include "../mlv_rec/mlv.h"
+
+static void set_type(void *header, const char *type)
+{
+    memcpy(((mlv_hdr_t *)header)->blockType, type, 4);
+}
+
+#define WIDTH 4104
+#define HEIGHT 2166
+#define PITCH 6156
+#define FRAME_BYTES (PITCH * HEIGHT)
+#define MAX_BUFFERS 48
+#define RESERVE_BYTES (64 * 1024 * 1024)    /* keep free on the card for Canon */
+#define FILE_LIMIT 0xF0000000ull            /* stay under FAT32's 4 GiB */
+
+extern int raw_5d4_rec_start(void);
+extern int raw_5d4_rec_add_buffer(uint32_t address);
+extern int raw_5d4_rec_pop(uint32_t *address, uint32_t *writer_tick);
+extern void raw_5d4_rec_release(int index);
+extern void raw_5d4_rec_stop_capture(void);
+extern void raw_5d4_rec_get_stats(uint32_t out[5]);
+extern uint64_t raw_5d4_rec_finish(uint32_t *registered);
+extern void raw_5d4_rec_reset(void);
+extern int raw_lv_is_enabled(void);
+
+static volatile int *raw_video_enabled_ptr;
+#define raw4k_enabled (*raw_video_enabled_ptr)
+/* Settings live in mlv_lite.c, where module configs are registered. */
+static int *raw4k_buffers_ptr, *raw4k_write_live_ptr;
+#define raw4k_buffers (*raw4k_buffers_ptr)
+#define raw4k_write_live (*raw4k_write_live_ptr)
+static int *raw4k_card_ptr;
+#define raw4k_card_mode (*raw4k_card_ptr)
+static int *raw4k_area_ptr, *raw4k_half_rate_ptr;
+#define raw4k_area (*raw4k_area_ptr)
+#define raw4k_half_rate (*raw4k_half_rate_ptr)
+
+/* Saved geometry, fixed for each session. Offsets are even so the crop
+ * keeps the GBRG phase; x is a multiple of 4, a whole 6-byte RAW12 group. */
+static const struct { int width, height; } areas[] = {
+    { WIDTH, HEIGHT }, { 2560, 1440 }, { 1920, 1080 }, { 1280, 720 },
+};
+static int out_width = WIDTH, out_height = HEIGHT, out_x, out_y;
+/* Output sample format: 4K is RAW12 GBRG; 1080p is 16-bit (see fhd_*). */
+static int out_bpp = 12, out_black = 512, out_white = 4095;
+static uint32_t out_cfa = 0x01000201;
+static int out_rawc_y;           /* nonzero: write RAWC with this vertical/3 sampling */
+#define OUT_PITCH (out_width * out_bpp / 8)
+#define OUT_BYTES (OUT_PITCH * out_height)
+static int fps_nom = 25000;
+static uint64_t session_guid;
+static uint32_t copy_us_max, copy_us_total, copy_count;
+
+static void set_geometry(void)
+{
+    int area = COERCE(raw4k_area, 0, (int)COUNT(areas) - 1);
+    out_width = areas[area].width;
+    out_height = areas[area].height;
+    out_x = ((WIDTH - out_width) / 2) & ~3;     /* whole 4-pixel/6-byte groups */
+    out_y = ((HEIGHT - out_height) / 2) & ~1;
+    fps_nom = raw4k_half_rate ? 12500 : 25000;
+    out_bpp = 12;
+    out_black = 512;
+    out_white = 4095;
+    out_cfa = 0x01000201;
+    out_rawc_y = 0;
+}
+
+/* Move the crop rows to the start of the buffer. Each destination row
+ * starts at or before its source, so rows can be moved in order. */
+static void compact_frame(uint32_t address)
+{
+    if (out_bpp != 12 || (out_width == WIDTH && out_height == HEIGHT))
+        return;
+    uint64_t started = get_us_clock();
+    uint8_t *base = (uint8_t *)address;
+    const uint8_t *src = base + out_y * PITCH + out_x * 3 / 2;
+    for (int row = 0; row < out_height; row++)
+        memmove(base + row * OUT_PITCH, src + row * PITCH, OUT_PITCH);
+    uint32_t elapsed = (uint32_t)(get_us_clock() - started);
+    copy_us_total += elapsed;
+    copy_us_max = MAX(copy_us_max, elapsed);
+    copy_count++;
+}
+
+/* With half rate, keep frames on even 40 ms steps from the first one. */
+static int skip_frame(uint32_t tick, uint32_t first_tick)
+{
+    if (!raw4k_half_rate)
+        return 0;
+    uint32_t step = ((uint32_t)(tick - first_tick) + 20000) / 40000;
+    return step & 1;
+}
+
+static volatile int task_running;
+static volatile int session_active;
+static char status[64] = "Idle";
+static char last_file[48] = "";
+
+/* Per-frame write timing, saved to ML/LOGS/RAW4K.CSV after each session. */
+#define TIMING_MAX 1024
+struct timing {
+    uint32_t tick_ms;       /* writer time relative to the first frame */
+    uint32_t write_us;      /* FIO_WriteFile duration */
+    uint32_t copy_us;       /* crop compaction before the write */
+    uint16_t pending;       /* frames waiting when this write began */
+    uint16_t live;          /* 1 = written during Canon recording */
+};
+static struct timing timings[TIMING_MAX];
+static int timing_count;
+static uint64_t write_bytes, write_us_total;
+static uint32_t write_us_max;
+
+struct frame {
+    int index;
+    uint32_t address;
+    uint32_t tick;
+};
+
+static struct frame held[MAX_BUFFERS];
+static int held_count;
+static void *allocations[MAX_BUFFERS];
+static int allocation_count;
+
+static int movie_is_4k25(void)
+{
+    return is_movie_mode() && video_mode_resolution == 3 && video_mode_fps == 25;
+}
+
+static uint64_t card_free_bytes(struct card_info *card)
+{
+    uint64_t bytes;
+    if (get_card_free_bytes(card, &bytes))
+        return bytes;
+    return (uint64_t)get_free_space_32k(card) * 32768;
+}
+
+/* Card that receives the MLV. "Other card" uses the slot Canon is not
+ * recording to when a card is inserted there with room for a few frames. */
+static struct card_info *raw_card(void)
+{
+    struct card_info *shooting = get_shooting_card();
+    if (raw4k_card_mode != 0)
+        return shooting;
+    struct card_info *other = get_card(shooting == get_card(CARD_A) ? CARD_B : CARD_A);
+    uint64_t bytes;
+    char root[4];
+    snprintf(root, sizeof(root), "%s:/", other->drive_letter);
+    if (get_card_free_bytes(other, &bytes) &&
+        bytes > RESERVE_BYTES + 4ull * FRAME_BYTES && is_dir(root))
+        return other;
+    return shooting;
+}
+
+static void make_file_name(struct card_info *card, char *name, int size)
+{
+    char dir[32];
+    if (card == get_shooting_card())
+        snprintf(dir, sizeof(dir), "%s", get_dcim_dir());
+    else
+    {
+        /* Outside DCIM, so Canon's folder and file numbering never see it. */
+        snprintf(dir, sizeof(dir), "%s:/RAW4K", card->drive_letter);
+        if (!is_dir(dir))
+            FIO_CreateDirectory(dir);
+    }
+
+    struct tm now;
+    LoadCalendarFromRTC(&now);
+    /* RHHMMSS.MLV, then RHHMMSSA..Z for clips started in the same second. */
+    for (int number = 0; number <= 26; number++)
+    {
+        char suffix[2] = { number ? 'A' + number - 1 : 0, 0 };
+        snprintf(name, size, "%s/R%02d%02d%02d%s.MLV", dir,
+                 now.tm_hour, now.tm_min, now.tm_sec, suffix);
+        uint32_t existing;
+        if (FIO_GetFileSize(name, &existing) != 0)
+            return;
+    }
+}
+
+static int write_headers(FILE *file, uint32_t frames, int chunk)
+{
+    mlv_file_hdr_t mlvi = {0};
+    set_type(&mlvi, "MLVI");
+    mlvi.blockSize = sizeof(mlvi);
+    memcpy(mlvi.versionString, "v2.0", 5);
+    mlvi.fileGuid = session_guid;
+    mlvi.fileNum = chunk;
+    mlvi.fileCount = chunk + 1;
+    mlvi.videoClass = 1;            /* RAW */
+    mlvi.videoFrameCount = frames;
+    mlvi.sourceFpsNom = fps_nom;
+    mlvi.sourceFpsDenom = 1000;
+
+    mlv_rawi_hdr_t rawi = {0};
+    set_type(&rawi, "RAWI");
+    rawi.blockSize = sizeof(rawi);
+    rawi.xRes = out_width;
+    rawi.yRes = out_height;
+    rawi.raw_info.api_version = 1;
+    rawi.raw_info.height = out_height;
+    rawi.raw_info.width = out_width;
+    rawi.raw_info.pitch = OUT_PITCH;
+    rawi.raw_info.frame_size = OUT_BYTES;
+    rawi.raw_info.bits_per_pixel = out_bpp;
+    /* 4K: no optical-black margin, 512 is the measured floor. 1080p: black
+     * measured from the top rows of the first frame, white provisional. */
+    rawi.raw_info.black_level = out_black;
+    rawi.raw_info.white_level = out_white;
+    rawi.raw_info.crop.origin[0] = out_x;
+    rawi.raw_info.crop.origin[1] = out_y;
+    rawi.raw_info.crop.size[0] = out_width;
+    rawi.raw_info.crop.size[1] = out_height;
+    rawi.raw_info.active_area.y2 = out_height;
+    rawi.raw_info.active_area.x2 = out_width;
+    rawi.raw_info.exposure_bias[1] = 1;
+    /* GBRG at the raster origin, from the saved camera frames; the crop
+     * offsets are even, so every saved area keeps it. */
+    rawi.raw_info.cfa_pattern = out_cfa;
+    rawi.raw_info.calibration_illuminant1 = raw_info.calibration_illuminant1;
+    memcpy(rawi.raw_info.color_matrix1, raw_info.color_matrix1, sizeof(rawi.raw_info.color_matrix1));
+    rawi.raw_info.dynamic_range = raw_info.dynamic_range;
+
+    mlv_idnt_hdr_t idnt = {0};
+    set_type(&idnt, "IDNT");
+    idnt.blockSize = sizeof(idnt);
+    snprintf((char *)idnt.cameraName, sizeof(idnt.cameraName), "%s", camera_model);
+    idnt.cameraModel = camera_model_id;
+
+    /* 1080p is line-skipped: tell MLV players to stretch it vertically. */
+    mlv_rawc_hdr_t rawc = {0};
+    set_type(&rawc, "RAWC");
+    rawc.blockSize = sizeof(rawc);
+    rawc.sensor_res_x = 6720;
+    rawc.sensor_res_y = 4480;
+    rawc.sensor_crop = 100;
+    rawc.binning_x = 3;
+    rawc.binning_y = out_rawc_y;
+
+    return FIO_WriteFile(file, &mlvi, sizeof(mlvi)) == sizeof(mlvi) &&
+           FIO_WriteFile(file, &rawi, sizeof(rawi)) == sizeof(rawi) &&
+           FIO_WriteFile(file, &idnt, sizeof(idnt)) == sizeof(idnt) &&
+           (!out_rawc_y || FIO_WriteFile(file, &rawc, sizeof(rawc)) == sizeof(rawc));
+}
+
+static int header_bytes(void)
+{
+    return sizeof(mlv_file_hdr_t) + sizeof(mlv_rawi_hdr_t) + sizeof(mlv_idnt_hdr_t) +
+           (out_rawc_y ? sizeof(mlv_rawc_hdr_t) : 0);
+}
+
+/* The frame's VIDF header occupies the 32 bytes before the DMA target,
+ * which the allocation reserves, so header and pixels go out in one write. */
+static int write_frame(FILE *file, const struct frame *frame, uint32_t number,
+                       uint32_t first_tick, uint64_t *written, int pending, int live,
+                       uint32_t copy_us)
+{
+    mlv_vidf_hdr_t *vidf = (mlv_vidf_hdr_t *)(frame->address - sizeof(mlv_vidf_hdr_t));
+    memset(vidf, 0, sizeof(*vidf));
+    set_type(vidf, "VIDF");
+    vidf->blockSize = sizeof(*vidf) + OUT_BYTES;
+    vidf->cropPosX = vidf->panPosX = out_x;
+    vidf->cropPosY = vidf->panPosY = out_y;
+    int32_t offset = (int32_t)(frame->tick - first_tick);
+    vidf->timestamp = offset > 0 ? (uint32_t)offset : 0;
+    vidf->frameNumber = number;
+    int size = sizeof(*vidf) + OUT_BYTES;
+    uint64_t started = get_us_clock();
+    int ok = FIO_WriteFile(file, vidf, size) == size;
+    uint32_t elapsed = (uint32_t)(get_us_clock() - started);
+    if (timing_count < TIMING_MAX)
+        timings[timing_count++] = (struct timing){
+            .tick_ms = vidf->timestamp / 1000, .write_us = elapsed, .copy_us = copy_us,
+            .pending = (uint16_t)MIN(MAX(pending, 0), 0xffff), .live = (uint16_t)live };
+    if (!ok)
+        return 0;
+    write_bytes += size;
+    write_us_total += elapsed;
+    write_us_max = MAX(write_us_max, elapsed);
+    *written += size;
+    return 1;
+}
+
+static int allocation_failures;
+static int half_count[2];       /* buffers registered per address half (bit 29) */
+static int wrong_half_strikes;
+
+/* Canon alternates between a low-half and a high-half slot each frame, and a
+ * buffer only serves the slot with its own bit-29 value. Keep the two halves
+ * balanced so motion stays smooth, instead of filling one half and capturing
+ * every other frame. */
+static void allocate_one(void)
+{
+    int target = MIN(raw4k_buffers, MAX_BUFFERS);
+    int per_half = (target + 1) / 2;
+    if (allocation_count >= target || allocation_failures >= 3 || wrong_half_strikes >= 8)
+        return;
+    void *allocation = fio_malloc(FRAME_BYTES + 128);
+    if (!allocation)
+    {
+        allocation_failures++;
+        return;
+    }
+    uint32_t frame = (uint32_t)UNCACHEABLE(((uintptr_t)allocation + 64 + 63) & ~(uintptr_t)63);
+    int half = !!(frame & 0x20000000);
+    /* This half is already full: free it and, once both are near target,
+     * stop retrying so we do not spin on a starved half. */
+    if (half_count[half] >= per_half && half_count[!half] < per_half)
+    {
+        fio_free(allocation);
+        wrong_half_strikes++;
+        return;
+    }
+    if (!raw_5d4_rec_add_buffer(frame))
+    {
+        fio_free(allocation);
+        allocation_failures++;
+        return;
+    }
+    half_count[half]++;
+    allocations[allocation_count++] = allocation;
+}
+
+/* Card throughput of the frame writes so far, in kB/s (1000 bytes). */
+static uint32_t write_kbps(void)
+{
+    return write_us_total ? (uint32_t)(write_bytes * 1000 / write_us_total) : 0;
+}
+
+static void save_session_log(const char *name, struct card_info *card, uint32_t saved,
+                             int failures, const uint32_t stats[5], uint64_t pinned,
+                             uint32_t skipped)
+{
+    FILE *log = FIO_CreateFileOrAppend("ML/LOGS/RAW4K.LOG");
+    if (log)
+    {
+        my_fprintf(log,
+            "%s area=%dx%d+%d+%d fps=%d skipped=%d copy_avg_us=%d copy_max_us=%d "
+            "card=%s live=%d buffers=%d canon_frames=%d captured=%d no_buffer=%d "
+            "reader_miss=%d lost=%d saved=%d failed=%d write_kBps=%d write_max_us=%d pinned=%d\n",
+            name, out_width, out_height, out_x, out_y, fps_nom / 1000, (unsigned)skipped,
+            copy_count ? (unsigned)(copy_us_total / copy_count) : 0, (unsigned)copy_us_max,
+            card->type, raw4k_write_live, allocation_count,
+            (unsigned)stats[0], (unsigned)stats[1], (unsigned)stats[2], (unsigned)stats[3],
+            (unsigned)stats[4], (unsigned)saved, failures, (unsigned)write_kbps(),
+            (unsigned)write_us_max, pinned ? 1 : 0);
+        FIO_CloseFile(log);
+    }
+
+    FILE *csv = FIO_CreateFile("ML/LOGS/RAW4K.CSV");
+    if (csv)
+    {
+        my_fprintf(csv, "frame,tick_ms,write_us,copy_us,pending,live\n");
+        for (int i = 0; i < timing_count; i++)
+            my_fprintf(csv, "%d,%d,%d,%d,%d,%d\n", i, (unsigned)timings[i].tick_ms,
+                       (unsigned)timings[i].write_us, (unsigned)timings[i].copy_us,
+                       timings[i].pending, timings[i].live);
+        FIO_CloseFile(csv);
+    }
+}
+
+/* The MLV being written, split into .M00, .M01, ... below FAT32's limit. */
+struct output {
+    FILE *file;
+    char base[64];      /* first file's name */
+    char name[64];      /* current chunk */
+    uint64_t written;   /* bytes in the current chunk */
+    uint32_t frames;    /* frames in the current chunk */
+    int chunk;
+    int ok;
+};
+
+static int open_chunk(struct output *out)
+{
+    if (out->chunk == 0)
+        snprintf(out->name, sizeof(out->name), "%s", out->base);
+    else
+    {
+        snprintf(out->name, sizeof(out->name), "%s", out->base);
+        int len = strlen(out->name);
+        snprintf(out->name + len - 2, 3, "%02d", out->chunk - 1);   /* .MLV -> .M00 */
+    }
+    out->file = FIO_CreateFile(out->name);
+    out->written = 0;
+    out->frames = 0;
+    out->ok = out->file && write_headers(out->file, 0, out->chunk);
+    if (out->ok)
+        out->written = header_bytes();
+    return out->ok;
+}
+
+static void close_chunk(struct output *out)
+{
+    if (!out->file)
+        return;
+    if (out->ok && FIO_SeekSkipFile(out->file, 0, SEEK_SET) == 0)
+        write_headers(out->file, out->frames, out->chunk);
+    FIO_CloseFile(out->file);
+    if (!out->frames)
+        FIO_RemoveFile(out->name);
+    out->file = 0;
+}
+
+/* Crop, then write one frame, starting a new chunk when this one is full. */
+static int save_frame(struct output *out, const struct frame *frame, uint32_t number,
+                      uint32_t first_tick, int pending, int live)
+{
+    if (!out->ok)
+        return 0;
+    if (out->written + sizeof(mlv_vidf_hdr_t) + OUT_BYTES > FILE_LIMIT)
+    {
+        close_chunk(out);
+        out->chunk++;
+        if (out->chunk > 99 || !open_chunk(out))
+        {
+            out->ok = 0;
+            return 0;
+        }
+    }
+    uint32_t before = copy_us_total;
+    compact_frame(frame->address);
+    if (!write_frame(out->file, frame, number, first_tick, &out->written, pending, live,
+                     copy_us_total - before))
+        return 0;
+    out->frames++;
+    return 1;
+}
+
+static void record_session(void)
+{
+    timing_count = 0;
+    write_bytes = write_us_total = 0;
+    write_us_max = 0;
+    copy_us_max = copy_us_total = copy_count = 0;
+    held_count = allocation_count = allocation_failures = 0;
+    half_count[0] = half_count[1] = wrong_half_strikes = 0;
+    set_geometry();
+    session_guid = ((uint64_t)get_us_clock() << 32) ^ get_ms_clock();
+    snprintf(status, sizeof(status), "Starting");
+
+    if (!raw_5d4_rec_start())
+    {
+        snprintf(status, sizeof(status), "Redirect hooks unavailable");
+        NotifyBox(3000, "RAW: redirect hooks unavailable");
+        return;
+    }
+
+    struct card_info *card = raw_card();
+    struct output out = {0};
+    make_file_name(card, out.base, sizeof(out.base));
+    int file_ok = open_chunk(&out);
+    uint64_t total_written = 0;
+
+    uint32_t saved = 0, first_tick = 0, skipped = 0;
+    int have_first = 0, failures = 0;
+    uint64_t free_bytes = card_free_bytes(card);
+#define CARD_USED (total_written + out.written)
+
+    /* Allocate after Canon starts recording: large standby allocations
+     * delayed Canon's own recording start in earlier tests. */
+    while (RECORDING_H264_STARTED && raw4k_enabled)
+    {
+        /* Fill the pool quickly at the start so early frames are not missed. */
+        for (int burst = 0; burst < 4; burst++)
+        {
+            int planned = allocation_count + 1;
+            if (!(file_ok && free_bytes > RESERVE_BYTES + (uint64_t)planned * OUT_BYTES + CARD_USED))
+                break;
+            int before = allocation_count;
+            allocate_one();
+            if (allocation_count == before)
+                break;
+        }
+
+        struct frame frame;
+        while ((frame.index = raw_5d4_rec_pop(&frame.address, &frame.tick)) >= 0)
+        {
+            if (!have_first)
+            {
+                first_tick = frame.tick;
+                have_first = 1;
+            }
+            if (skip_frame(frame.tick, first_tick))
+            {
+                skipped++;
+                raw_5d4_rec_release(frame.index);
+            }
+            else if (raw4k_write_live && out.ok)
+            {
+                /* Stop before the card fills: Canon still needs room. */
+                int chunk = out.chunk;
+                uint64_t before = out.written;
+                if (free_bytes > RESERVE_BYTES + CARD_USED + OUT_BYTES)
+                {
+                    /* Frames captured but not yet written, for the timing log. */
+                    uint32_t stats[5];
+                    raw_5d4_rec_get_stats(stats);
+                    int pending = (int)stats[1] - (int)(saved + skipped) - failures - 1;
+                    if (save_frame(&out, &frame, saved, first_tick, pending, 1))
+                        saved++;
+                    else
+                        failures++;
+                    if (out.chunk != chunk)
+                        total_written += before;
+                }
+                else
+                    failures++;
+                raw_5d4_rec_release(frame.index);
+                /* A write takes a while: keep growing the pool. */
+                if (free_bytes > RESERVE_BYTES + (uint64_t)(allocation_count + 1) * OUT_BYTES + CARD_USED)
+                    allocate_one();
+            }
+            else if (held_count < MAX_BUFFERS)
+                held[held_count++] = frame;   /* keep in RAM until Canon stops */
+            else
+                raw_5d4_rec_release(frame.index);
+        }
+        snprintf(status, sizeof(status), "REC %s %dx%d: %d buf, %d saved, %d kB/s",
+                 card->type, out_width, out_height, allocation_count, (int)saved,
+                 (unsigned)write_kbps());
+        msleep(10);
+    }
+
+    /* Canon stopped (or module disabled): let in-flight frames finish. */
+    raw_5d4_rec_stop_capture();
+    msleep(250);
+    uint32_t registered = 0;
+    uint64_t pinned = raw_5d4_rec_finish(&registered);
+
+    struct frame frame;
+    while ((frame.index = raw_5d4_rec_pop(&frame.address, &frame.tick)) >= 0)
+    {
+        if (!have_first)
+        {
+            first_tick = frame.tick;
+            have_first = 1;
+        }
+        if (held_count < MAX_BUFFERS)
+            held[held_count++] = frame;
+    }
+
+    /* Save in capture order. A frame whose reader was not redirected is
+     * queued one Canon frame late, so sort by writer time. */
+    for (int i = 1; i < held_count; i++)
+        for (int j = i; j > 0 && (int32_t)(held[j].tick - held[j - 1].tick) < 0; j--)
+        {
+            struct frame swap = held[j];
+            held[j] = held[j - 1];
+            held[j - 1] = swap;
+        }
+    if (held_count && (!have_first || (int32_t)(held[0].tick - first_tick) < 0))
+        first_tick = held[0].tick;
+
+    snprintf(status, sizeof(status), "Saving %d frames", held_count);
+    for (int i = 0; i < held_count; i++)
+    {
+        if (skip_frame(held[i].tick, first_tick))
+            skipped++;
+        else if (save_frame(&out, &held[i], saved, first_tick, held_count - i - 1, 0))
+            saved++;
+        else
+            failures++;
+    }
+    close_chunk(&out);
+
+    uint32_t stats[5];
+    raw_5d4_rec_get_stats(stats);
+    save_session_log(file_ok ? out.base : "(no file)", card, saved, failures, stats, pinned,
+                     skipped);
+    for (int i = 0; i < allocation_count; i++)
+        if (!(pinned & ((uint64_t)1 << i)))
+            fio_free(allocations[i]);
+    raw_5d4_rec_reset();
+
+    if (saved)
+    {
+        const char *base = out.base;
+        for (const char *c = out.base; *c; c++)
+            if (*c == '/')
+                base = c + 1;
+        snprintf(last_file, sizeof(last_file), "%s%s", base, out.chunk ? " +" : "");
+    }
+    snprintf(status, sizeof(status), "%d saved, %d not captured, %s %d kB/s%s",
+             (int)saved, (int)(stats[0] - stats[1]), card->type, (unsigned)write_kbps(),
+             pinned ? ", RAM pinned" : "");
+    NotifyBox(5000, "RAW: %s", status);
+#undef CARD_USED
+}
+
+/* ------------------------------------------------------------------ */
+/* 1080p full-width RAW (Canon 1080p/25).
+ *
+ * In 1080p Canon's Bayer writer is EDMAC 8: 1824 x 774, 16-bit, double
+ * buffered (camera measurement 2026-11-21). Canon's 1080p movie is made from
+ * this same line-skipped readout. A capture task watches the channel's live
+ * pointer; when a buffer is complete it is copied with Canon's HPCopy XDMAC
+ * (~15 ms for 2.8 MB) into an ML buffer before Canon reuses it (80 ms per
+ * buffer), then a check rejects the frame if Canon restarted writing that
+ * buffer during the copy. The session task writes queued frames to the card.
+ */
+#define FHD_EDMAC 0xd0026400
+#define FHD_GEOMETRY 0x03050e40
+#define FHD_WIDTH 1824
+#define FHD_HEIGHT 774
+#define FHD_PITCH 3648
+#define FHD_BYTES (FHD_PITCH * FHD_HEIGHT)
+#define FHD_LAST_ROW (FHD_PITCH * (FHD_HEIGHT - 1))
+#define FHD_MAX_BUFFERS 48
+#define FHD_POLL_LOG 256
+
+extern int hpcopy_reserve(int *channel);
+extern int hpcopy_release(int channel);
+extern int xdmac_copy_sync(int channel, void *dst, void *src, unsigned int size);
+
+static void *fhd_alloc[FHD_MAX_BUFFERS];
+static uint32_t fhd_addr[FHD_MAX_BUFFERS];
+static volatile int fhd_busy[FHD_MAX_BUFFERS];        /* 1 = queued or being written */
+static int fhd_count;
+static volatile uint32_t fhd_queue[FHD_MAX_BUFFERS + 1];
+static volatile uint32_t fhd_tick[FHD_MAX_BUFFERS];
+static volatile int fhd_head, fhd_tail;
+static volatile int fhd_capture_run, fhd_capture_alive;
+/* completions seen, copied, no free buffer, torn, DMA errors */
+static volatile uint32_t fhd_stats[5];
+static uint32_t fhd_bases[2];
+static int fhd_base_count;
+static struct { uint32_t us, shadow, live; } fhd_poll[FHD_POLL_LOG];
+static int fhd_poll_count;
+static uint32_t fhd_dma_us_max, fhd_dma_us_total;
+
+static int movie_is_fhd25(void)
+{
+    return is_movie_mode() && video_mode_resolution == 0 && video_mode_fps == 25;
+}
+
+static void fhd_capture_task(void)
+{
+    fhd_capture_alive = 1;
+    uint32_t last_done = 0;
+    while (fhd_capture_run)
+    {
+        uint32_t shadow = shamem_read(FHD_EDMAC + 8) & 0x3fffffff;
+        uint32_t live = *(const volatile uint32_t *)(FHD_EDMAC + 8) & 0x3fffffff;
+        if (fhd_poll_count < FHD_POLL_LOG)
+            fhd_poll[fhd_poll_count++] = (typeof(fhd_poll[0])){ (uint32_t)get_us_clock(), shadow, live };
+
+        /* Learn Canon's two buffers from the shadow register. */
+        if (shadow && fhd_base_count < 2 && (fhd_base_count == 0 || fhd_bases[0] != shadow))
+            fhd_bases[fhd_base_count++] = shadow;
+
+        uint32_t done = 0;
+        for (int i = 0; i < fhd_base_count; i++)
+            if (live >= fhd_bases[i] + FHD_LAST_ROW && live <= fhd_bases[i] + FHD_BYTES)
+                done = fhd_bases[i];
+
+        if (done && done != last_done)
+        {
+            last_done = done;
+            uint32_t tick = (uint32_t)get_us_clock();
+            fhd_stats[0]++;
+            /* "Frame rate: 12.5 fps" keeps every other frame (half the data
+             * rate, about 35 MB/s, which slower cards can sustain). */
+            if (raw4k_half_rate && !(fhd_stats[0] & 1))
+            {
+                msleep(2);
+                continue;
+            }
+            int slot = -1;
+            for (int i = 0; i < fhd_count && slot < 0; i++)
+                if (!fhd_busy[i])
+                    slot = i;
+            if (slot < 0)
+                fhd_stats[2]++;
+            else
+            {
+                int channel = -1;
+                uint64_t started = get_us_clock();
+                int error = hpcopy_reserve(&channel);
+                if (!error)
+                {
+                    error = xdmac_copy_sync(channel, (void *)fhd_addr[slot],
+                                            (void *)(done | 0x40000000), FHD_BYTES);
+                    hpcopy_release(channel);
+                }
+                uint32_t elapsed = (uint32_t)(get_us_clock() - started);
+                fhd_dma_us_total += elapsed;
+                fhd_dma_us_max = MAX(fhd_dma_us_max, elapsed);
+                /* Torn if Canon is writing this buffer again but has not
+                 * reached the last row: part of the copy may be new data. */
+                uint32_t after = *(const volatile uint32_t *)(FHD_EDMAC + 8) & 0x3fffffff;
+                int torn = after >= done && after < done + FHD_LAST_ROW;
+                if (error)
+                    fhd_stats[4]++;
+                else if (torn)
+                    fhd_stats[3]++;
+                else
+                {
+                    fhd_busy[slot] = 1;
+                    fhd_tick[slot] = tick;
+                    fhd_queue[fhd_tail % (FHD_MAX_BUFFERS + 1)] = slot;
+                    fhd_tail++;
+                    fhd_stats[1]++;
+                }
+            }
+        }
+        msleep(2);
+    }
+    fhd_capture_alive = 0;
+}
+
+static void fhd_allocate(int target)
+{
+    while (fhd_count < MIN(target, FHD_MAX_BUFFERS))
+    {
+        void *allocation = fio_malloc(FHD_BYTES + 128);
+        if (!allocation)
+            break;
+        fhd_alloc[fhd_count] = allocation;
+        fhd_addr[fhd_count] = (uint32_t)UNCACHEABLE(((uintptr_t)allocation + 64 + 63) & ~(uintptr_t)63);
+        fhd_busy[fhd_count] = 0;
+        fhd_count++;
+    }
+}
+
+/* Black from the optical-black rows at the top of the first frame. */
+static int fhd_measure_black(uint32_t address)
+{
+    const uint16_t *row = (const uint16_t *)(address + FHD_PITCH);
+    uint32_t sum = 0;
+    for (int x = 0; x < FHD_WIDTH; x++)
+        sum += row[x];
+    return sum / FHD_WIDTH;
+}
+
+static void fhd_save_logs(const char *name, struct card_info *card, uint32_t saved, int failures)
+{
+    FILE *log = FIO_CreateFileOrAppend("ML/LOGS/RAW4K.LOG");
+    if (log)
+    {
+        my_fprintf(log,
+            "%s FHD %dx%d 16-bit card=%s live=%d buffers=%d bases=%x,%x completions=%d "
+            "copied=%d no_buffer=%d torn=%d dma_err=%d saved=%d failed=%d black=%d "
+            "dma_avg_us=%d dma_max_us=%d write_kBps=%d write_max_us=%d\n",
+            name, FHD_WIDTH, FHD_HEIGHT, card->type, raw4k_write_live, fhd_count,
+            fhd_bases[0], fhd_bases[1], (int)fhd_stats[0], (int)fhd_stats[1], (int)fhd_stats[2],
+            (int)fhd_stats[3], (int)fhd_stats[4], (int)saved, failures, out_black,
+            fhd_stats[1] ? (int)(fhd_dma_us_total / fhd_stats[1]) : 0, (int)fhd_dma_us_max,
+            (int)write_kbps(), (int)write_us_max);
+        FIO_CloseFile(log);
+    }
+    FILE *csv = FIO_CreateFile("ML/LOGS/RAW4K.CSV");
+    if (csv)
+    {
+        my_fprintf(csv, "frame,tick_ms,write_us,pending\n");
+        for (int i = 0; i < timing_count; i++)
+            my_fprintf(csv, "%d,%d,%d,%d\n", i, (int)timings[i].tick_ms,
+                       (int)timings[i].write_us, timings[i].pending);
+        FIO_CloseFile(csv);
+    }
+    FILE *poll = FIO_CreateFile("ML/LOGS/FHDPOLL.CSV");
+    if (poll)
+    {
+        my_fprintf(poll, "us,shadow,live\n");
+        for (int i = 0; i < fhd_poll_count; i++)
+            my_fprintf(poll, "%d,%x,%x\n", (int)fhd_poll[i].us, fhd_poll[i].shadow, fhd_poll[i].live);
+        FIO_CloseFile(poll);
+    }
+}
+
+static void record_fhd_session(void)
+{
+    timing_count = 0;
+    write_bytes = write_us_total = 0;
+    write_us_max = 0;
+    fhd_count = fhd_head = fhd_tail = fhd_base_count = fhd_poll_count = 0;
+    fhd_bases[0] = fhd_bases[1] = 0;
+    fhd_dma_us_max = fhd_dma_us_total = 0;
+    memset((void *)fhd_stats, 0, sizeof(fhd_stats));
+
+    if (shamem_read(FHD_EDMAC + 0x10) != FHD_GEOMETRY)
+    {
+        snprintf(status, sizeof(status), "1080p: unexpected geometry %x",
+                 (int)shamem_read(FHD_EDMAC + 0x10));
+        NotifyBox(4000, "RAW: %s", status);
+        return;
+    }
+
+    out_width = FHD_WIDTH;
+    out_height = FHD_HEIGHT;
+    out_x = out_y = 0;
+    out_bpp = 16;
+    out_black = 4088;           /* replaced by the measured value */
+    out_white = 16383;          /* provisional: clipping level not yet measured */
+    out_cfa = 0x00010102;       /* BGGR, provisional (greens on the anti-diagonal) */
+    out_rawc_y = 4;             /* 1824 x 774 shown as 16:9: 4/3 vertical stretch */
+    fps_nom = raw4k_half_rate ? 12500 : 25000;
+    session_guid = ((uint64_t)get_us_clock() << 32) ^ get_ms_clock();
+    snprintf(status, sizeof(status), "1080p: starting");
+
+    struct card_info *card = raw_card();
+    struct output out = {0};
+    make_file_name(card, out.base, sizeof(out.base));
+    int file_ok = open_chunk(&out);
+    uint64_t free_bytes = card_free_bytes(card);
+    uint64_t total_written = 0;
+
+    /* Allocate after Canon starts, as in 4K. A 1080p frame is about a fifth
+     * of a 4K frame, so use four times the configured count. */
+    fhd_allocate(MAX(raw4k_buffers * 4, 8));
+    if (!file_ok || fhd_count < 2)
+    {
+        snprintf(status, sizeof(status), "1080p: %s", file_ok ? "no RAM buffers" : "file error");
+        NotifyBox(4000, "RAW: %s", status);
+        close_chunk(&out);
+        for (int i = 0; i < fhd_count; i++)
+            fio_free(fhd_alloc[i]);
+        fhd_count = 0;
+        return;
+    }
+
+    fhd_capture_run = 1;
+    task_create("raw_fhd_cap", 0x17, 0x1000, fhd_capture_task, 0);
+
+    uint32_t saved = 0, first_tick = 0;
+    int failures = 0, have_first = 0;
+    for (;;)
+    {
+        int recording = RECORDING_H264_STARTED && raw4k_enabled;
+        if (!recording && fhd_capture_run)
+        {
+            fhd_capture_run = 0;
+            for (int wait = 0; wait < 100 && fhd_capture_alive; wait++)
+                msleep(10);
+        }
+        /* 1080p always streams to the card: holding frames in RAM only
+         * gives about two seconds. */
+        int drain = 1;
+        /* At most a few frames per pass, so a backlog that never empties
+         * (card slower than capture) cannot hide the stop check above. */
+        for (int batch = 0; drain && batch < 4 && fhd_head != fhd_tail; batch++)
+        {
+            int slot = fhd_queue[fhd_head % (FHD_MAX_BUFFERS + 1)];
+            struct frame frame = { .index = slot, .address = fhd_addr[slot], .tick = fhd_tick[slot] };
+            if (!have_first)
+            {
+                first_tick = frame.tick;
+                out_black = fhd_measure_black(frame.address);
+                have_first = 1;
+            }
+            int chunk = out.chunk;
+            uint64_t before = out.written;
+            if (free_bytes > RESERVE_BYTES + total_written + out.written + FHD_BYTES &&
+                save_frame(&out, &frame, saved, first_tick, fhd_tail - fhd_head - 1, recording))
+                saved++;
+            else
+                failures++;
+            if (out.chunk != chunk)
+                total_written += before;
+            fhd_head++;
+            fhd_busy[slot] = 0;
+        }
+        snprintf(status, sizeof(status), "1080p %s: %d seen, %d saved, %d drop, %d kB/s",
+                 card->type, (int)fhd_stats[0], (int)saved,
+                 (int)(fhd_stats[2] + fhd_stats[3] + fhd_stats[4]), (int)write_kbps());
+        if (!fhd_capture_run && !fhd_capture_alive && fhd_head == fhd_tail)
+            break;
+        msleep(5);
+    }
+    close_chunk(&out);
+    fhd_save_logs(file_ok ? out.base : "(no file)", card, saved, failures);
+    for (int i = 0; i < fhd_count; i++)
+        fio_free(fhd_alloc[i]);
+    fhd_count = 0;
+
+    if (saved)
+    {
+        const char *base = out.base;
+        for (const char *c = out.base; *c; c++)
+            if (*c == '/')
+                base = c + 1;
+        snprintf(last_file, sizeof(last_file), "%s%s", base, out.chunk ? " +" : "");
+    }
+    snprintf(status, sizeof(status), "1080p: %d saved of %d, %d torn, %d no buf, %d kB/s",
+             (int)saved, (int)fhd_stats[0], (int)fhd_stats[3], (int)fhd_stats[2], (int)write_kbps());
+    NotifyBox(5000, "RAW: %s", status);
+}
+
+static void raw4k_task(void)
+{
+    while (task_running)
+    {
+        if (raw4k_enabled && RECORDING_H264_STARTED && movie_is_4k25() && raw_lv_is_enabled())
+        {
+            /* Every redirect test ran with ML's older 14-bit RAW tap off. */
+            snprintf(status, sizeof(status), "Older RAW tap active; restart camera");
+            NotifyBox(3000, "RAW: older 14-bit tap active, restart");
+            while (task_running && RECORDING_H264)
+                msleep(100);
+        }
+        else if (raw4k_enabled && RECORDING_H264_STARTED && movie_is_fhd25())
+        {
+            session_active = 1;
+            record_fhd_session();
+            session_active = 0;
+            while (task_running && RECORDING_H264)
+                msleep(100);
+        }
+        else if (raw4k_enabled && RECORDING_H264_STARTED && movie_is_4k25())
+        {
+            session_active = 1;
+            record_session();
+            session_active = 0;
+            /* One session per Canon clip. */
+            while (task_running && RECORDING_H264)
+                msleep(100);
+        }
+        msleep(20);
+    }
+}
+
+static MENU_UPDATE_FUNC(buffers_update)
+{
+    MENU_SET_HELP("%d MB of RAM. At most this many frames are held before Canon stops.",
+                  raw4k_buffers * (FRAME_BYTES >> 20));
+}
+
+static MENU_UPDATE_FUNC(area_update)
+{
+    int area = COERCE(raw4k_area, 0, (int)COUNT(areas) - 1);
+    uint32_t bytes = areas[area].width * 3 / 2 * areas[area].height;
+    MENU_SET_RINFO("%d MB/s", (int)(bytes / 1000 * (raw4k_half_rate ? 125 : 250) / 10000));
+}
+
+static MENU_UPDATE_FUNC(card_update)
+{
+    MENU_SET_RINFO("%s", raw_card()->type);
+}
+
+static struct menu_entry raw4k_menu[] = {
+    {
+        .name = "Frame buffers",
+        .priv = NULL,
+        .min = 2,
+        .max = MAX_BUFFERS,
+        .update = buffers_update,
+    },
+    {
+        .name = "Write while recording",
+        .priv = NULL,
+        .max = 1,
+        .help = "OFF: keep frames in RAM, save after Canon stops (tested path).",
+        .help2 = "ON: stream frames to the card during Canon's recording. Untested.",
+    },
+    {
+        .name = "RAW card",
+        .priv = NULL,
+        .max = 1,
+        .choices = CHOICES("Other card", "Canon's card"),
+        .update = card_update,
+        .help = "Other card: MLV goes to RAW4K/ on the card Canon is not recording to.",
+        .help2 = "Falls back to Canon's card (DCIM) if the other slot is empty or full.",
+    },
+    {
+        .name = "Recording area",
+        .priv = NULL,
+        .max = COUNT(areas) - 1,
+        .choices = CHOICES("4104x2166", "2560x1440", "1920x1080", "1280x720"),
+        .update = area_update,
+        .help = "Centered 1:1 crop of Canon's 4K sensor readout. Smaller = less data,",
+        .help2 = "so clips can run longer with Write while recording ON.",
+    },
+    {
+        .name = "Frame rate",
+        .priv = NULL,
+        .max = 1,
+        .choices = CHOICES("25 fps", "12.5 fps"),
+        .update = area_update,
+        .help = "12.5 fps keeps every other Canon frame: half the data rate.",
+    },
+};
+
+void mlv_lite_5d4_update(struct menu_entry *entry, struct menu_display_info *info)
+{
+    MENU_SET_RINFO("%s", status);
+    if (!movie_is_4k25() && !movie_is_fhd25())
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "5D4: set Canon movie size to 4K 25p or 1080p 25p.");
+    else if (movie_is_fhd25())
+        MENU_SET_WARNING(MENU_WARN_INFO, "1080p: full-width 1824x774 RAW (stretch 4:3). Last: %s",
+                         last_file[0] ? last_file : "none");
+    else
+        MENU_SET_WARNING(MENU_WARN_INFO, "Press Canon's Record button. Last file: %s",
+                         last_file[0] ? last_file : "none");
+}
+
+int mlv_lite_5d4_busy(void)
+{
+    return session_active;
+}
+
+void mlv_lite_5d4_init(volatile int *raw_video_enabled, int *buffers, int *write_live,
+                       int *card_mode, int *area, int *half_rate)
+{
+    raw4k_card_ptr = card_mode;
+    raw4k_menu[2].priv = card_mode;
+    raw4k_area_ptr = area;
+    raw4k_half_rate_ptr = half_rate;
+    raw4k_menu[3].priv = area;
+    raw4k_menu[4].priv = half_rate;
+    raw_video_enabled_ptr = raw_video_enabled;
+    raw4k_buffers_ptr = buffers;
+    raw4k_write_live_ptr = write_live;
+    raw4k_menu[0].priv = buffers;
+    raw4k_menu[1].priv = write_live;
+    task_running = 1;
+    task_create("raw4k_task", 0x1c, 0x1000, raw4k_task, 0);
+    menu_add("RAW video", raw4k_menu, COUNT(raw4k_menu));
+}
