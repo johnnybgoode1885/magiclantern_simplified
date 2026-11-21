@@ -74,6 +74,7 @@
 #include "fileprefix.h"
 #include "timer.h"
 #include "ml-cbr.h"
+#include "mlv_lite_5d4.h"
 #include "../../silent/lossless.h"
 #include "ml-cbr.h"
 
@@ -106,6 +107,7 @@ static int cam_1100d = 0;
 static int cam_5d3 = 0;
 static int cam_5d3_113 = 0;
 static int cam_5d3_123 = 0;
+static int cam_5d4 = 0;
 
 /**
  * resolution (in pixels) should be multiple of 16 horizontally (see http://www.magiclantern.fm/forum/index.php?topic=5839.0)
@@ -125,6 +127,14 @@ static const char * aspect_ratio_choices[] =       {"5:1","4:1","3:1","2.67:1","
 /* config variables */
 
 CONFIG_INT("raw.video.enabled", raw_video_enabled, 0);
+/* 5D4: frames held in RAM per clip, and whether to write during Canon recording. */
+static CONFIG_INT("raw.5d4.buffers", raw_5d4_buffers, 12);
+static CONFIG_INT("raw.5d4.write_live", raw_5d4_write_live, 0);
+/* 5D4: 0 = MLV to the card Canon is not recording to (if present), 1 = Canon's card. */
+static CONFIG_INT("raw.5d4.card", raw_5d4_card, 0);
+/* 5D4: centered crop saved from each 4K frame (0 = full), and 12.5 fps. */
+static CONFIG_INT("raw.5d4.area", raw_5d4_area, 0);
+static CONFIG_INT("raw.5d4.half_rate", raw_5d4_half_rate, 0);
 
 #define CARD_COUNT 2
 static int is_card_spanning_possible = 0;
@@ -154,7 +164,7 @@ static CONFIG_INT("raw.dolly", dolly_mode, 0);
 
 static CONFIG_INT("raw.preview", preview_mode, 0);
 #define PREVIEW_AUTO   (preview_mode == 0)
-#define PREVIEW_CANON  (preview_mode == 1)
+#define PREVIEW_CANON  (cam_5d4 || preview_mode == 1)
 #define PREVIEW_ML     (preview_mode == 2)
 #define PREVIEW_HACKED (preview_mode == 3)
 
@@ -180,7 +190,7 @@ static const int bpp_container[] = { 14, 12, 10, 14, 14, 14, 14, 14, 14 };
 /* "fake" lower bit depths using digital gain (for lossless JPEG) */
 //static const int bpp_digi_gain[] = { 14, 14, 14, 14, 12, 11, 10,  9,  8 };
 
-#define BPP     bpp_container[output_format]
+#define BPP     (cam_5d4 ? 14 : bpp_container[output_format])
 #define BPP_D   (raw_digital_gain_ok() ? bpp_digital_gain() : 14)
 
 static int bpp_digital_gain()
@@ -359,6 +369,8 @@ static GUARDED_BY(RawRecTask)   int64_t written_chunk[CARD_COUNT] = {0};        
 static GUARDED_BY(RawRecTask)   int writing_time[CARD_COUNT] = {0};               /* time spent by raw_video_rec_task in FIO_WriteFile calls */
 static GUARDED_BY(RawRecTask)   int idle_time[CARD_COUNT] = {0};                  /* time spent by raw_video_rec_task doing something else */
 static volatile                 uint32_t edmac_active = 0;
+static volatile int raw_copy_pending = 0;
+static volatile int raw_frame_callback_active = 0;
 static volatile                 uint32_t skip_frames = 0;
 
 /* for compress_task */
@@ -662,10 +674,13 @@ void update_cropping_offsets()
         skip_x = skip_x + 51;
         skip_y = skip_y - 6;
     }
+
+    if (cam_5d4)
+        skip_x = 0;
 }
 
 static REQUIRES(settings_sem)
-void update_resolution_params()
+void update_resolution_params(void)
 {
     /* max res X */
     /* make sure we don't get dead pixels from rounding */
@@ -690,12 +705,14 @@ void update_resolution_params()
 
     /* res X */
     res_x = MIN(resolution_presets_x[resolution_index_x] + res_x_fine, max_res_x);
-    if (is_camera("7D2", "1.1.2"))
+    if (cam_7d2 || cam_5d4)
     {
         // We don't know how to do EDMAC rect copies yet on this cam.
         // We use a fast memcpy variant, but are limited to full width copies.
         res_x = max_res_x;
     }
+    if (cam_5d4)
+        res_x = raw_info.pitch * 8 / BPP;
 
     /* res Y */
     int num = aspect_ratio_presets_num[aspect_ratio_index];
@@ -993,12 +1010,32 @@ static void measure_compression_ratio()
 
 static int setup_buffers();
 
+static int raw_menu_geometry(int *width, int *height)
+{
+    int w = raw_info.width;
+    int h = raw_info.height;
+    if (w < 320 || h < 160 || raw_info.pitch != w * 14 / 8)
+        return 0;
+
+    int aspect = COERCE(aspect_ratio_index, 0, COUNT(aspect_ratio_presets_num) - 1);
+    *width = w;
+    *height = calc_res_y(w, h, aspect_ratio_presets_num[aspect],
+                         aspect_ratio_presets_den[aspect], 1.0f);
+    return *height > 0;
+}
+
+static int show_5d4_raw_geometry(struct menu_display_info *info)
+{
+    if (!cam_5d4)
+        return 0;
+    MENU_SET_VALUE("4104x2166");
+    return 1;
+}
+
 static EXCLUDES(settings_sem)
 void refresh_raw_settings(int force)
 {
-    if (!lv) return;
-    
-    if (!RAW_IS_IDLE) return;
+    if (!lv || !RAW_IS_IDLE) return;
 
     take_semaphore(settings_sem, 0);
 
@@ -1046,6 +1083,11 @@ static MENU_UPDATE_FUNC(raw_main_update)
     refresh_cropmarks();
     
     if (!raw_video_enabled) return;
+    if (cam_5d4)
+    {
+        mlv_lite_5d4_update(entry, info);
+        return;
+    }
     
     refresh_raw_settings(0);
 
@@ -1089,13 +1131,18 @@ static MENU_UPDATE_FUNC(aspect_ratio_update_info)
 
 static MENU_UPDATE_FUNC(resolution_update)
 {
-    if (!raw_video_enabled || !lv)
+    if (!raw_video_enabled || (!lv && !cam_5d4))
     {
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Enable RAW video first.");
         MENU_SET_VALUE("N/A");
         return;
     }
     
+    if (show_5d4_raw_geometry(info))
+    {
+        MENU_SET_HELP("Uses the full RAW buffer width. Change Canon's movie mode to change it.");
+        return;
+    }
     refresh_raw_settings(1);
 
     MENU_SET_VALUE("%dx%d", res_x, res_y);
@@ -1103,7 +1150,7 @@ static MENU_UPDATE_FUNC(resolution_update)
     if (crop_factor) MENU_SET_RINFO("%s%d.%02dx", FMT_FIXEDPOINT2( crop_factor ));
 
     int selected_x = resolution_presets_x[resolution_index_x] + res_x_fine;
-    if (is_camera("7D2", "1.1.2"))
+    if (cam_7d2 || cam_5d4)
     {
         // We don't know how to do EDMAC rect copies yet on this cam.
         // We use a fast memcpy variant, but are limited to full width copies.
@@ -1168,13 +1215,25 @@ static MENU_SELECT_FUNC(resolution_change_fine_value)
 
 static MENU_UPDATE_FUNC(aspect_ratio_update)
 {
-    if (!raw_video_enabled || !lv)
+    if (!raw_video_enabled || (!lv && !cam_5d4))
     {
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Enable RAW video first.");
         MENU_SET_VALUE("N/A");
         return;
     }
 
+    if (cam_5d4 && RAW_IS_IDLE)
+    {
+        int width, height;
+        if (raw_menu_geometry(&width, &height))
+        {
+            MENU_SET_VALUE("%s", aspect_ratio_choices[COERCE(aspect_ratio_index, 0, COUNT(aspect_ratio_choices) - 1)]);
+            MENU_SET_HELP("Estimated frame: %dx%d, including uncalibrated sensor margins.", width, height);
+        }
+        else
+            MENU_SET_VALUE("Waiting for RAW");
+        return;
+    }
     refresh_raw_settings(0);
 
     int num = aspect_ratio_presets_num[aspect_ratio_index];
@@ -1331,7 +1390,7 @@ static MENU_UPDATE_FUNC(h264_proxy_update)
 
 static inline int use_h264_proxy()
 {
-    if (!h264_proxy_menu)
+    if (cam_5d4 || !h264_proxy_menu)
     {
         return 0;
     }
@@ -1520,7 +1579,7 @@ void realloc_buffers()
     /* yes, this may be a bit wasteful, but at least it works */
     /* note: full memory allocation is very slow (1-2 seconds) */
     shoot_mem_suite = shoot_malloc_suite(0);
-    srm_mem_suite = use_srm_memory ? srm_malloc_suite(0) : 0;
+    srm_mem_suite = use_srm_memory && !cam_5d4 ? srm_malloc_suite(0) : 0;
     info_led_off();
 
     printf("Shoot memory: %s\n", shoot_mem_suite ? format_memory_size(shoot_mem_suite->size) : "N/A");
@@ -1575,7 +1634,12 @@ int setup_buffers()
     /* discard old full-size buffers */
     fullsize_buffers[0] = fullsize_buffers[1] = 0;
 
-    if (fullres_buf_size > 20 * 1024 * 1024 - 1024 && !OUTPUT_COMPRESSION)
+    if (cam_5d4)
+    {
+        /* Canon keeps writing to its own buffer on the 5D4. */
+        fullsize_buffers[0] = UNCACHEABLE(raw_info.buffer);
+    }
+    else if (fullres_buf_size > 20 * 1024 * 1024 - 1024 && !OUTPUT_COMPRESSION)
     {
         /* large buffers? assume single-buffering is safe for uncompressed output */
         printf("Using single buffering (check with Show EDMAC).\n");
@@ -1783,7 +1847,9 @@ void raw_lv_request_update()
 {
     static int raw_lv_requested = 0;
 
-    if (raw_video_enabled && lv && is_movie_mode())
+    /* 5D4 records through the core redirect; the older 14-bit tap
+     * (lv_save_raw) stays off. */
+    if (raw_video_enabled && lv && is_movie_mode() && !cam_5d4)
     {
         if (!raw_lv_requested)
         {
@@ -2021,6 +2087,13 @@ unsigned int raw_rec_polling_cbr(unsigned int unused)
 {
     if (!compress_mq) return 0;
 
+    /* 5D4: the recorder task in mlv_lite_5d4.c owns all buffers. */
+    if (cam_5d4)
+    {
+        raw_lv_request_update();
+        return 0;
+    }
+
     raw_lv_request_update();
 
     /* auto-disable raw video in photo mode or outside LiveView */
@@ -2056,7 +2129,8 @@ unsigned int raw_rec_polling_cbr(unsigned int unused)
         /* raw video turned off? free any resources we might have got */
         if (shoot_mem_suite || srm_mem_suite)
         {
-            gui_uilock(UILOCK_EVERYTHING);
+            if (!cam_5d4)
+                gui_uilock(UILOCK_EVERYTHING);
             take_semaphore(settings_sem, 0);
             free_buffers();
             give_semaphore(settings_sem);
@@ -2066,7 +2140,7 @@ unsigned int raw_rec_polling_cbr(unsigned int unused)
     }
 
     /* reallocate buffers if needed (only if not recording) */
-    if (realloc && (RAW_IS_IDLE || RAW_IS_PREPARING) && gui_state == GUISTATE_IDLE)
+    if (!cam_5d4 && realloc && (RAW_IS_IDLE || RAW_IS_PREPARING) && gui_state == GUISTATE_IDLE)
     {
         gui_uilock(UILOCK_EVERYTHING);
         take_semaphore(settings_sem, 0);
@@ -2724,7 +2798,8 @@ static void compress_task()
                 printf("EDMAC copy resources locked.\n");
             }
 
-            edmac_start_spy();
+            if (!cam_5d4)
+                edmac_start_spy();
 
             continue;
         }
@@ -2820,17 +2895,28 @@ static void compress_task()
         else
         {
             edmac_active = 1;
-            edmac_copy_rectangle_cbr_start(
+            void *copy = edmac_copy_rectangle_cbr_start(
                 (void*)out_ptr, fullSizeBuffer,
                 raw_info.pitch, (skip_x + 7)/8*BPP, skip_y/2*2,
                 res_x * BPP/8, 0, 0,
                 res_x * BPP/8, res_y,
                 &edmac_cbr_r, &edmac_cbr_w, NULL
             );
+            if (cam_5d4 && !copy)
+            {
+                edmac_active = 0;
+                buffer_full = 1;
+                slots[slot_index].status = SLOT_FREE;
+                raw_copy_pending = 0;
+                NotifyBox(3000, "RAW frame copy failed");
+                continue;
+            }
         }
         
         /* mark it as completed */
         slots[slot_index].status = SLOT_FULL;
+        if (cam_5d4)
+            raw_copy_pending = 0;
     }
 }
 
@@ -2857,7 +2943,12 @@ void process_frame(int next_fullsize_buffer_pos)
         return;
     }
     
-    if (edmac_active)
+    /* A CPU copy can span multiple sensor frames. Keep frame numbering
+     * contiguous and let the VIDF timestamps reflect the skipped frames. */
+    if (cam_5d4 && raw_copy_pending)
+        return;
+
+    if (!cam_5d4 && edmac_active)
     {
         /* EDMAC too slow */
         NotifyBox(2000, "EDMAC timeout.");
@@ -2895,7 +2986,7 @@ void process_frame(int next_fullsize_buffer_pos)
             /* pre-recording before trigger? don't queue frames for writing */
             /* (do nothing here) */
         }
-        else
+        else if (!cam_5d4)
         {
             /* send it for saving, even if it isn't done yet */
             /* (the recording thread will wait until it's done) */
@@ -2925,7 +3016,22 @@ void process_frame(int next_fullsize_buffer_pos)
     /* for some reason, compression cannot be started from vsync */
     /* let's delegate it to another task */
     ASSERT(compress_mq);
-    msg_queue_post(compress_mq, capture_slot | (next_fullsize_buffer_pos << 16));
+    if (cam_5d4)
+        raw_copy_pending = 1;
+    int post_error = msg_queue_post(compress_mq, capture_slot | (next_fullsize_buffer_pos << 16));
+    if (cam_5d4 && post_error)
+    {
+        slots[capture_slot].status = SLOT_FREE;
+        buffer_full = 1;
+        raw_copy_pending = 0;
+        return;
+    }
+    if (cam_5d4 && raw_recording_state != RAW_PRE_RECORDING)
+    {
+        /* Publish the slot only after the copy task has accepted it. */
+        writing_queue[writing_queue_tail] = capture_slot;
+        INC_MOD(writing_queue_tail, COUNT(writing_queue));
+    }
 
     /* advance to next frame */
     frame_count++;
@@ -2940,7 +3046,8 @@ unsigned int FAST raw_rec_vsync_cbr(unsigned int unused)
     if (!compress_mq) return 0;
     if (!is_movie_mode()) return 0;
 
-    hack_liveview_vsync();
+    if (!cam_5d4)
+        hack_liveview_vsync();
  
     /* panning window is updated when recording, but also when not recording */
     panning_update();
@@ -2950,12 +3057,21 @@ unsigned int FAST raw_rec_vsync_cbr(unsigned int unused)
     if (buffer_full) return 0;
     
     /* double-buffering */
-    raw_lv_redirect_edmac(fullsize_buffers[fullsize_buffer_pos % 2]);
+    if (!cam_5d4)
+        raw_lv_redirect_edmac(fullsize_buffers[fullsize_buffer_pos % 2]);
 
     /* advance to next buffer for the upcoming capture */
     int next_fullsize_buffer_pos = (fullsize_buffer_pos + 1) % 2;
 
-    process_frame(next_fullsize_buffer_pos);
+    if (cam_5d4)
+    {
+        raw_frame_callback_active = 1;
+        if (RAW_IS_RECORDING && !buffer_full)
+            process_frame(next_fullsize_buffer_pos);
+        raw_frame_callback_active = 0;
+    }
+    else
+        process_frame(next_fullsize_buffer_pos);
 
     fullsize_buffer_pos = next_fullsize_buffer_pos;
 
@@ -3187,11 +3303,14 @@ int write_mlv_chunk_headers(FILE *f, int chunk, int card_index)
     int hdr_size = FIO_SeekSkipFile(f, 0, SEEK_CUR);
     
     /* insert a null block so the header size is multiple of 512 bytes */
-    mlv_hdr_t nul_hdr;
-    mlv_set_type(&nul_hdr, "NULL");
-    int padded_size = (hdr_size + sizeof(nul_hdr) + 511) & ~511;
-    nul_hdr.blockSize = padded_size - hdr_size;
-    if (FIO_WriteFile(f, &nul_hdr, nul_hdr.blockSize) != (int)nul_hdr.blockSize) return 0;
+    struct {
+        mlv_hdr_t header;
+        uint8_t padding[511];
+    } null_block = {0};
+    mlv_set_type(&null_block.header, "NULL");
+    int padded_size = (hdr_size + sizeof(null_block.header) + 511) & ~511;
+    null_block.header.blockSize = padded_size - hdr_size;
+    if (FIO_WriteFile(f, &null_block, null_block.header.blockSize) != (int)null_block.header.blockSize) return 0;
     
     return padded_size;
 }
@@ -3420,20 +3539,44 @@ void raw_video_rec_task(uint32_t card_index)
         raw_set_dirty();
         if (!raw_update_params())
         {
-            NotifyBox(5000, "Raw detect error");
+            NotifyBox(5000, cam_5d4 && raw_lv_settings_still_valid()
+                ? "RAW black-level check failed" : "Raw detect error");
             goto cleanup;
         }
 
         take_semaphore(settings_sem, 0);
+        /* A previous start attempt may have freed both suites in cleanup. */
+        if (cam_5d4 && !shoot_mem_suite && !srm_mem_suite)
+            realloc_buffers();
         update_resolution_params();
-        setup_buffers();
-        setup_bit_depth();
+        int buffers_ready = setup_buffers();
+        if (buffers_ready && valid_slot_count > 0)
+            setup_bit_depth();
         give_semaphore(settings_sem);
+
+        if (!buffers_ready || !valid_slot_count)
+        {
+            NotifyBox(5000, "No RAW frame buffers");
+            goto cleanup;
+        }
+
+        fps = fps_get_current_x1000();
+        if (!fps)
+        {
+            NotifyBox(5000, "RAW frame rate unavailable");
+            goto cleanup;
+        }
+        if (cam_5d4 && !wait_lv_frames(2))
+        {
+            NotifyBox(5000, "No RAW frame sync");
+            goto cleanup;
+        }
 
         /* create output file */
         raw_movie_filename = get_next_raw_movie_file_name();
         if (raw_movie_filename == NULL)
         {
+            NotifyBox(5000, "No RAW clip filename available");
             goto cleanup;
         }
         strcpy(chunk_filename[card_index], raw_movie_filename);
@@ -3454,18 +3597,17 @@ void raw_video_rec_task(uint32_t card_index)
             NotifyBox(5000, "Card Full");
             goto cleanup;
         }
-        hack_liveview(0);
-        liveview_hacked = 1;
+        if (!cam_5d4)
+        {
+            hack_liveview(0);
+            liveview_hacked = 1;
+        }
 
         /* try a sync beep (not very precise, but better than nothing) */
         if(sync_beep)
         {
             beep();
         }
-
-        fps = fps_get_current_x1000();
-        if (fps == 0)
-            goto cleanup;
 
         /* signal start of recording to the compression task */
         // FIXME SJE let's not use INT_MAX as a signal with meaning,
@@ -3765,7 +3907,7 @@ abort:
 
 abort_and_check_early_stop:
 
-            if (!RECORDING_H264 && card_index == 0)
+            if (!cam_5d4 && !RECORDING_H264 && card_index == 0)
             {
                 /* faster writing speed that way */
                 PauseLiveView();
@@ -3791,21 +3933,30 @@ abort_and_check_early_stop:
     }
 
     /* make sure the user doesn't rush to turn off the camera or something */
-    gui_uilock(UILOCK_EVERYTHING);
+    if (!cam_5d4)
+        gui_uilock(UILOCK_EVERYTHING);
     
     /* done, this will stop the vsync CBR and the copying task */
     raw_recording_state = RAW_FINISHING;
     mlv_rec_call_cbr(MLV_REC_EVENT_STOPPING, NULL);
 
     /* wait until the other tasks calm down */
-    wait_lv_frames(2);
+    if (cam_5d4 && card_index == 0)
+    {
+        /* Keep the slot and Canon's Live View buffer valid until the worker finishes. */
+        while (raw_frame_callback_active || raw_copy_pending)
+            msleep(10);
+    }
+    else
+        wait_lv_frames(2);
 
     /* signal end of recording to the compression task */
     msg_queue_post(compress_mq, INT_MIN);
 
-    set_recording_custom(CUSTOM_RECORDING_NOT_RECORDING);
+    if (!cam_5d4)
+        set_recording_custom(CUSTOM_RECORDING_NOT_RECORDING);
 
-    if (!RECORDING_H264 && card_index == 0)
+    if (!cam_5d4 && !RECORDING_H264 && card_index == 0)
     {
         /* faster writing speed that way */
         PauseLiveView();
@@ -3852,6 +4003,8 @@ abort_and_check_early_stop:
 
             if (slots[slot_index].status != SLOT_FULL)
             {
+                if (cam_5d4)
+                    continue;
                 bmp_printf( FONT_MED, 30, 110, 
                     "Slot %d: frame %d not saved ", slot_index, slots[slot_index].frame_number
                 );
@@ -3955,7 +4108,10 @@ cleanup:
             printf("H.264 stopped.\n");
         }
 
-        ResumeLiveView();
+        if (cam_5d4)
+            set_recording_custom(CUSTOM_RECORDING_NOT_RECORDING);
+        else
+            ResumeLiveView();
         redraw();
         raw_recording_state = RAW_IDLE;
         mlv_rec_call_cbr(MLV_REC_EVENT_STOPPED, NULL);
@@ -3973,6 +4129,13 @@ void raw_start_stop()
     }
     else
     {
+        if (cam_5d4)
+        {
+            /* Canon can reuse the single RAW buffer during the CPU copy. */
+            NotifyBox(3000, "5D4: press Canon's Record button in 4K 25p");
+            return;
+        }
+
         printf("Starting raw recording...\n");
         /* raw_rec_task will change state to RAW_PREPARING */
         gui_stop_menu();
@@ -4179,6 +4342,10 @@ static REQUIRES(GuiMainTask)
 unsigned int raw_rec_keypress_cbr(unsigned int key)
 {
     if (!raw_video_enabled)
+        return 1;
+
+    /* 5D4: Canon's own recording drives the RAW capture. */
+    if (cam_5d4)
         return 1;
 
     if (!is_movie_mode())
@@ -4514,13 +4681,20 @@ static unsigned int raw_rec_init()
     cam_5d3_113 = is_camera("5D3",  "1.1.3");
     cam_5d3_123 = is_camera("5D3",  "1.2.3");
     cam_5d3 = (cam_5d3_113 || cam_5d3_123);
+    cam_5d4 = is_camera("5D4",  "1.3.3");
+    /* Require opt-in each boot while the 5D4 RAW tap is under test. */
+    if (cam_5d4)
+    {
+        raw_video_enabled = 0;
+        raw_video_menu[0].help2 = "5D IV: set Canon 4K 25p and press Canon's Record button.";
+    }
 
     // Only enable card spanning if dual slot cam,
     // and both SD and CF cards are present.
     //
     // FIXME this is fairly horrible logic and should be changed when we
     // expose cam properties directly to modules.
-    if ((cam_5d3 || cam_7d2)
+    if ((cam_5d3 || cam_7d2 || cam_5d4)
         && (is_dir("A:/") && is_dir("B:/"))
        )
     {
@@ -4557,7 +4731,17 @@ static unsigned int raw_rec_init()
         }
     }
 
+    if (cam_5d4)
+    {
+        raw_video_menu->children[2].max = 0;
+        output_format = 0;
+        raw_video_menu->children[3].shidden = 1;
+    }
+
     menu_add("Movie", raw_video_menu, COUNT(raw_video_menu));
+    if (cam_5d4)
+        mlv_lite_5d4_init((volatile int *)&raw_video_enabled, &raw_5d4_buffers, &raw_5d4_write_live,
+                          &raw_5d4_card, &raw_5d4_area, &raw_5d4_half_rate);
 
     /* hack: force proper alignment in menu */
     raw_video_menu->children->parent_menu->split_pos = 15;
@@ -4615,6 +4799,11 @@ MODULE_CBRS_END()
 
 MODULE_CONFIGS_START()
     MODULE_CONFIG(raw_video_enabled)
+    MODULE_CONFIG(raw_5d4_buffers)
+    MODULE_CONFIG(raw_5d4_write_live)
+    MODULE_CONFIG(raw_5d4_card)
+    MODULE_CONFIG(raw_5d4_area)
+    MODULE_CONFIG(raw_5d4_half_rate)
     MODULE_CONFIG(resolution_index_x)
     MODULE_CONFIG(res_x_fine)
     MODULE_CONFIG(aspect_ratio_index)

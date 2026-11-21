@@ -5670,6 +5670,10 @@ static void menu_open()
 { 
     if (menu_shown)
         return;
+#ifdef CONFIG_5D4
+    if (RECORDING_RAW)
+        return;
+#endif
 
     DryosDebugMsg(0, 15, "in menu_open");
     

@@ -884,7 +884,46 @@ extern int show_cpu_usage_flag;
 static int gui_events_show = 0;
 static MENU_SELECT_FUNC(gui_events_toggle);
 
+#if defined(CONFIG_5D4) && defined(CONFIG_RAW_LIVEVIEW)
+static void save_raw_video_status(void)
+{
+    extern void *lv_raw_get_buffer(void);
+    extern int lv_raw_get_width(void), lv_raw_get_height(void), lv_raw_get_bits_per_pixel(void);
+    FILE *file = FIO_CreateFile("ML/LOGS/RAWVIDEO.TXT");
+    if (!file)
+    {
+        NotifyBox(3000, "Could not open RAWVIDEO.TXT");
+        return;
+    }
+    my_fprintf(file, "Live View=%d Movie=%d Canon resolution=%d fps=%d RAW enabled=%d\n",
+               lv, is_movie_mode(), video_mode_resolution, video_mode_fps, raw_lv_is_enabled());
+    my_fprintf(file, "Movie select=%d Shooting mode=%d\n", lv_movie_select, shooting_mode);
+    if (lv && raw_lv_is_enabled())
+    {
+        my_fprintf(file, "Canon buffer=0x%08x width=%d height=%d bpp=%d\n",
+                   (unsigned int)(uintptr_t)lv_raw_get_buffer(), lv_raw_get_width(), lv_raw_get_height(),
+                   lv_raw_get_bits_per_pixel());
+        my_fprintf(file, "ML buffer=0x%08x width=%d height=%d pitch=%d bpp=%d\n",
+                   (unsigned int)(uintptr_t)raw_info.buffer, raw_info.width, raw_info.height, raw_info.pitch,
+                   raw_info.bits_per_pixel);
+        my_fprintf(file, "EDMAC shadow address=0x%08x geometry=0x%08x\n",
+                   shamem_read(RAW_LV_EDMAC_CHANNEL_ADDR + offsetof(struct edmac_mmio, ram_addr)),
+                   shamem_read(RAW_LV_EDMAC_CHANNEL_ADDR + offsetof(struct edmac_mmio, yb_xb)));
+    }
+    FIO_CloseFile(file);
+    NotifyBox(3000, "Saved ML/LOGS/RAWVIDEO.TXT");
+}
+#endif
+
 static struct menu_entry debug_menus[] = {
+#if defined(CONFIG_5D4) && defined(CONFIG_RAW_LIVEVIEW)
+    {
+        .name = "Save RAW video status",
+        .priv = save_raw_video_status,
+        .select = run_in_separate_task,
+        .help = "Save Live View and RAW frame status to ML/LOGS/RAWVIDEO.TXT."
+    },
+#endif
     MENU_PLACEHOLDER("File Manager"),
 #ifdef CONFIG_HEXDUMP
     {
