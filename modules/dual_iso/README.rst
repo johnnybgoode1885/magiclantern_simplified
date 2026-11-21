@@ -39,3 +39,26 @@ Tips and tricks
   regarding shadow noise, but with much less aliasing artifacts.
 * Be careful with long exposures, you may get lots of hot pixels.
 
+5D Mark IV Dual Pixel research
+------------------------------
+
+The 5D4.133 port does not enable this module. The existing implementation
+patches gain selection for alternating sensor lines. Its camera table has no
+5D4 entry, and the 5D4 port has no verified CMOS/ADTG write hook.
+
+Using Dual Pixel RAW to retain full pixel resolution with two analog gains
+would require an additional, different primitive: independent gain settings
+for the A and B photodiode readouts of each photosite. The current 5D4 ROM
+trace shows one ISO value in a DPRaw capture job and a getter for a DPRaw
+buffer. Neither identifies separate A/B gain fields. Do not copy another
+camera's line-gain register layout into the 5D4 branch.
+
+5D Mark IV verification needed
+------------------------------
+
+Before adding a 5D4 implementation here, verify on hardware: the sensor
+register stream for ordinary and DPRaw still captures at several ISOs; a
+separate A/B gain field and its valid range; A-only and A+B RAW values under
+controlled light; and restoration of the original register state after
+capture. Until then, a per-photodiode Dual ISO mode is unsupported.
+
