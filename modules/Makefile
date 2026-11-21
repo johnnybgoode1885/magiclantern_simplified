@@ -49,6 +49,7 @@ ML_MODULES = \
     lua \
     bench \
     rawusb \
+    mfconf \
     selftest \
     adv_int \
     crop_rec \
