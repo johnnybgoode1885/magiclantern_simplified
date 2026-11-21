@@ -157,7 +157,10 @@ int get_expsim();
 
 bool FAST is_movie_mode()
 {
-    #ifdef CONFIG_NO_DEDICATED_MOVIE_MODE
+    #if defined(CONFIG_5D4)
+    /* The Live View movie switch is independent of the exposure mode dial. */
+    return lv_movie_select == LVMS_ENABLE_MOVIE || shooting_mode == SHOOTMODE_MOVIE;
+    #elif defined(CONFIG_NO_DEDICATED_MOVIE_MODE)
     return 
             #if defined(CONFIG_5D2) || defined(CONFIG_50D) /* the switch is in the menus */
             lv && 
@@ -220,6 +223,9 @@ PROP_HANDLER(PROP_DISPSENSOR_CTRL)
 
 volatile int video_mode_crop = 0;
 volatile int video_mode_fps = 0;
+#ifdef CONFIG_5D4
+volatile int video_mode_fps_x1000 = 0;
+#endif
 volatile int video_mode_resolution = 0; // 0 if full hd, 1 if 720p, 2 if 480p
 PROP_HANDLER(PROP_VIDEO_MODE)
 {
@@ -233,6 +239,9 @@ PROP_HANDLER(PROP_VIDEO_MODE)
     // Old code assumes 2 digits only, e.g. flip_zoom_twostage()
     // Add 50 to round up, so e.g. 29.97 gets reported as 30.
     video_mode_fps = (buf[2] + 50) / 100;
+    #ifdef CONFIG_5D4
+    video_mode_fps_x1000 = buf[2] * 10;
+    #endif
     #else
     video_mode_crop = buf[0];
     video_mode_resolution = buf[1];
@@ -245,6 +254,9 @@ PROP_HANDLER( PROP_LV_ACTION )
 {
 #ifdef CONFIG_5D4
     lv_5d4 = !buf[0];
+#ifdef CONFIG_RAW_LIVEVIEW
+    lv = lv_5d4;
+#endif
 #else
     lv = !buf[0];
 #endif

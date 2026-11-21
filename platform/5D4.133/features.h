@@ -26,3 +26,7 @@
 // We can't yet rely on image capture.  Cam crashes due to null pointer,
 // I think?  If it fails to AF lock, for example.
 #define CONFIG_IMAGE_CAPTURE_NOT_WORKING
+
+#define CONFIG_STATE_OBJECT_HOOKS
+#define CONFIG_LIVEVIEW
+#define CONFIG_RAW_LIVEVIEW

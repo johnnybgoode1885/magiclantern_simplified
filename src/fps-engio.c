@@ -921,6 +921,12 @@ int fps_get_current_x1000()
         return 0;
     int fps_timer = (get_fps_register_b() & 0xFFFF) + 1;
     int fps_x1000 = TIMER_TO_FPS_x1000(fps_timer);
+#ifdef CONFIG_5D4
+    /* The movie property provides an exact nominal rate when SHAMEM has no timer. */
+    extern volatile int video_mode_fps_x1000;
+    if (!fps_x1000 && is_movie_mode())
+        return video_mode_fps_x1000;
+#endif
     return fps_x1000;
 }
 

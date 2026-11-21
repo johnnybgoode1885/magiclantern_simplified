@@ -25,6 +25,8 @@ struct card_info * get_shooting_card();
 struct card_info * get_card(int cardId);
 
 int get_free_space_32k (const struct card_info * card);
+/* Returns zero if the card's free-space properties have not been received. */
+int get_card_free_bytes(const struct card_info *card, uint64_t *bytes);
 
 /* returns true if the specified file or directory exists */
 int is_file(const char* path);

@@ -21,6 +21,12 @@
 #define MALLOC_STRUCT_ADDR 0x21750
 //#define MALLOC_FREE_MEMORY (MEM(MALLOC_STRUCT + 8) - MEM(MALLOC_STRUCT + 0x1C))
 
+#define SRM_MAX_BUF_COUNT_VIDEO_MODE 1
+#define SRM_BUFFER_SIZE 0x3300000 // FIXME: verify raw_buffer_size from srm_malloc_cbr on-camera
+
+#define RAW_LV_EDMAC_CHANNEL_ADDR 0xd0004200
+#define SHAD_GAIN_REGISTER 0xd0008030 // copied from 7D2, safe while _EngDrvOut is a nop
+
 #define DRYOS_ASSERT_HANDLER 0x4ab0 // from debug_assert function, hard to miss
 
 #define CURRENT_GUI_MODE (*(int*)0x6fc0) // from SetGUIRequestMode
@@ -35,10 +41,8 @@
 //address of XimrContext structure to redraw in FEATURE_VRAM_RGBA
 #define XIMR_CONTEXT 0x4d1fc // see 0xfe444ff0, check setup for that call
 
-// In bindGUIEventFromGUICBR, look for "LV Set" => arg0 = 8
-// Next, in SetGUIRequestMode, look at what code calls NotifyGUIEvent(8, something)
-// skip RECORDING variant for now
-#define GUIMODE_ML_MENU (lv ? 0x48 : GUIMODE_PLAY)
+// Use the original port's menu backing mode while Live View support is under test.
+#define GUIMODE_ML_MENU GUIMODE_PLAY
 
 // I can't find any official data. Unofficial say 100k
 #define CANON_SHUTTER_RATING 100000

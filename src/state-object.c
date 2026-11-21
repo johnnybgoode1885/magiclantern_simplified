@@ -14,6 +14,7 @@
 #include "property.h"
 #include "fps.h"
 #include "module.h"
+#include "timer.h"
 
 /* to refactor with CBR */
 extern void _lv_vsync_signal();
@@ -44,19 +45,21 @@ static void stateobj_install_hook(struct state_object * stateobj, int input, int
 }
 */
 
-static volatile int vsync_counter = 0;
+static volatile unsigned int vsync_counter = 0;
 #ifndef CONFIG_7D_MASTER
 /* waits for N LiveView frames */
 int wait_lv_frames(int num_frames)
 {
-    vsync_counter = 0;
+    unsigned int start = vsync_counter;
+    if (num_frames <= 0)
+        return 1;
     int count = 0;
     int fps = fps_get_current_x1000();
     if (fps == 0)
         return 0;
 
     int frame_duration = 1000000 / fps;
-    while (vsync_counter < num_frames)
+    while (vsync_counter - start < (unsigned int)num_frames)
     {
         /* handle FPS override changes during the wait */
         fps = fps_get_current_x1000();
@@ -212,7 +215,7 @@ static int FAST stateobj_lv_spy(struct state_object * self, int x, int input, in
     if (self == LV_STATE && input==4 && old_state==4) // AJ_ResetPSave_n_WB_n_LVREC_MVR_EV_EXPOSURESTARTED => perfect sync for digic on 5D2 :)
     #elif defined(CONFIG_550D)
     if (self == LV_STATE && input==5 && old_state == 5) // SYNC_GetEngineResource => perfect sync for digic :)
-    #elif defined(CONFIG_EVF_STATE_SYNC)
+    #elif defined(CONFIG_EVF_STATE_SYNC) && !defined(CONFIG_5D4)
     if (self == EVF_STATE && input == 5 && old_state == 5) // evfReadOutDoneInterrupt => perfect sync for digic :)
     #else
     if (0)
@@ -235,7 +238,7 @@ static int FAST stateobj_lv_spy(struct state_object * self, int x, int input, in
         vsync_func();
     }
     #endif
-    #ifdef EVF_STATE
+    #if defined(EVF_STATE) && !defined(CONFIG_5D4)
     if (self == EVF_STATE && input == 4 && old_state == 5) // evfSetParamInterrupt
     {
         #if defined(CONFIG_EVF_STATE_SYNC) // exception for overriding ISO
@@ -283,6 +286,81 @@ static int stateobj_start_spy(struct state_object * stateobj, void* spy)
     return 0; //not used currently
 }
 
+#ifdef CONFIG_5D4
+/* BayerRawPath registers this callback in RAM via 0xfe242fd4. */
+#define BAYER_RAW_CALLBACK (*(void (*volatile *)(void *))0x14428)
+static volatile unsigned int raw_write_completions;
+static volatile uint32_t raw_write_ticks;
+static volatile uint32_t raw_write_mem1_wr2;
+static volatile uint32_t raw_write_edmac8;
+
+static void bayer_raw_complete(void *arg)
+{
+    raw_write_ticks = GET_DIGIC_TIMER();
+    raw_write_mem1_wr2 = *(const volatile uint32_t *)0xd0004208;
+    raw_write_edmac8 = *(const volatile uint32_t *)0xd0026408;
+    raw_write_completions++;
+    ((void (*)(void *))0xfe20b875)(arg);
+}
+
+unsigned int raw_5d4_write_completions(void)
+{
+    return raw_write_completions;
+}
+
+uint32_t raw_5d4_write_ticks(void)
+{
+    return raw_write_ticks;
+}
+
+uint32_t raw_5d4_write_mem1_wr2(void)
+{
+    return raw_write_mem1_wr2;
+}
+
+uint32_t raw_5d4_write_edmac8(void)
+{
+    return raw_write_edmac8;
+}
+
+static int evf_readout_done(void *arg, int z, int t)
+{
+    int (*canon_readout_done)(void *, int, int) = (void *)EVF_READOUT_DONE;
+    int result = canon_readout_done(arg, z, t);
+    if (lv)
+        vsync_func();
+    return result;
+}
+
+static void evf_hook_task(void *unused)
+{
+    /* Canon's task calls the matrix entries directly. The function pointer
+     * in the object is outside the dispatch path for these events. */
+    static struct state_transition matrix[21 * 10];
+    const struct state_transition *canon_matrix = (void *)EVF_STATE_MATRIX;
+    memcpy(matrix, canon_matrix, sizeof(matrix));
+    for (int i = 0; i < COUNT(matrix); i++)
+        if ((uintptr_t)matrix[i].state_transition_function == EVF_READOUT_DONE)
+            matrix[i].state_transition_function = (state_transition_function_t)(void *)evf_readout_done;
+
+    TASK_LOOP
+    {
+        /* Canon can recreate the state object following a mode transition. */
+        uint32_t irq = cli();
+        struct state_object *evf = EVF_STATE;
+        if ((uintptr_t)evf >= 0x4000 && (uintptr_t)evf < 0x20000000 &&
+            evf->state_matrix == canon_matrix &&
+            evf->max_inputs == 21 && evf->max_states == 10)
+            evf->state_matrix = matrix;
+        if (BAYER_RAW_CALLBACK == (void (*)(void *))0xfe20b875)
+            BAYER_RAW_CALLBACK = bayer_raw_complete;
+        sei(irq);
+        msleep(50);
+    }
+}
+TASK_CREATE("evf_hook", evf_hook_task, 0, 0x1e, 0x1000);
+#endif
+
 static void state_init(void* unused)
 {
     #ifdef DISPLAY_STATE
@@ -292,7 +370,7 @@ static void state_init(void* unused)
         while(!LV_STATE) msleep(50);
         stateobj_start_spy(LV_STATE, stateobj_lv_spy);
     #endif
-    #ifdef EVF_STATE
+    #if defined(EVF_STATE) && !defined(CONFIG_5D4)
         stateobj_start_spy(EVF_STATE, stateobj_lv_spy);
     #endif
     

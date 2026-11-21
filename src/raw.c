@@ -135,7 +135,7 @@ static int (*dual_iso_get_dr_improvement)() = MODULE_FUNCTION(dual_iso_get_dr_im
 #endif
 
 
-#ifdef CONFIG_RAW_LIVEVIEW
+#if defined(CONFIG_RAW_LIVEVIEW) && !defined(CONFIG_5D4)
 // volatile because this points at some OS managed MMIO
 static volatile struct edmac_mmio *raw_lv_edmac = (struct edmac_mmio *)RAW_LV_EDMAC_CHANNEL_ADDR;
 #endif
@@ -694,6 +694,11 @@ extern void reverse_bytes_order(char* buf, int count);
 
 #ifdef CONFIG_RAW_LIVEVIEW
 
+#ifdef CONFIG_5D4
+extern void *lv_raw_get_buffer(void);
+extern int lv_raw_get_width(void), lv_raw_get_height(void), lv_raw_get_bits_per_pixel(void);
+#endif
+
 #ifdef CONFIG_EDMAC_RAW_SLURP
 /* can be either allocated by us or Canon's default */
 static void * raw_allocated_lv_buffer = 0;
@@ -704,7 +709,9 @@ static int raw_lv_buffer_size = 0;
 /* our default LiveView buffer (which can be DEFAULT_RAW_BUFFER or allocated) */
 static void* raw_get_default_lv_buffer()
 {
-#if !defined(CONFIG_EDMAC_RAW_SLURP)
+#if defined(CONFIG_5D4)
+    return CACHEABLE(lv_raw_get_buffer());
+#elif !defined(CONFIG_EDMAC_RAW_SLURP)
     return CACHEABLE(shamem_read((uint32_t)&(raw_lv_edmac->ram_addr)));
 #else
     return CACHEABLE(raw_lv_buffer);
@@ -713,7 +720,12 @@ static void* raw_get_default_lv_buffer()
 /* returns 1 on success */
 static int raw_lv_get_resolution(int* width, int* height)
 {
-#ifdef CONFIG_EDMAC_RAW_SLURP
+#if defined(CONFIG_5D4)
+    *width = lv_raw_get_width();
+    *height = lv_raw_get_height();
+    return lv_raw_get_bits_per_pixel() == 14 && *width >= 320 &&
+           *width <= 8192 && (*width % 8) == 0 && *height >= 160 && *height <= 8192;
+#elif defined(CONFIG_EDMAC_RAW_SLURP)
     /*
      * from adtg_gui.c:
      * {0xC0F0,   0x6800, 0, "RAW first line|column. Column is / 8 on 5D3 (parallel readout?)"},
@@ -1061,6 +1073,13 @@ int raw_update_params_work()
         skip_left   = 0; // we can't crop properly yet, so this must be 0
         #endif
 
+        #ifdef CONFIG_5D4
+        /* Candidate optical-black rows in the measured packed DCI 4K tap.
+         * Calibration below validates the samples before permitting capture. */
+        if (mv && video_mode_resolution == 3 && !zoom)
+            skip_top = 16;
+        #endif
+
         #ifdef CONFIG_200D
         // darktable source says:
         // Vertical x="0" width="260"
@@ -1215,7 +1234,11 @@ int raw_update_params_work()
     /* photo mode and crop/zoom modes use 1:1 readout */
     /* LiveView uses 3x3 column binning / line skipping on most models */
     /* and 3x5 in 720p */
-    if (!lv || zoom || video_mode_crop)
+    if (!lv || zoom || video_mode_crop
+#ifdef CONFIG_5D4
+        || (mv && video_mode_resolution == 3) /* Canon DCI 4K */
+#endif
+    )
     {
         raw_capture_info.binning_x  = raw_capture_info.binning_y  = 1;
         raw_capture_info.skipping_x = raw_capture_info.skipping_y = 0;
@@ -1250,6 +1273,11 @@ int raw_update_params_work()
             /* raw dimensions changed in LiveView? return failure and wait for the next call */
             /* next valid call can be after two frames (until then, return failure) */
             int fps = fps_get_current_x1000();
+#ifdef CONFIG_5D4
+            /* Use Canon's movie rate for the settling delay if the timer is unavailable. */
+            if (fps == 0 && mv)
+                fps = video_mode_fps * 1000;
+#endif
             if (fps == 0)
             {
                 dbg_printf("LV raw div by zero avoided\n");
@@ -1997,6 +2025,36 @@ static int autodetect_black_level(int* black_mean, int* black_stdev_x100)
         x2 -= 20;
         y2 -= 4;
 
+#ifdef CONFIG_5D4
+        if (lv && is_movie_mode() && video_mode_resolution == 3)
+        {
+            /* Test all four Bayer phases across the frame. Reject empty or
+             * illuminated rows instead of writing guessed black metadata. */
+            int sum = 0;
+            int noise = 0;
+            for (int x = x1; x < x2; x += 256)
+            {
+                int end = MIN(x + 256, x2);
+                for (int row = 0; row < 2; row++)
+                {
+                    for (int col = 0; col < 2; col++)
+                    {
+                        int mean = 0, stdev = 0;
+                        autodetect_black_level_calc(x + col, end, y1 + row, y2, 16, 2,
+                                                   &mean, &stdev);
+                        if (ABS(mean - 2048) >= 64 || stdev > 3200)
+                            return 0;
+                        sum += mean;
+                        noise = MAX(noise, stdev);
+                    }
+                }
+            }
+            *black_mean = sum / (4 * ((x2 - x1 + 255) / 256));
+            *black_stdev_x100 = MAX(noise, 100);
+            return 1;
+        }
+#endif
+
         autodetect_black_level_calc(
             x1, x2, y1, y2,
             dx, dy,
@@ -2133,7 +2191,10 @@ static void* redirected_raw_buffer = 0;
 /* to be called from vsync hooks */
 void FAST raw_lv_redirect_edmac(void* ptr)
 {
-    #ifdef CONFIG_EDMAC_RAW_SLURP
+    #if defined(CONFIG_5D4)
+    /* Canon owns the RAW destination on this port. */
+    (void)ptr;
+    #elif defined(CONFIG_EDMAC_RAW_SLURP)
     redirected_raw_buffer = (void*) CACHEABLE(ptr);
     #else
     raw_lv_edmac->ram_addr = (uint32_t)CACHEABLE(ptr);
@@ -2484,6 +2545,11 @@ static void raw_lv_enable()
     // Defaults to 0, SAP::HEAD
     //call("lv_set_raw_wp", 0);
 #endif
+#ifdef CONFIG_5D4
+    /* MLV's 5D4 copy path expects packed 14-bit data. */
+    call("lv_unpack_raw", 0);
+    call("lv_set_raw_wp", 2);
+#endif
     call("lv_save_raw", 1);
 #endif
 
@@ -2640,7 +2706,7 @@ void raw_lv_request_bpp(int bpp)
             MODE_12BIT = 0x010,
             MODE_10BIT = 0x000,
         };
-    #elif defined(CONFIG_200D) | defined(CONFIG_6D2) | defined(CONFIG_7D2)
+    #elif defined(CONFIG_200D) | defined(CONFIG_6D2) | defined(CONFIG_7D2) | defined(CONFIG_5D4)
     // FIXME currently doesn't do anything for 6D2 or 7D2 since
     // EngDrvOut() is a nop there.  Some definition of the enum is required to build.
     // See 200D for a safe filtered EngDrvOut() - which probably should be more

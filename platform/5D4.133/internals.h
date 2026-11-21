@@ -11,9 +11,11 @@
 // Digic 6 does not have bitmap font in ROM, try to load it from card
 #define CONFIG_NO_BFNT
 
-// SRM is untested, this define is to allowing building
-// without SRM_BUFFER_SIZE being found
-#define CONFIG_MEMORY_SRM_NOT_WORKING
+// wanted to get raw_rec_vsync_cbr running via vsync_func, for mlv_lite
+#define CONFIG_EVF_STATE_SYNC
+
+// SRM is untested on 5D4, verify SRM_BUFFER_SIZE via srm_malloc_cbr on-camera
+//#define CONFIG_MEMORY_SRM_NOT_WORKING
 
 #define CONFIG_MALLOC_STRUCT_V2
 

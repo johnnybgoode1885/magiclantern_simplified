@@ -14,6 +14,7 @@
 #define CARD_DRIVE_INIT(_letter, _type) { .drive_letter = _letter, .type = _type,  .cluster_size = 0, .free_space_raw = 0, .file_number = 0, .folder_number = 0, }
 
 static struct card_info available_cards[] = { CARD_DRIVE_INIT("A","CF"), CARD_DRIVE_INIT("B", "SD"), CARD_DRIVE_INIT("C","EXT") };
+static unsigned int free_space_received[COUNT(available_cards)];
 
 #if defined(CONFIG_CF_SLOT)
 static struct card_info * ML_CARD = &available_cards[CARD_A];
@@ -71,6 +72,24 @@ struct card_info* get_card(int cardId)
 int get_free_space_32k(const struct card_info* card)
 {
     return card->free_space_raw * (card->cluster_size>>10) / (32768>>10);
+}
+
+int get_card_free_bytes(const struct card_info *card, uint64_t *bytes)
+{
+    unsigned int index = 0;
+    while (index < COUNT(available_cards) && card != &available_cards[index])
+        index++;
+    if (index == COUNT(available_cards))
+        return 0;
+    uint32_t irq = cli();
+    int cluster_size = card->cluster_size;
+    int free_clusters = card->free_space_raw;
+    int valid = free_space_received[index];
+    sei(irq);
+    if (!valid || cluster_size <= 0 || free_clusters < 0)
+        return 0;
+    *bytes = (uint64_t)free_clusters * (uint32_t)cluster_size;
+    return 1;
 }
 
 
@@ -275,16 +294,19 @@ PROP_HANDLER(PROP_CLUSTER_SIZE_C)
 PROP_HANDLER(PROP_FREE_SPACE_A)
 {
     available_cards[CARD_A].free_space_raw = buf[0];
+    free_space_received[CARD_A] = 1;
 }
 
 PROP_HANDLER(PROP_FREE_SPACE_B)
 {
     available_cards[CARD_B].free_space_raw = buf[0];
+    free_space_received[CARD_B] = 1;
 }
 
 PROP_HANDLER(PROP_FREE_SPACE_C)
 {
     available_cards[CARD_C].free_space_raw = buf[0];
+    free_space_received[CARD_C] = 1;
 }
 
 PROP_HANDLER(PROP_FILE_NUMBER_A)
