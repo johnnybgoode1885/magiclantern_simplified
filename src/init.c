@@ -61,6 +61,81 @@ int ml_started = 0; // 1 after ML is fully loaded
 int ml_gui_initialized = 0; // 1 after gui_main_task is started 
 struct task *first_task = 0; // first item in the array of task structs
 
+#ifdef CONFIG_5D4
+/* Capture the first MPU exchange for the 5D4 QEMU port. The Canon rings are
+ * initialized after this hook is installed, so ignore empty slots. */
+extern void (*volatile pre_isr_hook)(uint32_t);
+extern void (*volatile post_isr_hook)(uint32_t);
+extern const char *const mpu_send_ring_buffer[50];
+extern const char *const mpu_recv_ring_buffer[80];
+extern volatile uint32_t mpu_send_ring_buffer_tail;
+extern volatile uint32_t mpu_recv_ring_buffer_tail;
+static struct {
+    uint8_t direction;
+    uint8_t length;
+    uint8_t bytes[96];
+} mpu_boot_records[512];
+static volatile uint32_t mpu_boot_count;
+static uint32_t mpu_send_seen, mpu_recv_seen;
+
+static void mpu_boot_collect(const char *const *ring, uint32_t size,
+                             volatile uint32_t *tail, uint32_t *seen, uint8_t direction)
+{
+    uint32_t end = *tail;
+    if (end >= size) return;
+    while (*seen != end && mpu_boot_count < COUNT(mpu_boot_records))
+    {
+        const char *slot = ring[*seen];
+        if ((uintptr_t)slot >= 0x1000 && (uintptr_t)slot < 0x80000000)
+        {
+            const uint8_t *message = (const uint8_t *)slot + 4;
+            uint32_t len = message[0];
+            if (len >= 4 && len <= sizeof(mpu_boot_records[0].bytes))
+            {
+                uint32_t n = mpu_boot_count;
+                mpu_boot_records[n].direction = direction;
+                mpu_boot_records[n].length = len;
+                for (uint32_t i = 0; i < len; i++)
+                    mpu_boot_records[n].bytes[i] = message[i];
+                mpu_boot_count = n + 1;
+            }
+        }
+        *seen = (*seen + 1) % size;
+    }
+}
+
+static void mpu_boot_pre_isr(uint32_t irq)
+{
+    if (irq == 0x2a || irq == 0x12a || irq == 0x147 || irq == 0x1b)
+        mpu_boot_collect(mpu_send_ring_buffer, 50, &mpu_send_ring_buffer_tail,
+                         &mpu_send_seen, 0);
+}
+
+static void mpu_boot_post_isr(uint32_t irq)
+{
+    if (irq == 0x147)
+        mpu_boot_collect(mpu_recv_ring_buffer, 80, &mpu_recv_ring_buffer_tail,
+                         &mpu_recv_seen, 1);
+}
+
+static void mpu_boot_save_task(void *unused)
+{
+    msleep(5000);
+    uint32_t irq = cli();
+    if (pre_isr_hook == mpu_boot_pre_isr) pre_isr_hook = NULL;
+    if (post_isr_hook == mpu_boot_post_isr) post_isr_hook = NULL;
+    uint32_t count = mpu_boot_count;
+    sei(irq);
+    FILE *file = FIO_CreateFile("ML/LOGS/MPUBOOT.BIN");
+    if (file)
+    {
+        const uint32_t header[2] = {0x3155504d, count}; /* MPU1 */
+        FIO_WriteFile(file, header, sizeof(header));
+        FIO_WriteFile(file, mpu_boot_records, count * sizeof(mpu_boot_records[0]));
+        FIO_CloseFile(file);
+    }
+}
+#endif
 
 /**
  * Called by DryOS when it is dispatching (or creating?)
@@ -672,6 +747,10 @@ static void cpu1_ready(void)
 /* called before Canon's init_task */
 void boot_pre_init_task()
 {
+#ifdef CONFIG_5D4
+    pre_isr_hook = mpu_boot_pre_isr;
+    post_isr_hook = mpu_boot_post_isr;
+#endif
 #if defined(CONFIG_HELLO_WORLD) || defined(CONFIG_DUMPER_BOOTFLAG)
     // don't hook
 #else
@@ -698,6 +777,9 @@ void boot_pre_init_task()
 /* called right after Canon's init_task, while their initialization continues in background */
 void boot_post_init_task(void)
 {
+#ifdef CONFIG_5D4
+    task_create("mpu_boot_save", 0x1e, 0x1000, mpu_boot_save_task, 0);
+#endif
 #if defined(CONFIG_PLATFORM_POST_INIT)
     platform_post_init();
 #endif
