@@ -1,6 +1,10 @@
 Magic Lantern
 =============
 
+For the experimental Canon EOS 5D Mark IV 1.3.3 port, see the
+[5D4 usage guide](platform/5D4.133/README.md),
+[Python tool reference](tools/5D4_TOOLS.md), and [changelog](CHANGELOG.md).
+
 Magic Lantern (ML) is a software enhancement that offers increased
 functionality to the excellent Canon DSLR cameras.
   
