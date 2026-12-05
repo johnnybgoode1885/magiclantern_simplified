@@ -165,8 +165,30 @@ static void lj_disarm(void)
 /* Canon ch8 destinations (stream probe HW: kick lands here, not into SRM). */
 static uint32_t lj_canon_base[2] = { 0x06201988u, 0x3866f648u };
 
+static volatile uint32_t lj_kick_t, lj_job_ts, lj_job_e1;
+/* v15: LV frame event E (ch41 preview address swap in the shared shadow) sampled by BOTH the capture task
+ * (higher priority, spins near its frame end) and the encoder wait loop, so the stamp is not stale. */
+static volatile uint32_t lj_e_last, lj_e_val;
+static uint32_t lj_e1ok[24], lj_e1f[24];
+static void lj_e_poll(void)
+{
+    uint32_t ev = *(volatile uint32_t *)((LJ_W(0x41ac14b8) | 0x40000000) + 0x58c08);
+    if (ev != lj_e_val)
+    {
+        uint32_t now = get_us_clock();
+        if (lj_e_val) lj_e_last = now;
+        lj_e_val = ev;
+        if (lj_job_ts && !lj_job_e1 && now - lj_job_ts < 100000) lj_job_e1 = now;
+    }
+}
+static uint32_t lj_start_ph, lj_fk, lj_fn, lj_ok_k, lj_ok_n, lj_fph[12], lj_okph[12];
+/* v13: last kick offset vs job Start, 2 ms bins from -10 ms (bin 17 = out of range); skipped frame slots. */
+/* v18: first error callbacks: code, ms after Start, card write in progress */
+static uint32_t lj_errlog[8][3], lj_nerr;
+static uint32_t lj_kok[18], lj_kf[18], lj_skips, lj_prev_ts, lj_skip_after_fail, lj_last_failed;
 static int lj_kick_to(uint32_t sb, uint32_t base, uint32_t *off_out)
 {
+    lj_kick_t = get_us_clock();
     lj_select_kick_path();                  /* keep CAPT sel 0x8 every frame */
     LJ_W(LJ_EDMAC) = 0;
     LJ_W(LJ_EDMAC + 8) = base;
@@ -177,6 +199,7 @@ static int lj_kick_to(uint32_t sb, uint32_t base, uint32_t *off_out)
     /* Require a full frame — accepting (frame-pitch) fed flaky PreWin encodes. */
     for (;;)
     {
+        lj_e_poll();
         uint32_t live = LJ_W(LJ_EDMAC + 8) & 0x3fffffff, now = get_us_clock();
         if (live != last) { last = live; lm = now; }
         /* A cursor below base, or past this slot, is not a finished frame. */
@@ -263,7 +286,7 @@ static void lj_prime_ring(void)
  * the set) all complete in 21.7 ms. So Start right after the 0->1 edge of bit 28: ~38 ms until the next one.
  * Sleep until shortly before the predicted edge, then watch it; fall back to watching a whole frame. */
 static uint32_t lj_last_rise;
-static uint32_t lj_phase_miss, lj_ready_late, lj_warmup_us;
+static uint32_t lj_phase_miss, lj_ready_late, lj_warmup_us, lj_hi_seen, lj_late_start, lj_sleeps;
 /* Wait until setup is done (unpack shadow 0x20) AND we are just after the bit-28 rising edge. Sleeps while
  * the next edge is far away (setup completes meanwhile), spins only over the last ~6 ms. Returns 1 to Start.
  * *ready_us = time from t0 to the first observed ready. */
@@ -273,17 +296,36 @@ static int lj_wait_ready_phase(volatile uint32_t *unpack_shadow, uint32_t t0, ui
      * the set at ~30 ms until the clear at 40 ms, plus 0..4 ms after it) all completed; the edge itself need not
      * be seen. v4/v5 waited for a 0->1 edge and lost a whole frame whenever the capture task (higher priority,
      * spinning near its frame end) hid the edge. */
-    volatile uint32_t *c8 = (volatile uint32_t *)((LJ_W(0x41ac14b8) | 0x40000000) + 0x82408);
+    uint32_t shb = LJ_W(0x41ac14b8) | 0x40000000;
+    volatile uint32_t *c8 = (volatile uint32_t *)(shb + 0x82408);
+    /* v9 (ltkbench8, 20/20): LV frame event E = ch41 (preview reader) address swap, seen in the shared shadow.
+     * A job started E+2..E+10 ms finishes before the event ~5-7 ms ahead of the next E that kills running jobs. */
     *ready_us = 0;
     uint32_t ts = get_us_clock();
     while (get_us_clock() - ts < 300000)
     {
         int ready = *unpack_shadow == 0x20;
-        if (ready && !*ready_us) *ready_us = get_us_clock() - t0;
-        if (ready && (*c8 & 0x10000000))
+        uint32_t now = get_us_clock();
+        lj_e_poll();
+        uint32_t el = lj_e_last;            /* snapshot before now: capture task may update it */
+        now = get_us_clock();
+        int hi = (*c8 & 0x10000000) != 0;
+        if (ready && !*ready_us) *ready_us = now - t0;
+        uint32_t ph = now - el;
+        int known = el && ph < 38000;   /* older: an E was missed, fall back to bit 28 */
+        if (ready && ((known && ph >= 2000 && ph <= 7000) || (!known && hi)))
         {
-            lj_last_rise = get_us_clock();
+            if (!hi) lj_late_start++;
+            lj_last_rise = now;
+            lj_start_ph = known ? ph : 0xffffffff;
             return 1;
+        }
+        /* v10: ready but past the window: give the CPU to the card writer (lower priority) instead of
+         * spinning; one 10 ms tick only while the next window (E+40+2 ms) is >= 22 ms away. */
+        if (ready && known && ph > 7000 && 42000 - ph >= 22000)
+        {
+            lj_sleeps++;
+            msleep(10);
         }
     }
     lj_phase_miss++;
@@ -347,8 +389,10 @@ static uint32_t lj_encode(uint32_t input, uint32_t out, uint32_t *us)
     int go = lj_wait_ready_phase(unpack_shadow, t0, &unpack_us);
     if (go && *unpack_shadow == 0x20)
     {
+        lj_job_e1 = 0;
         start();
         uint32_t ts = get_us_clock();
+        lj_job_ts = ts;
         for (;;)
         {
             int32_t left = (int32_t)(LJ_STALL_US - (get_us_clock() - ts));
@@ -365,6 +409,13 @@ static uint32_t lj_encode(uint32_t input, uint32_t out, uint32_t *us)
             }
             if (err)
             {
+                if (lj_nerr < 8)
+                {
+                    lj_errlog[lj_nerr][0] = err;
+                    lj_errlog[lj_nerr][1] = (get_us_clock() - ts) / 1000;
+                    lj_errlog[lj_nerr][2] = lj_writing;
+                }
+                lj_nerr++;
                 lj_spurious++;
                 break;
             }
@@ -381,6 +432,28 @@ static uint32_t lj_encode(uint32_t input, uint32_t out, uint32_t *us)
             break;
         }
         cbr_us = get_us_clock() - ts;
+        {
+            int kicked = (uint32_t)(lj_kick_t - ts) < cbr_us;
+            uint32_t b = lj_start_ph == 0xffffffff ? 11 : MIN(lj_start_ph / 1000, 10);
+            if (size) { if (kicked) lj_ok_k++; else lj_ok_n++; lj_okph[b]++; }
+            else      { if (kicked) lj_fk++;   else lj_fn++;   lj_fph[b]++; }
+            uint32_t e1 = lj_job_e1;
+            lj_job_ts = 0;
+            /* next E after Start, 2 ms bins 0..46, bin 23 = none/later */
+            uint32_t eb = e1 ? MIN((e1 - ts) / 2000, 23) : 23;
+            if (size) lj_e1ok[eb]++; else lj_e1f[eb]++;
+            int32_t ko = (int32_t)(lj_kick_t - ts) + 10000;
+            uint32_t kb = (ko >= 0 && ko < 34000) ? (uint32_t)ko / 2000 : 17;
+            if (size) lj_kok[kb]++; else lj_kf[kb]++;
+            if (lj_prev_ts && ts - lj_prev_ts > 60000)
+            {
+                uint32_t n = (ts - lj_prev_ts + 20000) / 40000 - 1;
+                lj_skips += n;
+                if (lj_last_failed) lj_skip_after_fail += n;
+            }
+            lj_prev_ts = ts;
+            lj_last_failed = !size;
+        }
         wrote_during |= lj_writing;
         if (!size)
         {
@@ -624,6 +697,8 @@ static int lj_write_run(struct output *out, uint32_t t, int n, uint32_t first_ti
     return k;
 }
 
+/* v16: writer accounting. idle_q = time frames were queued but no card write was in progress. */
+static uint32_t lj_sess_ms, lj_wr_idle_q_us, lj_wr_last_end, lj_wr_calls;
 static void lj_save_log(const char *name, struct card_info *card, uint32_t saved, int failures)
 {
     FILE *log = FIO_CreateFileOrAppend("ML/LOGS/RAW4K.LOG");
@@ -644,9 +719,35 @@ static void lj_save_log(const char *name, struct card_info *card, uint32_t saved
         nenc ? (int)(lj_cbr_us_total / nenc) : 0, (int)lj_cbr_us_max,
         nenc ? (int)(lj_stop_us_total / nenc) : 0, (int)lj_stop_us_max,
         (int)write_kbps(), (int)write_us_max, (int)lj_stats_size_fallback, (int)lj_last_guess);
-    my_fprintf(log, "stall_writing=%d stall_idle=%d write_waits=%d spurious=%d phase_miss=%d ready_late=%d kick_sel=%x warmup_us=%d\n",
+    my_fprintf(log, "stall_writing=%d stall_idle=%d write_waits=%d spurious=%d phase_miss=%d ready_late=%d kick_sel=%x warmup_us=%d late_start=%d sleeps=%d\n",
         (int)lj_stall_writing, (int)lj_stall_idle, (int)lj_write_waits, (int)lj_spurious, (int)lj_phase_miss,
-        (int)lj_ready_late, (int)lj_kick_sel, (int)lj_warmup_us);
+        (int)lj_ready_late, (int)lj_kick_sel, (int)lj_warmup_us, (int)lj_late_start, (int)lj_sleeps);
+    my_fprintf(log, "  jobs ok kick/nokick=%d/%d fail kick/nokick=%d/%d; start ms 0..10,unk ok:%d %d %d %d %d %d %d %d %d %d %d %d fail:%d %d %d %d %d %d %d %d %d %d %d %d\n",
+        (int)lj_ok_k, (int)lj_ok_n, (int)lj_fk, (int)lj_fn,
+        (int)lj_okph[0], (int)lj_okph[1], (int)lj_okph[2], (int)lj_okph[3], (int)lj_okph[4], (int)lj_okph[5],
+        (int)lj_okph[6], (int)lj_okph[7], (int)lj_okph[8], (int)lj_okph[9], (int)lj_okph[10], (int)lj_okph[11],
+        (int)lj_fph[0], (int)lj_fph[1], (int)lj_fph[2], (int)lj_fph[3], (int)lj_fph[4], (int)lj_fph[5],
+        (int)lj_fph[6], (int)lj_fph[7], (int)lj_fph[8], (int)lj_fph[9], (int)lj_fph[10], (int)lj_fph[11]);
+    my_fprintf(log, "  slot_skips=%d (after fail %d); kick ms vs Start -10..24 by 2,out ok:", (int)lj_skips, (int)lj_skip_after_fail);
+    for (int i = 0; i < 18; i++) my_fprintf(log, " %d", (int)lj_kok[i]);
+    my_fprintf(log, " fail:");
+    for (int i = 0; i < 18; i++) my_fprintf(log, " %d", (int)lj_kf[i]);
+    {
+        uint32_t ms = get_ms_clock() - lj_sess_ms;
+        uint32_t mb10 = (uint32_t)(write_bytes / 104858);
+        my_fprintf(log, "\n  session_ms=%d written_MB=%d.%d avg_frame_kB=%d data_MBps=%d.%d write_duty_pct=%d idle_with_queue_ms=%d write_calls=%d",
+            (int)ms, (int)(mb10 / 10), (int)(mb10 % 10), saved ? (int)(write_bytes / 1024 / saved) : 0,
+            ms ? (int)(write_bytes / 1048576 * 10000 / ms / 10) : 0, ms ? (int)(write_bytes / 1048576 * 10000 / ms % 10) : 0,
+            ms ? (int)(write_us_total / 10 / ms) : 0, (int)(lj_wr_idle_q_us / 1000), (int)lj_wr_calls);
+    }
+    my_fprintf(log, "\n  err_callbacks=%d first(code,ms,writing):", (int)lj_nerr);
+    for (int i = 0; i < 8 && i < (int)lj_nerr; i++)
+        my_fprintf(log, " %x,%d,%d", (int)lj_errlog[i][0], (int)lj_errlog[i][1], (int)lj_errlog[i][2]);
+    my_fprintf(log, "\n  next E after Start ms 0..46 by 2,none ok:");
+    for (int i = 0; i < 24; i++) my_fprintf(log, " %d", (int)lj_e1ok[i]);
+    my_fprintf(log, " fail:");
+    for (int i = 0; i < 24; i++) my_fprintf(log, " %d", (int)lj_e1f[i]);
+    my_fprintf(log, "\n");
     FIO_CloseFile(log);
 }
 
@@ -661,10 +762,16 @@ static void record_lj_session(void)
     mlv_stop_flags = 0;
     write_bytes = write_us_total = 0;
     write_us_max = 0;
+    lj_sess_ms = get_ms_clock(); lj_nerr = 0; lj_wr_idle_q_us = lj_wr_last_end = lj_wr_calls = 0;
     memset((void *)lj_stats, 0, sizeof(lj_stats));
     lj_stats_size_fallback = lj_last_guess = 0;
     lj_stall_writing = lj_stall_idle = lj_write_waits = lj_spurious = 0;
-    lj_phase_miss = lj_ready_late = lj_warmup_us = 0;
+    lj_phase_miss = lj_ready_late = lj_warmup_us = lj_late_start = lj_hi_seen = lj_e_last = lj_e_val = lj_sleeps = 0;
+    memset(lj_e1ok, 0, sizeof(lj_e1ok)); memset(lj_e1f, 0, sizeof(lj_e1f)); lj_job_ts = lj_job_e1 = 0;
+    lj_ok_k = lj_ok_n = lj_fk = lj_fn = 0;
+    memset(lj_kok, 0, sizeof(lj_kok)); memset(lj_kf, 0, sizeof(lj_kf));
+    lj_skips = lj_prev_ts = lj_skip_after_fail = lj_last_failed = 0;
+    memset(lj_fph, 0, sizeof(lj_fph)); memset(lj_okph, 0, sizeof(lj_okph));
     lj_last_rise = 0;
     lj_in_job = lj_writing = 0;
     lj_enc_us_max = lj_enc_us_total = 0;
@@ -827,7 +934,11 @@ static void record_lj_session(void)
         }
         /* Write during the take, including while an encode is in flight. */
         uint32_t qdepth = lj_qhead - lj_qtail;
-        for (int batch = 0; qdepth && batch < 2 && lj_qhead != lj_qtail; batch++)
+        if (qdepth && lj_wr_last_end)
+            lj_wr_idle_q_us += get_us_clock() - lj_wr_last_end;
+        lj_wr_last_end = 0;
+        /* v16: drain the whole queue before sleeping (was 2 runs, then msleep 5 even with frames queued). */
+        for (int batch = 0; qdepth && batch < 64 && lj_qhead != lj_qtail; batch++)
         {
             uint32_t t = lj_qtail, i = t % LJ_QMAX;
             if (!have_first)
@@ -859,6 +970,10 @@ static void record_lj_session(void)
             if (out.chunk != chunk)
                 total_written += before;
             lj_qtail = t + k;
+            lj_wr_calls++;
+            lj_wr_last_end = get_us_clock();
+            if ((int)(get_ms_clock() - osd_last_ms) >= 500)
+                break;              /* v18: keep the status OSD updating while the card is busy */
         }
         if ((int)(get_ms_clock() - osd_last_ms) >= 500)
         {
