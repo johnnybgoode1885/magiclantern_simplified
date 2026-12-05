@@ -169,6 +169,38 @@ int handle_common_events_startup(struct event * event)
     if (!ml_started)    {
 #if defined(BGMT_Q_SET) // combined Q/SET button?
         if (event->param == BGMT_Q_SET) { _disable_ml_startup(); return 0;} // don't load ML
+#elif defined(CONFIG_5D4)
+        /* 5D4: count only a physical SET press, and only while it is held.
+         *
+         * Canon's switch binder bindReceiveSwitch (FE10A1AA, "./Binder/BindGUI.c")
+         * turns MPU switch 0x0C into GUI_Control(4, obj=0, arg=1) for a press and
+         * GUI_Control(5, 0, 1) for a release; switches pressed before the GUI is
+         * ready are queued (FE10A66A) and replayed through the same function.
+         * Other firmware sources of a type-0 code-4 event have a different shape:
+         * the WinSys repost FE290694 uses obj=1, the touch dispatcher FE3374DA
+         * uses arg=12, and DlgSelectMusic FE6B35DC uses arg=0. ML's own fake
+         * events use arg=FAKE_BTN. Those are left to Canon instead of being
+         * swallowed and read as "skip ML".
+         *
+         * A SET release before the startup decision clears the request, so
+         * the skip needs SET to be held, which is what the user is told to do. */
+        if (event->param == BGMT_PRESS_SET)
+        {
+            if (event->obj == NULL && event->arg == 1)
+            {
+                boot_event_record(BOOT_EVT_SET_HW, event->type, event->param, event->obj, event->arg);
+                _disable_ml_startup();
+                return 0; // don't load ML
+            }
+            boot_event_record(BOOT_EVT_SET_OTHER, event->type, event->param, event->obj, event->arg);
+            return 1;
+        }
+        if (event->param == BGMT_UNPRESS_SET)
+        {
+            boot_event_record(BOOT_EVT_SET_RELEASE, event->type, event->param, event->obj, event->arg);
+            _cancel_disable_ml_startup();
+            return 1;
+        }
 #else
         if (event->param == BGMT_PRESS_SET) { _disable_ml_startup(); return 0;} // don't load ML
 #endif

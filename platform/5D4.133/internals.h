@@ -14,7 +14,7 @@
 // wanted to get raw_rec_vsync_cbr running via vsync_func, for mlv_lite
 #define CONFIG_EVF_STATE_SYNC
 
-// SRM is untested on 5D4, verify SRM_BUFFER_SIZE via srm_malloc_cbr on-camera
+// SRM_BUFFER_SIZE measured on-camera 2026-11-28; ML srm_malloc itself not yet exercised on 5D4
 //#define CONFIG_MEMORY_SRM_NOT_WORKING
 
 #define CONFIG_MALLOC_STRUCT_V2

@@ -275,6 +275,121 @@ void _disable_ml_startup() {
     magic_off_request = 1;
 }
 
+#ifdef CONFIG_5D4
+/* SET was released before the startup decision: the user is no longer
+ * holding it, so do not skip ML (5D4 "hold SET" semantics). */
+void _cancel_disable_ml_startup() {
+    magic_off_request = 0;
+}
+
+/* Boot-time GUI event log.
+ *
+ * Records the events gui_main_task receives around ML startup, plus the
+ * decisions of the "SET at startup" check, so a boot that ends with ML off
+ * can be explained from the card afterwards. This has to live in the core:
+ * modules are loaded after the startup decision and cannot see these events.
+ *
+ * ML/LOGS/BOOTSKIP.LOG is written only when the SET check turns ML off,
+ * so a later normal boot does not overwrite it.
+ * ML/LOGS/BOOTEVT.LOG is written on every normal boot.
+ * If ML does not come up and BOOTSKIP.LOG was not updated, the SET check
+ * was not the cause. */
+static struct {
+    int16_t kind;
+    int16_t type;
+    int32_t param;
+    uint32_t obj;
+    int32_t arg;
+    uint32_t repeat;    /* further identical (kind, type, param, arg) records */
+} boot_evt[128];
+static volatile int boot_evt_count;
+static volatile int boot_evt_dropped;
+
+void boot_event_record(int kind, int type, int param, void *obj, int arg)
+{
+    uint32_t irq = cli();
+    int n = boot_evt_count;
+    if (n > 0 &&
+        boot_evt[n-1].kind == kind && boot_evt[n-1].type == type &&
+        boot_evt[n-1].param == param && boot_evt[n-1].arg == arg &&
+        type != 0)
+    {
+        /* Canon posts long runs of identical non-button events at boot
+         * (hundreds of type 4 with consecutive obj pointers); fold them,
+         * keeping the first obj. Button events (type 0) are never folded. */
+        boot_evt[n-1].repeat++;
+    }
+    else if (n < (int) COUNT(boot_evt))
+    {
+        boot_evt[n].kind = kind;
+        boot_evt[n].type = type;
+        boot_evt[n].param = param;
+        boot_evt[n].obj = (uint32_t) obj;
+        boot_evt[n].arg = arg;
+        boot_evt[n].repeat = 0;
+        boot_evt_count = n + 1;
+    }
+    else
+    {
+        boot_evt_dropped++;
+    }
+    sei(irq);
+}
+
+static const char *boot_event_kind_name(int kind)
+{
+    switch (kind)
+    {
+        case BOOT_EVT_GUI:          return "gui";
+        case BOOT_EVT_SET_HW:       return "SET press, switch-shaped -> skip request";
+        case BOOT_EVT_SET_OTHER:    return "SET code, NOT switch-shaped -> to Canon";
+        case BOOT_EVT_SET_RELEASE:  return "SET release -> skip request cleared";
+        case BOOT_EVT_INIT_START:   return "my_big_init_task start";
+        case BOOT_EVT_DECISION:     return "decision (param=request arg=REQUIRE.SET)";
+        case BOOT_EVT_ML_STARTED:   return "ml_started";
+    }
+    return "?";
+}
+
+static void boot_event_save(const char *filename, const char *outcome)
+{
+    static char buf[14336];
+    int len = 0;
+    int count = boot_evt_count;
+
+    len += snprintf(buf + len, sizeof(buf) - len,
+        "5D4 boot GUI events: %s\n"
+        "fields: type param obj arg (button events are type 0)\n"
+        "physical SET press = type 0 param 4 obj 0 arg 1 "
+        "(bindReceiveSwitch FE10A1AA -> GUI_Control FE1718EE)\n"
+        "records %d, dropped %d\n\n",
+        outcome, count, boot_evt_dropped);
+
+    for (int i = 0; i < count && len < (int) sizeof(buf) - 128; i++)
+    {
+        len += snprintf(buf + len, sizeof(buf) - len,
+            "%03d type=%d param=0x%x obj=0x%x arg=0x%x x%d  %s\n",
+            i, boot_evt[i].type, boot_evt[i].param,
+            boot_evt[i].obj, boot_evt[i].arg, boot_evt[i].repeat + 1,
+            boot_event_kind_name(boot_evt[i].kind));
+    }
+
+    FILE *file = FIO_CreateFile(filename);
+    if (file)
+    {
+        FIO_WriteFile(file, buf, len);
+        FIO_CloseFile(file);
+    }
+}
+
+static void boot_event_save_task(void *unused)
+{
+    /* let the first seconds of GUI traffic after ML start land in the log */
+    msleep(3000);
+    boot_event_save("ML/LOGS/BOOTEVT.LOG", "ML loaded");
+}
+#endif
+
 #if defined(CONFIG_AUTOBACKUP_ROM)
 
 #define BACKUP_BLOCKSIZE 0x00100000
@@ -527,6 +642,9 @@ static void clear_startup_message(void)
  */
 static void my_big_init_task()
 {
+#ifdef CONFIG_5D4
+    boot_event_record(BOOT_EVT_INIT_START, 0, 0, 0, 0);
+#endif
     _mem_init();
     _find_ml_card();
 
@@ -534,9 +652,18 @@ static void my_big_init_task()
     extern int _set_at_startup;
     _set_at_startup = config_flag_file_setting_load("ML/SETTINGS/REQUIRE.SET");
 
+#ifdef CONFIG_5D4
+    boot_event_record(BOOT_EVT_DECISION, 0, magic_off_request, 0, _set_at_startup);
+#endif
+
     // at this point, gui_main_task should be started and should be able to tell whether SET was pressed at startup
     if (magic_off_request != _set_at_startup)
     {
+    #ifdef CONFIG_5D4
+        boot_event_save("ML/LOGS/BOOTSKIP.LOG",
+            _set_at_startup ? "ML NOT loaded (REQUIRE.SET present, SET not held)"
+                            : "ML NOT loaded (SET held at startup)");
+    #endif
         /* should we bypass loading ML? */
         /* (pressing SET after this point will be ignored) */
         magic_off = 1;
@@ -661,6 +788,10 @@ static void my_big_init_task()
         clear_startup_message();
 #endif
     ml_started = 1;
+#ifdef CONFIG_5D4
+    boot_event_record(BOOT_EVT_ML_STARTED, 0, 0, 0, 0);
+    task_create("boot_evt_save", 0x1f, 0x1000, boot_event_save_task, 0);
+#endif
 }
 
 /** Blocks execution until config is read */

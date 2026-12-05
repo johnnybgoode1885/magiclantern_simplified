@@ -135,6 +135,11 @@ void ml_gui_main_task()
 
         index = event->type;
 
+#ifdef CONFIG_5D4
+        /* boot event log; the buffer stops filling by itself */
+        boot_event_record(BOOT_EVT_GUI, event->type, event->param, event->obj, event->arg);
+#endif
+
         if (!magic_is_off())
         {
 
