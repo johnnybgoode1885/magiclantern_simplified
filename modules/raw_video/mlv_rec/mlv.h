@@ -281,6 +281,77 @@ typedef struct {
 */
 }  mlv_vers_hdr_t;
 
+/* Hydrogen RAWX v1 wire format. Availability bits, rather than field values,
+ * decide which measurements a reader may use. No 5D4 producer is enabled yet. */
+#define MLV_RAWX_HAS_ANALOG_GAIN    (1u << 0)
+#define MLV_RAWX_HAS_DIGITAL_GAIN   (1u << 1)
+#define MLV_RAWX_HAS_COLUMN_OFFSET  (1u << 2)
+#define MLV_RAWX_HAS_DARK_TEMP      (1u << 3)
+#define MLV_RAWX_HAS_DPC_REF        (1u << 4)
+#define MLV_RAWX_HAS_FPN_REF        (1u << 5)
+#define MLV_RAWX_HAS_NS_TIMESTAMP   (1u << 6)
+#define MLV_RAWX_SENTINEL_U32       0xFFFFFFFFu
+#define MLV_RAWX_SENTINEL_I32       ((int32_t) 0x80000000)
+
+typedef struct {
+    uint8_t blockType[4];
+    uint32_t blockSize;
+    uint64_t timestamp;
+    uint16_t version;
+    uint16_t reserved0;
+    uint32_t fields_present;
+    uint32_t analog_gain;
+    uint32_t digital_gain;
+    int32_t column_offset;
+    int32_t dark_temp;
+    uint32_t dpc_table_ref;
+    uint32_t fpn_table_ref;
+    uint64_t exposure_ns;
+} mlv_rawx_hdr_t;
+
+/* Hydrogen AFLG v1 event format. The 5D4 property producer is not enabled. */
+#define MLV_AFLG_HAS_DYNAMIC_LENS    (1u << 0)
+#define MLV_AFLG_HAS_LV_FOCUS_DATA   (1u << 1)
+#define MLV_AFLG_HAS_AFMA            (1u << 2)
+#define MLV_AFLG_HAS_AF_AREA         (1u << 3)
+#define MLV_AFLG_HAS_IS_STATE        (1u << 4)
+#define MLV_AFLG_HAS_PHYSICAL_SWITCH (1u << 5)
+
+typedef enum {
+    MLV_AFLG_EVT_HALF_PRESS = 1,
+    MLV_AFLG_EVT_FOCUS_DONE = 2,
+    MLV_AFLG_EVT_FOCUS_DATA = 3,
+    MLV_AFLG_EVT_AF_POINT_CHANGE = 4,
+    MLV_AFLG_EVT_AF_AREA_CHANGE = 5,
+    MLV_AFLG_EVT_APERTURE_CHANGE = 6,
+    MLV_AFLG_EVT_IS_STATE_CHANGE = 7,
+    MLV_AFLG_EVT_LENS_DYNAMIC = 8,
+    MLV_AFLG_EVT_HSP_COUNTDOWN = 9,
+} mlv_aflg_event_t;
+
+typedef struct {
+    uint8_t blockType[4];
+    uint32_t blockSize;
+    uint64_t timestamp;
+    uint16_t version;
+    uint16_t event_type;
+    uint32_t fields_present;
+    uint16_t af_point;
+    uint16_t af_area_mode;
+    uint16_t focus_magnitude;
+    uint16_t af_result;
+    uint8_t hsp_countdown;
+    uint8_t af_mf_physical;
+    uint8_t is_state;
+    uint8_t reserved1;
+    uint16_t focus_near;
+    uint16_t focus_far;
+    uint16_t focus_pos;
+    uint16_t focal_length;
+    uint32_t aperture_raw;
+    int32_t afma_offset;
+} mlv_aflg_hdr_t;
+
 #pragma pack(pop)
 
 /* helper routines for filling structures from generic camera information */

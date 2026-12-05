@@ -30,7 +30,10 @@
 #include <fio-ml.h>
 #include <raw.h>
 #include <string.h>
+#include <exmem.h>
+#include <bmp.h>
 #include "mlv_lite_5d4.h"
+#include "fhd_ring.h"
 #include "../mlv_rec/mlv.h"
 
 static void set_type(void *header, const char *type)
@@ -78,6 +81,7 @@ static int out_width = WIDTH, out_height = HEIGHT, out_x, out_y;
 static int out_bpp = 12, out_black = 512, out_white = 4095;
 static uint32_t out_cfa = 0x01000201;
 static int out_rawc_y;           /* nonzero: write RAWC with this vertical/3 sampling */
+static int out_lj92;             /* frames are LJ92 streams (MLVI video class flag) */
 #define OUT_PITCH (out_width * out_bpp / 8)
 #define OUT_BYTES (OUT_PITCH * out_height)
 static int fps_nom = 25000;
@@ -212,6 +216,8 @@ static void make_file_name(struct card_info *card, char *name, int size)
     }
 }
 
+static int mlv_stop_flags;             /* 8 = clip stopped on a write error */
+
 static int write_headers(FILE *file, uint32_t frames, int chunk)
 {
     mlv_file_hdr_t mlvi = {0};
@@ -220,8 +226,9 @@ static int write_headers(FILE *file, uint32_t frames, int chunk)
     memcpy(mlvi.versionString, "v2.0", 5);
     mlvi.fileGuid = session_guid;
     mlvi.fileNum = chunk;
-    mlvi.fileCount = chunk + 1;
-    mlvi.videoClass = 1;            /* RAW */
+    mlvi.fileCount = chunk + 1;         /* lossless: total is patched when the clip closes */
+    mlvi.fileFlags = (uint32_t)mlv_stop_flags;
+    mlvi.videoClass = 1 | (out_lj92 ? MLV_VIDEO_CLASS_FLAG_LJ92 : 0);   /* RAW (+ LJ92) */
     mlvi.videoFrameCount = frames;
     mlvi.sourceFpsNom = fps_nom;
     mlvi.sourceFpsDenom = 1000;
@@ -427,12 +434,50 @@ static void close_chunk(struct output *out)
 {
     if (!out->file)
         return;
-    if (out->ok && FIO_SeekSkipFile(out->file, 0, SEEK_SET) == 0)
-        write_headers(out->file, out->frames, out->chunk);
+    /* Rewrite the header even after a short write: out->frames counts only
+     * complete VIDFs. A failed rewrite is reported, not ignored. */
+    if (FIO_SeekSkipFile(out->file, 0, SEEK_SET) != 0 ||
+        !write_headers(out->file, out->frames, out->chunk))
+        NotifyBox(4000, "RAW: header rewrite failed, clip may not open");
     FIO_CloseFile(out->file);
     if (!out->frames)
         FIO_RemoveFile(out->name);
     out->file = 0;
+}
+
+/* fileCount is byte 26 of a packed MLVI header. Every piece gets the same total. */
+_Static_assert(offsetof(mlv_file_hdr_t, fileCount) == 26, "MLVI fileCount moved");
+static void chunk_name(const struct output *out, int chunk, char *name, int size)
+{
+    snprintf(name, size, "%s", out->base);
+    if (chunk <= 0)
+        return;
+    int len = strlen(name);
+    if (len >= 2)
+        snprintf(name + len - 2, 3, "%02d", chunk - 1);
+}
+
+/* Returns 1 only if every piece took its total. */
+static int patch_file_counts(const struct output *out, int count)
+{
+    uint16_t total = (uint16_t)count;
+    int ok = 1;
+    for (int c = 0; c < count; c++)
+    {
+        char name[64];
+        chunk_name(out, c, name, sizeof(name));
+        FILE *f = FIO_OpenFile(name, O_RDWR);
+        if (!f)
+        {
+            ok = 0;
+            continue;
+        }
+        if (FIO_SeekSkipFile(f, 26, SEEK_SET) != 26 ||
+            FIO_WriteFile(f, &total, sizeof(total)) != (int)sizeof(total))
+            ok = 0;
+        FIO_CloseFile(f);
+    }
+    return ok;
 }
 
 /* Crop, then write one frame, starting a new chunk when this one is full. */
@@ -463,6 +508,7 @@ static int save_frame(struct output *out, const struct frame *frame, uint32_t nu
 static void record_session(void)
 {
     timing_count = 0;
+    mlv_stop_flags = 0;
     write_bytes = write_us_total = 0;
     write_us_max = 0;
     copy_us_max = copy_us_total = copy_count = 0;
@@ -639,21 +685,178 @@ static void record_session(void)
 #define FHD_PITCH 3648
 #define FHD_BYTES (FHD_PITCH * FHD_HEIGHT)
 #define FHD_LAST_ROW (FHD_PITCH * (FHD_HEIGHT - 1))
-#define FHD_MAX_BUFFERS 48
+#define FHD_MAX_BUFFERS 48              /* heap (fio_malloc) slots */
+#define FHD_STRIDE (FHD_BYTES + FHD_SLOT_PAD)   /* 2,823,616, a multiple of 64 */
+#define FHD_RUN_MAX 4                   /* frames per card write (about 11 MB) */
 #define FHD_POLL_LOG 256
 
 extern int hpcopy_reserve(int *channel);
 extern int hpcopy_release(int channel);
 extern int xdmac_copy_sync(int channel, void *dst, void *src, unsigned int size);
 
+/* ------------------------------------------------------------------ */
+/* Spare SRM first-job blocks (RAM only).
+ *
+ * While Canon records, two 0x03458000-byte first-job blocks stay grantable beyond Canon's
+ * RecData slots, can be held through record/stop, and their contents are
+ * untouched. Same guards as that probe: request only while recording, only
+ * with a free RecData node and no pending SRM request, one at a time.
+ * If Canon later queues a request of its own (ctx+0x264), the blocks are
+ * withdrawn and released at once, dropping any frames still in them.
+ * Not yet tested during 1080p recording: the free-list guard decides. */
+#define SRM_CONTEXT_PTR 0x00005160
+#define SRM_FLAGS 0x00008b84
+#define SRM_GRANT_BYTES 0x03458000
+#define SRM_MAX_GRANTS 2
+#define SRM_WAIT_MS 1500
+#define SRM_EMPTY 0xffffffffu
+#define SRM_WORD(a) (*(volatile uint32_t *)(uintptr_t)(a))
+
+static int raw_srm_enabled = 1;         /* menu, not saved */
+/* "Canon video": 0 = off when the MLV goes to Canon's card, 1 = always on. */
+static int raw_canon_video = 0;         /* menu, not saved */
+static volatile int ml_rec_request;     /* ML-only 1080p clip: set/cleared by Record */
+static volatile int ml_only;            /* current session runs without Canon recording */
+static volatile uint32_t srm_slot[SRM_MAX_GRANTS][2];     /* {buffer, size} from the callback */
+static volatile uint32_t srm_done[SRM_MAX_GRANTS][2];     /* release callback */
+static int srm_held;                    /* grants 0..srm_held-1 are ours */
+static int srm_late = -1;               /* request that timed out (may still be granted) */
+static int srm_pending_seen, srm_abandoned, srm_release_errors;
+static uint32_t srm_free_before;
+
+/* Called from Canon's RscMgr task: (ctx, buffer, size). */
+static void srm_callback(void **dst, void *buffer, uint32_t size)
+{
+    volatile uint32_t *slot = (volatile uint32_t *)dst;
+    slot[1] = size;
+    slot[0] = (uint32_t)buffer;
+}
+
+static int srm_valid_ram(uint32_t a, uint32_t size)
+{
+    uint32_t p = a & 0x3fffffff;
+    return (a & 0x80000003) == 0 && p >= 0x10000 && p <= 0x40000000 - size;
+}
+
+static int srm_rom_ok(void)
+{
+    static const uint8_t entry[8] = {0x2d, 0xe9, 0xfc, 0x41, 0x06, 0x46, 0x0f, 0x46};
+    return !memcmp((const void *)0xfe485e12, entry, 8) &&
+           !memcmp((const void *)0xfe488702, entry, 8) &&
+           SRM_WORD(0xfe48b3b4) == SRM_CONTEXT_PTR &&
+           SRM_WORD(0xfe42e354) + 0x5c == SRM_FLAGS;
+}
+
+static uint32_t srm_context(void)
+{
+    uint32_t ctx = SRM_WORD(SRM_CONTEXT_PTR);
+    return srm_valid_ram(ctx, 0x268) && ctx < 0x04000000 ? ctx : 0;
+}
+
+/* Free RecData nodes, or 0xff if the list looks wrong. */
+static uint32_t srm_free_nodes(uint32_t ctx)
+{
+    uint32_t recdata = SRM_WORD(ctx + 0x78);
+    if (!srm_valid_ram(recdata, 16) || recdata >= 0x04000000)
+        return 0xff;
+    uint32_t head = recdata + 8, n = 0;
+    for (uint32_t node = SRM_WORD(head + 4); node != head; node = SRM_WORD(node + 4))
+        if (!srm_valid_ram(node, 0x1c) || node >= 0x04000000 || ++n > 64)
+            return 0xff;
+    return n;
+}
+
+static uint32_t srm_pending(void)
+{
+    uint32_t ctx = srm_context();
+    return ctx ? SRM_WORD(ctx + 0x264) : 0;
+}
+
+static int srm_wait(volatile uint32_t *word)
+{
+    for (int ms = 0; *word == SRM_EMPTY; ms += 2)
+    {
+        if (ms > SRM_WAIT_MS)
+            return 0;
+        msleep(2);
+    }
+    return 1;
+}
+
+static void srm_release(int i)
+{
+    if (srm_slot[i][0] == SRM_EMPTY || srm_slot[i][0] == 0)
+        return;
+    srm_done[i][0] = srm_done[i][1] = SRM_EMPTY;
+    /* ML's prototype names the last two "unk"; the probe passed a callback
+     * and its context, which Canon calls with (0, 0) when done. */
+    SRM_FreeMemoryResourceFor1stJob((void *)srm_slot[i][0], (int)(uintptr_t)srm_callback,
+                                    (int)(uintptr_t)srm_done[i]);
+    if (!srm_wait(&srm_done[i][0]))
+        srm_release_errors++;
+    srm_slot[i][0] = 0;
+}
+
+/* Take up to `max` spare blocks while Canon records. Returns blocks held. */
+static int srm_grab(int max)
+{
+    srm_held = srm_pending_seen = srm_abandoned = srm_release_errors = 0;
+    srm_free_before = 0;
+    uint32_t ctx = srm_context();
+    if (!ctx || !srm_rom_ok() || srm_late >= 0)
+        return 0;
+    srm_free_before = srm_free_nodes(ctx);
+    for (int i = 0; i < MIN(max, SRM_MAX_GRANTS); i++)
+    {
+        uint32_t free_nodes = srm_free_nodes(ctx);
+        /* Canon recording: any free node (hardware 4K25 and 1080p25 runs).
+         * ML-only clip (Canon idle): leave at least two nodes for Canon. */
+        int state_ok = ml_only ? RECORDING_STATE == 0 && free_nodes >= 3 && free_nodes != 0xff
+                               : RECORDING_STATE == 2;
+        if (free_nodes == 0 || free_nodes == 0xff || SRM_WORD(ctx + 0x264) ||
+            !state_ok || !lv || !is_movie_mode())
+            break;
+        srm_slot[i][0] = srm_slot[i][1] = SRM_EMPTY;
+        SRM_AllocateMemoryResourceFor1stJob(srm_callback, (void **)srm_slot[i]);
+        if (!srm_wait(&srm_slot[i][0]))
+        {
+            /* Queued in Canon: a late grant is released at the end. */
+            srm_late = i;
+            break;
+        }
+        srm_held = i + 1;
+        if (srm_slot[i][1] != SRM_GRANT_BYTES || !srm_valid_ram(srm_slot[i][0], SRM_GRANT_BYTES))
+            break;              /* unexpected: kept in srm_held so it is released, not used */
+    }
+    return srm_held;
+}
+
+static int srm_usable(int i)
+{
+    return i < srm_held && srm_slot[i][1] == SRM_GRANT_BYTES &&
+           srm_valid_ram(srm_slot[i][0], SRM_GRANT_BYTES);
+}
+
+static void srm_release_all(void)
+{
+    for (int i = srm_held; i-- > 0;)
+        srm_release(i);
+    srm_held = 0;
+    /* A request that timed out may have been granted since. */
+    if (srm_late >= 0 && srm_slot[srm_late][0] != SRM_EMPTY)
+    {
+        srm_release(srm_late);
+        srm_late = -1;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+
+static struct fhd_ring fhd_ring;
 static void *fhd_alloc[FHD_MAX_BUFFERS];
-static uint32_t fhd_addr[FHD_MAX_BUFFERS];
-static volatile int fhd_busy[FHD_MAX_BUFFERS];        /* 1 = queued or being written */
-static int fhd_count;
-static volatile uint32_t fhd_queue[FHD_MAX_BUFFERS + 1];
-static volatile uint32_t fhd_tick[FHD_MAX_BUFFERS];
-static volatile int fhd_head, fhd_tail;
+static int fhd_alloc_count;
 static volatile int fhd_capture_run, fhd_capture_alive;
+static volatile int fhd_copy_slot = -1;     /* slot the capture task is copying into */
 /* completions seen, copied, no free buffer, torn, DMA errors */
 static volatile uint32_t fhd_stats[5];
 static uint32_t fhd_bases[2];
@@ -661,6 +864,7 @@ static int fhd_base_count;
 static struct { uint32_t us, shadow, live; } fhd_poll[FHD_POLL_LOG];
 static int fhd_poll_count;
 static uint32_t fhd_dma_us_max, fhd_dma_us_total;
+static uint32_t fhd_runs, fhd_run_frames;
 
 static int movie_is_fhd25(void)
 {
@@ -699,20 +903,20 @@ static void fhd_capture_task(void)
                 msleep(2);
                 continue;
             }
-            int slot = -1;
-            for (int i = 0; i < fhd_count && slot < 0; i++)
-                if (!fhd_busy[i])
-                    slot = i;
+            /* Slots fill in ring order; if the next one is still queued the
+             * card is behind and this frame is dropped. */
+            int slot = fhd_ring_claim(&fhd_ring);
             if (slot < 0)
                 fhd_stats[2]++;
             else
             {
+                fhd_copy_slot = slot;
                 int channel = -1;
                 uint64_t started = get_us_clock();
                 int error = hpcopy_reserve(&channel);
                 if (!error)
                 {
-                    error = xdmac_copy_sync(channel, (void *)fhd_addr[slot],
+                    error = xdmac_copy_sync(channel, (void *)fhd_ring.addr[slot],
                                             (void *)(done | 0x40000000), FHD_BYTES);
                     hpcopy_release(channel);
                 }
@@ -727,14 +931,14 @@ static void fhd_capture_task(void)
                     fhd_stats[4]++;
                 else if (torn)
                     fhd_stats[3]++;
+                else if (!fhd_ring.usable[slot])
+                    fhd_stats[2]++;     /* withdrawn during the copy */
                 else
                 {
-                    fhd_busy[slot] = 1;
-                    fhd_tick[slot] = tick;
-                    fhd_queue[fhd_tail % (FHD_MAX_BUFFERS + 1)] = slot;
-                    fhd_tail++;
+                    fhd_ring_commit(&fhd_ring, slot, tick);
                     fhd_stats[1]++;
                 }
+                fhd_copy_slot = -1;
             }
         }
         msleep(2);
@@ -744,16 +948,45 @@ static void fhd_capture_task(void)
 
 static void fhd_allocate(int target)
 {
-    while (fhd_count < MIN(target, FHD_MAX_BUFFERS))
+    while (fhd_alloc_count < MIN(target, FHD_MAX_BUFFERS))
     {
-        void *allocation = fio_malloc(FHD_BYTES + 128);
+        void *allocation = fio_malloc(FHD_STRIDE + 64);
         if (!allocation)
             break;
-        fhd_alloc[fhd_count] = allocation;
-        fhd_addr[fhd_count] = (uint32_t)UNCACHEABLE(((uintptr_t)allocation + 64 + 63) & ~(uintptr_t)63);
-        fhd_busy[fhd_count] = 0;
-        fhd_count++;
+        fhd_alloc[fhd_alloc_count++] = allocation;
+        /* Frame 64-byte aligned with the 64-byte VIDF slot header before it. */
+        uint32_t frame = (uint32_t)UNCACHEABLE(((uintptr_t)allocation + FHD_SLOT_PAD + 63) & ~(uintptr_t)63);
+        fhd_ring_add(&fhd_ring, frame, 0);
     }
+}
+
+/* Carve each spare SRM block into back-to-back slots (19 per block). */
+static int fhd_add_srm_slots(void)
+{
+    int added = 0;
+    for (int i = 0; i < srm_held; i++)
+    {
+        if (!srm_usable(i))
+            continue;
+        uint32_t base = srm_slot[i][0], end = base + SRM_GRANT_BYTES;
+        for (uint32_t slot = (base + 63) & ~63u; slot + FHD_STRIDE <= end; slot += FHD_STRIDE)
+            if (fhd_ring_add(&fhd_ring, slot + FHD_SLOT_PAD, i + 1))
+                added++;
+    }
+    return added;
+}
+
+/* Canon queued a memory request: stop using the spare blocks, drop the
+ * frames still in them and give the blocks back now. */
+static void fhd_return_srm(void)
+{
+    for (int i = 0; i < srm_held; i++)
+        fhd_ring_withdraw(&fhd_ring, i + 1);
+    /* Let a copy into a withdrawn slot finish (xdmac_copy_sync is ~12 ms). */
+    for (int wait = 0; wait < 50 && fhd_copy_slot >= 0 && fhd_ring.group[fhd_copy_slot]; wait++)
+        msleep(2);
+    /* Queued frames stay in FIFO order; the writer skips withdrawn ones. */
+    srm_release_all();
 }
 
 /* Black from the optical-black rows at the top of the first frame. */
@@ -766,29 +999,90 @@ static int fhd_measure_black(uint32_t address)
     return sum / FHD_WIDTH;
 }
 
+/* Write n back-to-back queued slots as n VIDF blocks in one card write. */
+static int fhd_write_run(struct output *out, int n, uint32_t number, uint32_t first_tick,
+                         int pending, int live)
+{
+    if (!out->ok)
+        return 0;
+    uint32_t bytes = (uint32_t)n * FHD_STRIDE;
+    if (out->written + bytes > FILE_LIMIT)
+    {
+        close_chunk(out);
+        out->chunk++;
+        if (out->chunk > 99 || !open_chunk(out))
+        {
+            out->ok = 0;
+            return 0;
+        }
+    }
+    for (int k = 0; k < n; k++)
+    {
+        int slot = fhd_ring_peek(&fhd_ring, k);
+        mlv_vidf_hdr_t *vidf = (mlv_vidf_hdr_t *)(fhd_ring.addr[slot] - FHD_SLOT_PAD);
+        memset(vidf, 0, FHD_SLOT_PAD);
+        set_type(vidf, "VIDF");
+        vidf->blockSize = FHD_STRIDE;
+        vidf->frameSpace = FHD_SLOT_PAD - sizeof(*vidf);
+        int32_t offset = (int32_t)(fhd_ring.tick[slot] - first_tick);
+        vidf->timestamp = offset > 0 ? (uint32_t)offset : 0;
+        vidf->frameNumber = number + k;
+    }
+    void *start = (void *)(fhd_ring.addr[fhd_ring_peek(&fhd_ring, 0)] - FHD_SLOT_PAD);
+    uint64_t started = get_us_clock();
+    int ok = FIO_WriteFile(out->file, start, bytes) == (int)bytes;
+    uint32_t elapsed = (uint32_t)(get_us_clock() - started);
+    for (int k = 0; k < n && timing_count < TIMING_MAX; k++)
+        timings[timing_count++] = (struct timing){
+            .tick_ms = (fhd_ring.tick[fhd_ring_peek(&fhd_ring, k)] - first_tick) / 1000,
+            .write_us = elapsed / n, .copy_us = n,
+            .pending = (uint16_t)MIN(MAX(pending - k, 0), 0xffff), .live = (uint16_t)live };
+    if (!ok)
+    {
+        out->ok = 0;
+        return 0;
+    }
+    write_bytes += bytes;
+    write_us_total += elapsed;
+    write_us_max = MAX(write_us_max, elapsed);
+    out->written += bytes;
+    out->frames += n;
+    fhd_runs++;
+    fhd_run_frames += n;
+    return n;
+}
+
 static void fhd_save_logs(const char *name, struct card_info *card, uint32_t saved, int failures)
 {
     FILE *log = FIO_CreateFileOrAppend("ML/LOGS/RAW4K.LOG");
     if (log)
     {
+        int heap = 0, srm = 0;
+        for (int i = 0; i < fhd_ring.count; i++)
+            fhd_ring.group[i] ? srm++ : heap++;
         my_fprintf(log,
-            "%s FHD %dx%d 16-bit card=%s live=%d buffers=%d bases=%x,%x completions=%d "
-            "copied=%d no_buffer=%d torn=%d dma_err=%d saved=%d failed=%d black=%d "
-            "dma_avg_us=%d dma_max_us=%d write_kBps=%d write_max_us=%d\n",
-            name, FHD_WIDTH, FHD_HEIGHT, card->type, raw4k_write_live, fhd_count,
-            fhd_bases[0], fhd_bases[1], (int)fhd_stats[0], (int)fhd_stats[1], (int)fhd_stats[2],
-            (int)fhd_stats[3], (int)fhd_stats[4], (int)saved, failures, out_black,
-            fhd_stats[1] ? (int)(fhd_dma_us_total / fhd_stats[1]) : 0, (int)fhd_dma_us_max,
-            (int)write_kbps(), (int)write_us_max);
+            "%s FHD %dx%d 16-bit card=%s fps=%d buffers=%d heap=%d srm_slots=%d srm_blocks=%d "
+            "srm_free_nodes=%d srm_pending=%d srm_dropped=%d srm_rel_err=%d srm_late=%d "
+            "bases=%x,%x completions=%d copied=%d no_buffer=%d torn=%d dma_err=%d saved=%d "
+            "failed=%d black=%d dma_avg_us=%d dma_max_us=%d write_kBps=%d write_max_us=%d "
+            "runs=%d run_frames=%d\n",
+            name, FHD_WIDTH, FHD_HEIGHT, card->type, fps_nom / 1000, fhd_ring.count, heap, srm,
+            srm_held, (int)srm_free_before, srm_pending_seen, srm_abandoned, srm_release_errors,
+            srm_late, fhd_bases[0], fhd_bases[1], (int)fhd_stats[0], (int)fhd_stats[1],
+            (int)fhd_stats[2], (int)fhd_stats[3], (int)fhd_stats[4], (int)saved, failures,
+            out_black, fhd_stats[1] ? (int)(fhd_dma_us_total / fhd_stats[1]) : 0,
+            (int)fhd_dma_us_max, (int)write_kbps(), (int)write_us_max,
+            (int)fhd_runs, (int)fhd_run_frames);
         FIO_CloseFile(log);
     }
     FILE *csv = FIO_CreateFile("ML/LOGS/RAW4K.CSV");
     if (csv)
     {
-        my_fprintf(csv, "frame,tick_ms,write_us,pending\n");
+        my_fprintf(csv, "frame,tick_ms,write_us,pending,run,live\n");
         for (int i = 0; i < timing_count; i++)
-            my_fprintf(csv, "%d,%d,%d,%d\n", i, (int)timings[i].tick_ms,
-                       (int)timings[i].write_us, timings[i].pending);
+            my_fprintf(csv, "%d,%d,%d,%d,%d,%d\n", i, (int)timings[i].tick_ms,
+                       (int)timings[i].write_us, timings[i].pending,
+                       (int)timings[i].copy_us, timings[i].live);
         FIO_CloseFile(csv);
     }
     FILE *poll = FIO_CreateFile("ML/LOGS/FHDPOLL.CSV");
@@ -801,14 +1095,29 @@ static void fhd_save_logs(const char *name, struct card_info *card, uint32_t sav
     }
 }
 
+static void fhd_free_all(void)
+{
+    srm_release_all();
+    for (int i = 0; i < fhd_alloc_count; i++)
+        fio_free(fhd_alloc[i]);
+    fhd_alloc_count = 0;
+    fhd_ring_reset(&fhd_ring);
+}
+
 static void record_fhd_session(void)
 {
     timing_count = 0;
+    mlv_stop_flags = 0;
     write_bytes = write_us_total = 0;
     write_us_max = 0;
-    fhd_count = fhd_head = fhd_tail = fhd_base_count = fhd_poll_count = 0;
+    fhd_alloc_count = fhd_base_count = fhd_poll_count = 0;
+    fhd_ring_reset(&fhd_ring);
     fhd_bases[0] = fhd_bases[1] = 0;
     fhd_dma_us_max = fhd_dma_us_total = 0;
+    fhd_runs = fhd_run_frames = 0;
+    fhd_copy_slot = -1;
+    srm_held = srm_pending_seen = srm_abandoned = srm_release_errors = 0;
+    srm_free_before = 0;
     memset((void *)fhd_stats, 0, sizeof(fhd_stats));
 
     if (shamem_read(FHD_EDMAC + 0x10) != FHD_GEOMETRY)
@@ -839,72 +1148,107 @@ static void record_fhd_session(void)
     uint64_t total_written = 0;
 
     /* Allocate after Canon starts, as in 4K. A 1080p frame is about a fifth
-     * of a 4K frame, so use four times the configured count. */
+     * of a 4K frame, so use four times the configured count. Then add the
+     * spare SRM blocks: 38 more slots, back to back, so runs of frames go
+     * to the card in one write. */
     fhd_allocate(MAX(raw4k_buffers * 4, 8));
-    if (!file_ok || fhd_count < 2)
+    if (raw_srm_enabled && file_ok)
+    {
+        srm_grab(SRM_MAX_GRANTS);
+        fhd_add_srm_slots();
+    }
+    if (!file_ok || fhd_ring.count < 2)
     {
         snprintf(status, sizeof(status), "1080p: %s", file_ok ? "no RAM buffers" : "file error");
         NotifyBox(4000, "RAW: %s", status);
         close_chunk(&out);
-        for (int i = 0; i < fhd_count; i++)
-            fio_free(fhd_alloc[i]);
-        fhd_count = 0;
+        fhd_free_all();
         return;
     }
 
     fhd_capture_run = 1;
     task_create("raw_fhd_cap", 0x17, 0x1000, fhd_capture_task, 0);
+    uint32_t osd_start_ms = get_ms_clock(), osd_last_ms = 0;
+    if (ml_only)
+        NotifyBox(2000, "RAW REC (Canon video off)");
 
     uint32_t saved = 0, first_tick = 0;
     int failures = 0, have_first = 0;
     for (;;)
     {
-        int recording = RECORDING_H264_STARTED && raw4k_enabled;
+        /* ML-only clip: runs until Record is pressed again (or Canon starts
+         * recording after all, or Live View / 1080p25 is left). */
+        int recording = raw4k_enabled &&
+            (ml_only ? ml_rec_request && lv && movie_is_fhd25() && !RECORDING_H264
+                     : RECORDING_H264_STARTED);
         if (!recording && fhd_capture_run)
         {
             fhd_capture_run = 0;
             for (int wait = 0; wait < 100 && fhd_capture_alive; wait++)
                 msleep(10);
         }
-        /* 1080p always streams to the card: holding frames in RAM only
-         * gives about two seconds. */
-        int drain = 1;
-        /* At most a few frames per pass, so a backlog that never empties
-         * (card slower than capture) cannot hide the stop check above. */
-        for (int batch = 0; drain && batch < 4 && fhd_head != fhd_tail; batch++)
+        /* Canon wants memory: hand the spare blocks back immediately. */
+        if (srm_held && srm_pending())
         {
-            int slot = fhd_queue[fhd_head % (FHD_MAX_BUFFERS + 1)];
-            struct frame frame = { .index = slot, .address = fhd_addr[slot], .tick = fhd_tick[slot] };
+            srm_pending_seen++;
+            fhd_return_srm();
+        }
+        /* 1080p always streams to the card: holding frames in RAM only
+         * gives a few seconds. At most a few writes per pass, so a backlog
+         * that never empties (card slower than capture) cannot hide the
+         * stop check above. */
+        for (int batch = 0; batch < 2 && fhd_ring_queued(&fhd_ring) > 0; batch++)
+        {
+            int slot = fhd_ring_peek(&fhd_ring, 0);
+            if (!fhd_ring.usable[slot])
+            {
+                /* Its SRM block was returned to Canon: the data is gone. */
+                srm_abandoned++;
+                fhd_ring_pop(&fhd_ring, 1);
+                continue;
+            }
             if (!have_first)
             {
-                first_tick = frame.tick;
-                out_black = fhd_measure_black(frame.address);
+                first_tick = fhd_ring.tick[slot];
+                out_black = fhd_measure_black(fhd_ring.addr[slot]);
                 have_first = 1;
             }
+            int n = fhd_ring_run(&fhd_ring, FHD_RUN_MAX, FHD_STRIDE);
             int chunk = out.chunk;
             uint64_t before = out.written;
-            if (free_bytes > RESERVE_BYTES + total_written + out.written + FHD_BYTES &&
-                save_frame(&out, &frame, saved, first_tick, fhd_tail - fhd_head - 1, recording))
-                saved++;
+            int pending = fhd_ring_queued(&fhd_ring) - 1;
+            if (free_bytes > RESERVE_BYTES + total_written + out.written + (uint64_t)n * FHD_STRIDE &&
+                fhd_write_run(&out, n, saved, first_tick, pending, recording))
+                saved += n;
             else
-                failures++;
+                failures += n;
             if (out.chunk != chunk)
                 total_written += before;
-            fhd_head++;
-            fhd_busy[slot] = 0;
+            fhd_ring_pop(&fhd_ring, n);
         }
         snprintf(status, sizeof(status), "1080p %s: %d seen, %d saved, %d drop, %d kB/s",
                  card->type, (int)fhd_stats[0], (int)saved,
                  (int)(fhd_stats[2] + fhd_stats[3] + fhd_stats[4]), (int)write_kbps());
-        if (!fhd_capture_run && !fhd_capture_alive && fhd_head == fhd_tail)
+        /* RAW-only clip: Canon shows no REC timer, so draw our own. */
+        if (ml_only && (int)(get_ms_clock() - osd_last_ms) >= 500)
+        {
+            osd_last_ms = get_ms_clock();
+            int seconds = (int)(osd_last_ms - osd_start_ms) / 1000;
+            int dropped = (int)(fhd_stats[2] + fhd_stats[3] + fhd_stats[4]);
+            bmp_printf(FONT(FONT_MED, COLOR_WHITE, recording ? COLOR_RED : COLOR_BLACK), 40, 40,
+                       "%s %02d:%02d  %d saved  %d dropped  %d MB/s ",
+                       recording ? "RAW REC" : "SAVING ", seconds / 60, seconds % 60,
+                       (int)saved, dropped, (int)(write_kbps() / 1000));
+        }
+        if (!fhd_capture_run && !fhd_capture_alive && fhd_ring_queued(&fhd_ring) == 0)
             break;
         msleep(5);
     }
     close_chunk(&out);
     fhd_save_logs(file_ok ? out.base : "(no file)", card, saved, failures);
-    for (int i = 0; i < fhd_count; i++)
-        fio_free(fhd_alloc[i]);
-    fhd_count = 0;
+    fhd_free_all();
+    if (ml_only)
+        redraw();               /* clear the REC timer */
 
     if (saved)
     {
@@ -919,6 +1263,10 @@ static void record_fhd_session(void)
     NotifyBox(5000, "RAW: %s", status);
 }
 
+extern void dcache_clean(uint32_t addr, uint32_t size);
+extern void icache_invalidate(uint32_t addr, uint32_t size);
+#include "fhd_lj.h"
+
 static void raw4k_task(void)
 {
     while (task_running)
@@ -930,6 +1278,20 @@ static void raw4k_task(void)
             NotifyBox(3000, "RAW: older 14-bit tap active, restart");
             while (task_running && RECORDING_H264)
                 msleep(100);
+        }
+        else if (raw4k_enabled && ml_rec_request && movie_is_fhd25() && lv && !RECORDING_H264)
+        {
+            /* Record was pressed with Canon video off: RAW only, from the
+             * same Live View Bayer stream (EDMAC 8 runs without recording). */
+            session_active = 1;
+            ml_only = 1;
+            if (raw_lossless)
+                record_lj_session();
+            else
+                record_fhd_session();
+            ml_only = 0;
+            ml_rec_request = 0;
+            session_active = 0;
         }
         else if (raw4k_enabled && RECORDING_H264_STARTED && movie_is_fhd25())
         {
@@ -962,12 +1324,32 @@ static MENU_UPDATE_FUNC(area_update)
 {
     int area = COERCE(raw4k_area, 0, (int)COUNT(areas) - 1);
     uint32_t bytes = areas[area].width * 3 / 2 * areas[area].height;
+    if (movie_is_fhd25())
+        bytes = FHD_BYTES;      /* 1080p: full 1824x774 16-bit frame, area not used */
     MENU_SET_RINFO("%d MB/s", (int)(bytes / 1000 * (raw4k_half_rate ? 125 : 250) / 10000));
 }
 
 static MENU_UPDATE_FUNC(card_update)
 {
     MENU_SET_RINFO("%s", raw_card()->type);
+}
+
+static MENU_SELECT_FUNC(lossless_select)
+{
+    if (session_active)
+        return;
+    /* Use config setter so module .cfg actually persists across reboot. */
+    int next = raw_lossless ? 0 : 1;
+    if (priv)
+        set_config_var_ptr((int *)priv, next);
+    else
+        raw_lossless = next;
+    if (lj_engine_dead)
+        return;
+    if (raw_lossless && lv && movie_is_fhd25())
+        lj_arm();               /* PREWIN2; save_raw only after geom sticky */
+    else if (!raw_lossless)
+        lj_disarm();
 }
 
 static struct menu_entry raw4k_menu[] = {
@@ -982,8 +1364,8 @@ static struct menu_entry raw4k_menu[] = {
         .name = "Write while recording",
         .priv = NULL,
         .max = 1,
-        .help = "OFF: keep frames in RAM, save after Canon stops (tested path).",
-        .help2 = "ON: stream frames to the card during Canon's recording. Untested.",
+        .help = "ON: write the MLV to the card during the take.",
+        .help2 = "Lossless turns this on. Card can hold the stream.",
     },
     {
         .name = "RAW card",
@@ -1011,15 +1393,83 @@ static struct menu_entry raw4k_menu[] = {
         .update = area_update,
         .help = "12.5 fps keeps every other Canon frame: half the data rate.",
     },
+    {
+        .name = "Spare memory",
+        .priv = &raw_srm_enabled,
+        .max = 1,
+        .help = "1080p: borrow up to two 52 MB blocks Canon leaves free while recording",
+        .help2 = "(38 more frames, RAM only). Given back at once if Canon asks for them.",
+    },
+    {
+        .name = "1080p format",
+        .priv = NULL,               /* set in init → CONFIG raw.5d4.lossless */
+        .max = 1,
+        .choices = CHOICES("16-bit", "14-bit lossless"),
+        .select = lossless_select,
+        .help = "14-bit lossless LJ92 of the 2304x1290 FIFO (2288x1286, PREWIN2).",
+        .help2 = "MENU twice after enabling, then Record. No 1808x770 path.",
+    },
+    {
+        .name = "Canon video",
+        .priv = &raw_canon_video,
+        .max = 1,
+        .choices = CHOICES("Off if same card", "Always on"),
+        .help = "1080p: when the MLV would go to Canon's card, Record starts RAW only",
+        .help2 = "and Canon writes no movie (both on one SD card stalls and stops Canon).",
+    },
 };
+
+/* Raw GUI event code of the Live View / movie START/STOP button
+ * (platform/5D4.133/gui.h: BGMT_LV = BGMT_REC = 0x1E). */
+#define RAW_5D4_REC_BUTTON 0x1E
+
+/* Called from mlv_lite's raw keypress hook (GUI task). 0 = swallow. */
+int mlv_lite_5d4_keypress(unsigned int raw_param)
+{
+    if (raw_param != RAW_5D4_REC_BUTTON || !raw4k_enabled || (raw_canon_video && !raw_lossless))
+        return 1;
+    if (ml_rec_request)
+    {
+        ml_rec_request = 0;             /* stop the ML-only clip */
+        return 0;
+    }
+    if (session_active && ml_only)
+        return 0;                       /* still saving the last clip */
+    if (!lv || !movie_is_fhd25() || RECORDING_H264 || session_active || gui_menu_shown())
+        return 1;
+    if (lj_engine_dead && raw_lossless)
+    {
+        NotifyBox(5000, "RAW lossless: restart camera");
+        return 0;
+    }
+    if (raw_card() != get_shooting_card() && !raw_lossless)
+        return 1;                       /* other card: record both, as before */
+    ml_rec_request = 1;
+    return 0;
+}
 
 void mlv_lite_5d4_update(struct menu_entry *entry, struct menu_display_info *info)
 {
     MENU_SET_RINFO("%s", status);
     if (!movie_is_4k25() && !movie_is_fhd25())
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "5D4: set Canon movie size to 4K 25p or 1080p 25p.");
+    else if (lj_engine_dead && raw_lossless)
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "RAW lossless: restart camera");
+    else if (movie_is_fhd25() && raw_lossless)
+    {
+            if (lj_geom_ready())
+            {
+                if (!lj_save_raw_on)
+                    lj_enable_save_raw();   /* MENU clears it; turn back on once geom sticks */
+                MENU_SET_WARNING(MENU_WARN_INFO, "1080p lossless LJ92 (2288x1286 ready). Last: %s",
+                                 last_file[0] ? last_file : "none");
+            }
+        else
+            MENU_SET_WARNING(MENU_WARN_INFO, "1080p lossless LJ92 (press MENU twice). Last: %s",
+                             last_file[0] ? last_file : "none");
+    }
     else if (movie_is_fhd25())
-        MENU_SET_WARNING(MENU_WARN_INFO, "1080p: full-width 1824x774 RAW (stretch 4:3). Last: %s",
+        MENU_SET_WARNING(MENU_WARN_INFO, "1080p 16-bit path unused for lossless. Last: %s",
                          last_file[0] ? last_file : "none");
     else
         MENU_SET_WARNING(MENU_WARN_INFO, "Press Canon's Record button. Last file: %s",
@@ -1032,7 +1482,7 @@ int mlv_lite_5d4_busy(void)
 }
 
 void mlv_lite_5d4_init(volatile int *raw_video_enabled, int *buffers, int *write_live,
-                       int *card_mode, int *area, int *half_rate)
+                       int *card_mode, int *area, int *half_rate, int *lossless)
 {
     raw4k_card_ptr = card_mode;
     raw4k_menu[2].priv = card_mode;
@@ -1040,11 +1490,16 @@ void mlv_lite_5d4_init(volatile int *raw_video_enabled, int *buffers, int *write
     raw4k_half_rate_ptr = half_rate;
     raw4k_menu[3].priv = area;
     raw4k_menu[4].priv = half_rate;
+    raw_lossless_ptr = lossless;
+    raw4k_menu[6].priv = lossless;  /* "1080p format" */
     raw_video_enabled_ptr = raw_video_enabled;
     raw4k_buffers_ptr = buffers;
     raw4k_write_live_ptr = write_live;
     raw4k_menu[0].priv = buffers;
     raw4k_menu[1].priv = write_live;
+    /* Do not poke save_raw at init — geom not sticky yet; wrong early enable wedged kicks. */
+    if (raw_lossless && lv && movie_is_fhd25())
+        lj_arm();
     task_running = 1;
     task_create("raw4k_task", 0x1c, 0x1000, raw4k_task, 0);
     menu_add("RAW video", raw4k_menu, COUNT(raw4k_menu));

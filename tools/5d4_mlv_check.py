@@ -38,7 +38,7 @@ def main():
     ap.add_argument("--preview")
     a = ap.parse_args()
     data = open(a.mlv, "rb").read()
-    off, frames, info = 0, [], {}
+    off, frames, rawx, aflg, info = 0, [], [], [], {}
     while off + 16 <= len(data):
         kind = data[off:off + 4].decode("latin1")
         size = struct.unpack_from("<I", data, off + 4)[0]
@@ -57,9 +57,47 @@ def main():
             ts, num = struct.unpack_from("<QI", data, off + 8)
             pad = struct.unpack_from("<I", data, off + 28)[0]
             frames.append((num, ts, off + 32 + pad, size - 32 - pad))
+        elif kind == "RAWX":
+            if size < 56:
+                print(f"short RAWX block at {off} size {size}")
+            else:
+                version, reserved, present = struct.unpack_from("<HHI", data, off + 16)
+                values = struct.unpack_from("<IIiiIIQ", data, off + 24)
+                rawx.append((off, version, present, values))
+        elif kind == "AFLG":
+            if size < 52:
+                print(f"short AFLG block at {off} size {size}")
+            else:
+                version, event_type, present = struct.unpack_from("<HHI", data, off + 16)
+                aflg.append((off, version, event_type, present))
         off += size
     print(info)
     print(f"VIDF blocks: {len(frames)} (header says {info.get('frames_hdr')})")
+    if rawx:
+        masks = sorted({entry[2] for entry in rawx})
+        versions = sorted({entry[1] for entry in rawx})
+        print(f"RAWX blocks: {len(rawx)} versions {versions} availability masks {[hex(m) for m in masks]}")
+        if len(rawx) != len(frames):
+            print("RAWX/VIDF count mismatch; inspect frame association before using metadata")
+        sentinels = (0xffffffff, 0xffffffff, -0x80000000, -0x80000000,
+                     0xffffffff, 0xffffffff)
+        invalid = [(off, i) for off, version, mask, values in rawx
+                   for i, sentinel in enumerate(sentinels)
+                   if not (mask & (1 << i)) and values[i] != sentinel]
+        if invalid:
+            print(f"RAWX unset fields without sentinels: {len(invalid)} (first at {invalid[0][0]})")
+        if any(version != 1 for _, version, _, _ in rawx):
+            print("RAWX contains an unknown version; decode fields with its matching schema")
+    if aflg:
+        from collections import Counter
+        versions = sorted({entry[1] for entry in aflg})
+        events = dict(sorted(Counter(entry[2] for entry in aflg).items()))
+        masks = sorted({entry[3] for entry in aflg})
+        print(f"AFLG blocks: {len(aflg)} versions {versions} events {events} availability masks {[hex(m) for m in masks]}")
+        if any(version != 1 for _, version, _, _ in aflg):
+            print("AFLG contains an unknown version; decode fields with its matching schema")
+        if any(mask & 0x29 for _, _, _, mask in aflg):
+            print("AFLG contains dynamic-lens, AF-area or physical-switch claims; verify these on 5D4")
     if not frames:
         return 1
     nums = [f[0] for f in frames]

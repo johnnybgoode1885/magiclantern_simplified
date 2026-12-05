@@ -22,10 +22,14 @@
 //#define MALLOC_FREE_MEMORY (MEM(MALLOC_STRUCT + 8) - MEM(MALLOC_STRUCT + 0x1C))
 
 #define SRM_MAX_BUF_COUNT_VIDEO_MODE 1
-#define SRM_BUFFER_SIZE 0x3300000 // FIXME: verify raw_buffer_size from srm_malloc_cbr on-camera
+#define SRM_BUFFER_SIZE 0x3458000 // SRM first-job grant size
 
 #define RAW_LV_EDMAC_CHANNEL_ADDR 0xd0004200
 #define SHAD_GAIN_REGISTER 0xd0008030 // copied from 7D2, safe while _EngDrvOut is a nop
+/* shamem_read indexes only the low 20 bits (0x08030 here). USB observations
+ * on 2026-11-21: zero with LV off and in movie LV at user-selected ISO
+ * 100/800/125 (32 reads each, RAW disabled). Gain semantics remain unverified;
+ * do not advertise this as measured per-frame gain. */
 
 #define DRYOS_ASSERT_HANDLER 0x4ab0 // from debug_assert function, hard to miss
 

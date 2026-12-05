@@ -129,12 +129,13 @@ static const char * aspect_ratio_choices[] =       {"5:1","4:1","3:1","2.67:1","
 CONFIG_INT("raw.video.enabled", raw_video_enabled, 0);
 /* 5D4: frames held in RAM per clip, and whether to write during Canon recording. */
 static CONFIG_INT("raw.5d4.buffers", raw_5d4_buffers, 12);
-static CONFIG_INT("raw.5d4.write_live", raw_5d4_write_live, 0);
+static CONFIG_INT("raw.5d4.write_live", raw_5d4_write_live, 1);
 /* 5D4: 0 = MLV to the card Canon is not recording to (if present), 1 = Canon's card. */
 static CONFIG_INT("raw.5d4.card", raw_5d4_card, 0);
 /* 5D4: centered crop saved from each 4K frame (0 = full), and 12.5 fps. */
 static CONFIG_INT("raw.5d4.area", raw_5d4_area, 0);
 static CONFIG_INT("raw.5d4.half_rate", raw_5d4_half_rate, 0);
+static CONFIG_INT("raw.5d4.lossless", raw_5d4_lossless, 0);
 
 #define CARD_COUNT 2
 static int is_card_spanning_possible = 0;
@@ -4490,6 +4491,10 @@ unsigned int raw_rec_keypress_cbr_raw(unsigned int raw_event)
 {
     struct event * event = (struct event *) raw_event;
 
+    /* 5D4: Record can start a RAW-only 1080p clip (Canon video off). */
+    if (cam_5d4 && raw_video_enabled)
+        return mlv_lite_5d4_keypress(event->param);
+
     if (use_h264_proxy())
     {
         if (RAW_IS_PREPARING || RAW_IS_FINISHING)
@@ -4682,11 +4687,11 @@ static unsigned int raw_rec_init()
     cam_5d3_123 = is_camera("5D3",  "1.2.3");
     cam_5d3 = (cam_5d3_113 || cam_5d3_123);
     cam_5d4 = is_camera("5D4",  "1.3.3");
-    /* Require opt-in each boot while the 5D4 RAW tap is under test. */
     if (cam_5d4)
     {
-        raw_video_enabled = 0;
-        raw_video_menu[0].help2 = "5D IV: set Canon 4K 25p and press Canon's Record button.";
+        /* Do not clear raw.video.enabled here — it is MODULE_CONFIG and must
+         * stick across reboot (same as raw.5d4.lossless). */
+        raw_video_menu[0].help2 = "5D IV: 4K/1080p 25p; lossless: MENU twice then Record.";
     }
 
     // Only enable card spanning if dual slot cam,
@@ -4741,7 +4746,7 @@ static unsigned int raw_rec_init()
     menu_add("Movie", raw_video_menu, COUNT(raw_video_menu));
     if (cam_5d4)
         mlv_lite_5d4_init((volatile int *)&raw_video_enabled, &raw_5d4_buffers, &raw_5d4_write_live,
-                          &raw_5d4_card, &raw_5d4_area, &raw_5d4_half_rate);
+                          &raw_5d4_card, &raw_5d4_area, &raw_5d4_half_rate, &raw_5d4_lossless);
 
     /* hack: force proper alignment in menu */
     raw_video_menu->children->parent_menu->split_pos = 15;
@@ -4804,6 +4809,7 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(raw_5d4_card)
     MODULE_CONFIG(raw_5d4_area)
     MODULE_CONFIG(raw_5d4_half_rate)
+    MODULE_CONFIG(raw_5d4_lossless)
     MODULE_CONFIG(resolution_index_x)
     MODULE_CONFIG(res_x_fine)
     MODULE_CONFIG(aspect_ratio_index)

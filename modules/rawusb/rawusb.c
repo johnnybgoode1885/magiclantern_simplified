@@ -26,6 +26,12 @@
 #define RAWUSB_MLV_LIST 0x52415730
 #define RAWUSB_GEOMETRY 0x52415731     /* read-only EDMAC geometry snapshot */
 #define RAWUSB_CH8_FRAME 0x52415732     /* one EDMAC 8 Bayer buffer, sent as is */
+/* Read-only download of research logs from ML/LOGS (crop_log/crop_exp):
+ * page = 0x4C000000 | kind << 16 | number. Kinds: 1 CRnnn.LOG, 2 CXnnn.LOG,
+ * 3 CXnnnA.RAW, 4 CXnnnB.RAW, 5 CRnnn.MIO, 6 RBbbM.LOG, 7 RBbbM.DAT
+ * (number = block * 4 + mode, mode 0 K, 1 F, 2 O), 8 TPnnn.LOG,
+ * 9 TPnnnA.BIN, 10 TPnnnB.BIN (crop_exp test pack). */
+#define RAWUSB_LOGFILE 0x4C000000
 #define RAWUSB_MLV_CHUNK 0x46000000         /* | file index << 16 | 1 MiB chunk */
 #define RAWUSB_MLV_CHUNK_BYTES (1024 * 1024)
 #define RAWUSB_MLV_MAX_FILES 255
@@ -1021,6 +1027,48 @@ static int rawusb_download(struct ptp_context *context, unsigned int id, struct 
     return ok;
 }
 
+
+static int rawusb_logfile(struct ptp_context *context, uint32_t page, struct ptp_msg *response)
+{
+    unsigned int kind = (page >> 16) & 0xff, num = page & 0xffff;
+    char path[40];
+    static const char *const modes[] = {"K", "F", "O"};
+    switch (kind)
+    {
+        case 1: if (num > 999) return 0; snprintf(path, sizeof(path), "ML/LOGS/CR%03d.LOG", num); break;
+        case 2: if (num > 999) return 0; snprintf(path, sizeof(path), "ML/LOGS/CX%03d.LOG", num); break;
+        case 3: if (num > 999) return 0; snprintf(path, sizeof(path), "ML/LOGS/CX%03dA.RAW", num); break;
+        case 4: if (num > 999) return 0; snprintf(path, sizeof(path), "ML/LOGS/CX%03dB.RAW", num); break;
+        case 5: if (num > 999) return 0; snprintf(path, sizeof(path), "ML/LOGS/CR%03d.MIO", num); break;
+        case 6: case 7:
+            if ((num & 3) > 2 || num / 4 > 99) return 0;
+            snprintf(path, sizeof(path), "ML/LOGS/RB%02d%s.%s", num / 4, modes[num & 3], kind == 6 ? "LOG" : "DAT");
+            break;
+        case 8: if (num > 999) return 0; snprintf(path, sizeof(path), "ML/LOGS/TP%03d.LOG", num); break;
+        case 9: if (num > 999) return 0; snprintf(path, sizeof(path), "ML/LOGS/TP%03dA.BIN", num); break;
+        case 10: if (num > 999) return 0; snprintf(path, sizeof(path), "ML/LOGS/TP%03dB.BIN", num); break;
+        default: return 0;
+    }
+    uint32_t size;
+    if (raw_probe_running || !context->send_data || FIO_GetFileSize(path, &size) || !size ||
+        size > RAWUSB_FILE_LIMIT)
+        return 0;
+    uint8_t *data = fio_malloc(size);
+    if (!data)
+        return 0;
+    FILE *file = FIO_OpenFile(path, O_RDONLY | O_SYNC);
+    int ok = 0;
+    if (file)
+    {
+        ok = FIO_ReadFile(file, data, size) == (int)size;
+        FIO_CloseFile(file);
+    }
+    if (ok)
+        ok = rawusb_send_log(context, response, data, size);
+    fio_free(data);
+    return ok;
+}
+
 /* Visit every .MLV in the recorder's folders: Canon's DCIM folder and
  * RAW4K/ on either card. Stops early when visit returns nonzero. */
 static int rawusb_for_each_mlv(int (*visit)(void *ctx, int index, const char *path, uint32_t size),
@@ -1549,6 +1597,16 @@ static int rawusb_status(void *unused, struct ptp_context *context, uint32_t opc
         response.param_count = 2;
         response.param[0] = RAWUSB_TRACE_STATUS;
         response.param[1] = usb_trace_state;
+        return context->send_resp(context->handle, &response);
+    }
+    if ((page & 0xff000000) == RAWUSB_LOGFILE)
+    {
+        response.param_count = 0;
+        if (!rawusb_logfile(context, page, &response))
+        {
+            response.id = PTP_RC_GeneralError;
+            response.param_count = 0;
+        }
         return context->send_resp(context->handle, &response);
     }
     if (page == RAWUSB_MLV_LIST || page == RAWUSB_GEOMETRY || page == RAWUSB_CH8_FRAME ||

@@ -268,6 +268,9 @@ THUMB_FN(0xfe2e747a,  smemShowFix)
 THUMB_FN(0xfe2a4ec8,  sysmem_info)
 
 /** Message queues **/
+/* 1.3.3 startup copies ROM FEF2A094 to RAM 0. USB reads on 2026-11-21
+ * matched the first 12 bytes at these RAM entries to their ROM sources.
+ * This checks relocation and entry bytes, not every queue/timeout behavior. */
 THUMB_FN(    0x1BE0,  msg_queue_create)      /* CreateMessageQueue */
 THUMB_FN(    0x1e2a,  msg_queue_count)       /* used in "[TASK ERROR] GetNumOfEvent" */
 THUMB_FN(    0x1df4,  msg_queue_post)        /* TryPostMessageQueue */

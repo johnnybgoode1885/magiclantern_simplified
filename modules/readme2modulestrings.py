@@ -170,6 +170,13 @@ if len(last_change_info):
     
     # trim changeset to 7 chars, like Bitbucket does
     last_changeset = last_changeset[:7]
+
+    # Hydrogen fix: the embedded font cannot measure non-ASCII metadata.
+    # Sanitize before calling extent_func, including control characters.
+    def _ascii_fold(s):
+        return "".join(c if 32 <= ord(c) < 127 else "?" for c in s)
+    commit_msg = _ascii_fold(commit_msg)
+    author = _ascii_fold(author)
     
     # trim commit msg to 700px
     size = extent_func(commit_msg)[0]
