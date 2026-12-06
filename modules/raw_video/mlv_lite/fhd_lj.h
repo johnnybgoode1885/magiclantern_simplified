@@ -699,6 +699,179 @@ static int lj_write_run(struct output *out, uint32_t t, int n, uint32_t first_ti
 
 /* v16: writer accounting. idle_q = time frames were queued but no card write was in progress. */
 static uint32_t lj_sess_ms, lj_wr_idle_q_us, lj_wr_last_end, lj_wr_calls;
+/* v19: camera audio through Canon's music ADC path (./SoundDevice/AudioMusic.c). audprb (HW 2026-12-05):
+ * FE27493C(1) music mode, FE274232 start at 48000 Hz / 16 bit / mono, callback (r0, obj) every 0.5 s with
+ * 48000 bytes at obj+D4 {adr1, size1, adr2, size2}, FE27412A stop. Channel 2 is untested.
+ * v21: the callback appends to a contiguous byte ring; the card writer emits one AUDF block per >= 4 s of
+ * audio (v19/v20 wrote one 48 KB block per 0.5 s; each small card write cost ~28 ms and the take lost frames).
+ * Sync: the first sample's time is estimated as min over callbacks of (callback time - bytes so far / byte
+ * rate); samples before the first video frame are dropped, a late start is led in with silence. */
+#define LJ_AUD_RATE 48000
+#define LJ_AUD_CH 1
+#define LJ_AUD_BPS (LJ_AUD_RATE * LJ_AUD_CH * 2)
+#define LJ_AUD_BUF 0x000C0000u             /* 768 KB region: 64 B header room + byte ring (~8 s) */
+#define LJ_AUD_CAP (LJ_AUD_BUF - 64u)
+#define LJ_AUD_BATCH (LJ_AUD_BPS * 4)       /* write audio in >= 4 s blocks */
+static uint32_t lj_aud_base, lj_aud_param[9];
+static volatile uint32_t lj_aud_wpos, lj_aud_rpos, lj_aud_drop, lj_aud_stop_seen, lj_aud_on, lj_aud_cbs;
+static volatile uint64_t lj_aud_bytes_in;
+static volatile uint64_t lj_aud_t0;
+static volatile int lj_aud_t0_valid;
+static uint32_t lj_aud_skip_left, lj_aud_frames, lj_aud_started_write, lj_aud_err, lj_aud_bytes_out;
+static int32_t lj_aud_offset_us;
+static uint8_t lj_aud_zero[sizeof(mlv_audf_hdr_t) + LJ_AUD_BPS / 2] __attribute__((aligned(32)));
+
+static inline uint8_t *lj_aud_ptr(uint32_t count)
+{
+    return (uint8_t *)((lj_aud_base + 64u + count % LJ_AUD_CAP) | 0x40000000);
+}
+static void lj_aud_put(uint32_t src, uint32_t n)
+{
+    while (n)
+    {
+        uint32_t room = LJ_AUD_CAP - lj_aud_wpos % LJ_AUD_CAP, k = MIN(n, room);
+        memcpy(lj_aud_ptr(lj_aud_wpos), (void *)(src | 0x40000000), k);
+        lj_aud_wpos += k;
+        src += k;
+        n -= k;
+    }
+}
+static void lj_aud_rec_cb(uint32_t r0, uint32_t obj)
+{
+    uint64_t now = get_us_clock();
+    uint32_t ad1 = LJ_W(obj + 0xd4), sz1 = LJ_W(obj + 0xd8), ad2 = LJ_W(obj + 0xdc), sz2 = LJ_W(obj + 0xe0);
+    if (sz1 > 0x100000) sz1 = 0;
+    if (sz2 > 0x100000) sz2 = 0;
+    uint32_t n = sz1 + sz2;
+    lj_aud_cbs++;
+    lj_aud_bytes_in += n;
+    uint64_t span = lj_aud_bytes_in * 1000000ull / LJ_AUD_BPS;
+    if (now > span)
+    {
+        uint64_t s = now - span;
+        if (!lj_aud_t0_valid || s < lj_aud_t0) { lj_aud_t0 = s; lj_aud_t0_valid = 1; }
+    }
+    if (!n || !lj_aud_base)
+        return;
+    /* keep 64 B free behind the read position: the writer puts the AUDF header there */
+    if (lj_aud_wpos - lj_aud_rpos + n > LJ_AUD_CAP - 64) { lj_aud_drop++; return; }
+    if (sz1) lj_aud_put(ad1, sz1);
+    if (sz2) lj_aud_put(ad2, sz2);
+}
+static void lj_aud_stop_cb(uint32_t r0, uint32_t r1) { lj_aud_stop_seen++; }
+
+static int lj_aud_start(void)
+{
+    lj_aud_wpos = lj_aud_rpos = lj_aud_drop = lj_aud_stop_seen = lj_aud_cbs = 0;
+    lj_aud_bytes_in = 0; lj_aud_t0 = 0; lj_aud_t0_valid = 0;
+    lj_aud_skip_left = lj_aud_frames = lj_aud_started_write = lj_aud_err = lj_aud_bytes_out = 0;
+    lj_aud_offset_us = 0;
+    if (!raw_sound) { lj_aud_err |= 0x20; return 0; }
+    if (!lj_aud_base) { lj_aud_err |= 0x10; return 0; }
+    int (*music_mode)(int) = (void *)0xfe27493d;
+    int (*stream_start)(uint32_t *) = (void *)0xfe274233;
+    if (music_mode(1) || LJ_W(0xa5a4 + 0x1c) != 1) { lj_aud_err |= 4; return 0; }
+    memset(lj_aud_param, 0, sizeof(lj_aud_param));
+    lj_aud_param[3] = LJ_AUD_RATE; lj_aud_param[4] = 16; lj_aud_param[5] = LJ_AUD_CH;
+    lj_aud_param[6] = (uint32_t)lj_aud_rec_cb; lj_aud_param[7] = (uint32_t)lj_aud_stop_cb;
+    if (stream_start(lj_aud_param)) { lj_aud_err |= 8; return 0; }
+    lj_aud_on = 1;
+    return 1;
+}
+
+static void lj_aud_stop(void)
+{
+    if (!lj_aud_on)
+        return;
+    int (*stream_stop)(void) = (void *)0xfe27412b;
+    stream_stop();
+    for (int i = 0; i < 100 && !lj_aud_stop_seen; i++)
+        msleep(10);
+    lj_aud_on = 0;
+}
+
+static int lj_aud_emit(struct output *out, mlv_audf_hdr_t *h, uint32_t data, uint64_t *total_written)
+{
+    uint32_t bytes = sizeof(*h) + data;
+    if (out->written + bytes > FILE_LIMIT)
+    {
+        uint64_t before = out->written;
+        close_chunk(out);
+        out->chunk++;
+        if (out->chunk > 99 || !open_chunk(out)) { out->ok = 0; return 0; }
+        *total_written += before;
+    }
+    memset(h, 0, sizeof(*h));
+    set_type(h, "AUDF");
+    h->blockSize = bytes;
+    h->timestamp = (uint64_t)lj_aud_bytes_out * 1000000ull / LJ_AUD_BPS;
+    h->frameNumber = lj_aud_frames;
+    if (FIO_WriteFile(out->file, h, bytes) != (int)bytes)
+    {
+        lj_aud_err |= 2;
+        mlv_stop_flags = 8;
+        out->ok = 0;
+        return 0;
+    }
+    out->written += bytes;
+    write_bytes += bytes;
+    lj_aud_bytes_out += data;
+    lj_aud_frames++;
+    return 1;
+}
+
+/* Write queued audio. The first block waits for 4 callbacks (2 s) so the start-time estimate has settled.
+ * Later blocks wait for LJ_AUD_BATCH bytes, unless final. Returns 0 on a card write error. */
+static int lj_aud_write(struct output *out, uint32_t first_tick, int final, uint64_t *total_written)
+{
+    if (!out->ok || !lj_aud_base || !out_audio_ch)
+        return 1;
+    if (!lj_aud_started_write)
+    {
+        if (!lj_aud_t0_valid || !first_tick)
+            return 1;
+        if (!final && lj_aud_cbs < 4)
+            return 1;
+        int32_t d = (int32_t)(first_tick - (uint32_t)lj_aud_t0);
+        lj_aud_offset_us = d;
+        if (d < 0)
+        {
+            /* audio starts after frame 0: lead in with silence (up to 0.5 s) */
+            lj_aud_err |= 1;
+            uint32_t pad = (uint32_t)((uint64_t)(-d) * LJ_AUD_BPS / 1000000u) & ~3u;
+            if (pad > LJ_AUD_BPS / 2) pad = LJ_AUD_BPS / 2;
+            memset(lj_aud_zero, 0, sizeof(lj_aud_zero));
+            if (pad && !lj_aud_emit(out, (mlv_audf_hdr_t *)lj_aud_zero, pad, total_written))
+                return 0;
+            d = 0;
+        }
+        lj_aud_skip_left = (uint32_t)((uint64_t)d * LJ_AUD_BPS / 1000000u) & ~3u;
+        lj_aud_started_write = 1;
+    }
+    for (;;)
+    {
+        uint32_t avail = lj_aud_wpos - lj_aud_rpos;
+        if (lj_aud_skip_left)
+        {
+            uint32_t k = MIN(lj_aud_skip_left, avail) & ~3u;
+            lj_aud_rpos += k;
+            lj_aud_skip_left -= k;
+            if (lj_aud_skip_left)
+                return 1;
+            avail -= k;
+        }
+        if (!avail || (!final && avail < LJ_AUD_BATCH))
+            return 1;
+        uint32_t seg = MIN(avail, LJ_AUD_CAP - lj_aud_rpos % LJ_AUD_CAP) & ~3u;
+        if (!seg)
+            return 1;
+        mlv_audf_hdr_t *h = (mlv_audf_hdr_t *)(lj_aud_ptr(lj_aud_rpos) - sizeof(mlv_audf_hdr_t));
+        if (!lj_aud_emit(out, h, seg, total_written))
+            return 0;
+        lj_aud_rpos += seg;
+    }
+}
+
 static void lj_save_log(const char *name, struct card_info *card, uint32_t saved, int failures)
 {
     FILE *log = FIO_CreateFileOrAppend("ML/LOGS/RAW4K.LOG");
@@ -740,6 +913,9 @@ static void lj_save_log(const char *name, struct card_info *card, uint32_t saved
             ms ? (int)(write_bytes / 1048576 * 10000 / ms / 10) : 0, ms ? (int)(write_bytes / 1048576 * 10000 / ms % 10) : 0,
             ms ? (int)(write_us_total / 10 / ms) : 0, (int)(lj_wr_idle_q_us / 1000), (int)lj_wr_calls);
     }
+    my_fprintf(log, "\n  audio on=%d cbs=%d bytes_in=%d bytes_out=%d AUDF=%d drops=%d offset_us=%d err=%x stop_seen=%d",
+        (int)lj_aud_started_write, (int)lj_aud_cbs, (int)lj_aud_bytes_in, (int)lj_aud_bytes_out, (int)lj_aud_frames,
+        (int)lj_aud_drop, (int)lj_aud_offset_us, (int)lj_aud_err, (int)lj_aud_stop_seen);
     my_fprintf(log, "\n  err_callbacks=%d first(code,ms,writing):", (int)lj_nerr);
     for (int i = 0; i < 8 && i < (int)lj_nerr; i++)
         my_fprintf(log, " %x,%d,%d", (int)lj_errlog[i][0], (int)lj_errlog[i][1], (int)lj_errlog[i][2]);
@@ -836,13 +1012,14 @@ static void record_lj_session(void)
                  : "Lossless: need live preview (exit ISO/Q)");
         NotifyBox(5000, "RAW: %s", status);
         /* leave save_raw on; do not disarm */
-        out_lj92 = 0;
+        out_lj92 = 0; out_audio_ch = 0;
         return;
     }
 
     struct card_info *card = raw_card();
     struct output out = {0};
     make_file_name(card, out.base, sizeof(out.base));
+    out_audio_ch = raw_sound ? LJ_AUD_CH : 0; /* v19/v22 menu: WAVI header; AUDF blocks follow if audio starts */
     int file_ok = open_chunk(&out);
     uint64_t free_bytes = card_free_bytes(card);
     uint64_t total_written = 0;
@@ -854,7 +1031,7 @@ static void record_lj_session(void)
         NotifyBox(4000, "RAW: %s", status);
         close_chunk(&out);
         srm_release_all();
-        out_lj92 = 0;
+        out_lj92 = 0; out_audio_ch = 0;
         return;
     }
     uint32_t b0 = (srm_slot[0][0] + 0xfff) & ~0xfffu, b0end = (srm_slot[0][0] + SRM_GRANT_BYTES) & ~0xfffu;
@@ -870,7 +1047,7 @@ static void record_lj_session(void)
         NotifyBox(4000, "RAW: %s", status);
         close_chunk(&out);
         srm_release_all();
-        out_lj92 = 0;
+        out_lj92 = 0; out_audio_ch = 0;
         return;
     }
     for (int i = 0; i < lj_nring; i++)
@@ -884,9 +1061,19 @@ static void record_lj_session(void)
         lj_area_start[lj_nareas] = (srm_slot[1][0] + 0xfff) & ~0xfffu;
         lj_area_end[lj_nareas++] = (srm_slot[1][0] + SRM_GRANT_BYTES) & ~0xfffu;
     }
+    /* v19: audio slots (768 KB) from the end of the first output area (~17 MB; the 16 MB warm-up still fits). */
+    lj_aud_base = 0;
+    if (lj_area_end[0] - lj_area_start[0] > 0x01000000u + LJ_AUD_BUF)
+    {
+        lj_area_end[0] -= LJ_AUD_BUF;
+        lj_aud_base = lj_area_end[0];
+    }
     lj_alloc_area = 0;
     lj_alloc_pos = lj_area_start[0];
     lj_prime_ring();
+    /* v20: start audio before the warm-up write: Canon's ADC delivered its first sample 62 ms after the first
+     * video frame when started just before capture (v19). Samples before frame 0 are dropped by the writer. */
+    lj_aud_start();
     /* Card warm-up: one 16 MB NULL block right after
      * the headers, before capture starts. MLV readers skip NULL blocks. Uses the empty output area. */
     {
@@ -926,6 +1113,7 @@ static void record_lj_session(void)
             for (int wait = 0; wait < 100 && lj_cap_alive; wait++)
                 msleep(10);
             lj_enc_run = 0;
+            lj_aud_stop();
         }
         if (srm_held && srm_pending() && lj_cap_run)
         {
@@ -975,6 +1163,8 @@ static void record_lj_session(void)
             if ((int)(get_ms_clock() - osd_last_ms) >= 500)
                 break;              /* v18: keep the status OSD updating while the card is busy */
         }
+        if (have_first && out.ok)
+            lj_aud_write(&out, first_tick, !lj_cap_run, &total_written);
         if ((int)(get_ms_clock() - osd_last_ms) >= 500)
         {
             osd_last_ms = get_ms_clock();
@@ -993,6 +1183,9 @@ static void record_lj_session(void)
             break;
         msleep(5);
     }
+    lj_aud_stop();                  /* idempotent; also covers early loop exits */
+    if (have_first && out.ok)
+        lj_aud_write(&out, first_tick, 1, &total_written);
     {
         int count = out.chunk + (out.frames > 0 ? 1 : 0);
         close_chunk(&out);
@@ -1002,7 +1195,7 @@ static void record_lj_session(void)
     lj_save_log(file_ok ? out.base : "(no file)", card, saved, failures);
     lj_disarm();
     srm_release_all();
-    out_lj92 = 0;
+    out_lj92 = 0; out_audio_ch = 0;
     redraw();
     if (saved)
     {
