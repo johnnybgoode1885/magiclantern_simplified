@@ -82,6 +82,7 @@ static int out_bpp = 12, out_black = 512, out_white = 4095;
 static uint32_t out_cfa = 0x01000201;
 static int out_rawc_y;           /* nonzero: write RAWC with this vertical/3 sampling */
 static int out_lj92;             /* frames are LJ92 streams (MLVI video class flag) */
+static int out_audio_ch;         /* nonzero: WAV audio (48 kHz 16-bit) with this many channels, WAVI header */
 #define OUT_PITCH (out_width * out_bpp / 8)
 #define OUT_BYTES (OUT_PITCH * out_height)
 static int fps_nom = 25000;
@@ -232,6 +233,7 @@ static int write_headers(FILE *file, uint32_t frames, int chunk)
     mlvi.videoFrameCount = frames;
     mlvi.sourceFpsNom = fps_nom;
     mlvi.sourceFpsDenom = 1000;
+    mlvi.audioClass = out_audio_ch ? 1 : 0;
 
     mlv_rawi_hdr_t rawi = {0};
     set_type(&rawi, "RAWI");
@@ -278,16 +280,27 @@ static int write_headers(FILE *file, uint32_t frames, int chunk)
     rawc.binning_x = 3;
     rawc.binning_y = out_rawc_y;
 
+    mlv_wavi_hdr_t wavi = {0};
+    set_type(&wavi, "WAVI");
+    wavi.blockSize = sizeof(wavi);
+    wavi.format = 1;
+    wavi.channels = out_audio_ch;
+    wavi.samplingRate = 48000;
+    wavi.bytesPerSecond = 48000 * 2 * out_audio_ch;
+    wavi.blockAlign = 2 * out_audio_ch;
+    wavi.bitsPerSample = 16;
+
     return FIO_WriteFile(file, &mlvi, sizeof(mlvi)) == sizeof(mlvi) &&
            FIO_WriteFile(file, &rawi, sizeof(rawi)) == sizeof(rawi) &&
            FIO_WriteFile(file, &idnt, sizeof(idnt)) == sizeof(idnt) &&
-           (!out_rawc_y || FIO_WriteFile(file, &rawc, sizeof(rawc)) == sizeof(rawc));
+           (!out_rawc_y || FIO_WriteFile(file, &rawc, sizeof(rawc)) == sizeof(rawc)) &&
+           (!out_audio_ch || FIO_WriteFile(file, &wavi, sizeof(wavi)) == sizeof(wavi));
 }
 
 static int header_bytes(void)
 {
     return sizeof(mlv_file_hdr_t) + sizeof(mlv_rawi_hdr_t) + sizeof(mlv_idnt_hdr_t) +
-           (out_rawc_y ? sizeof(mlv_rawc_hdr_t) : 0);
+           (out_rawc_y ? sizeof(mlv_rawc_hdr_t) : 0) + (out_audio_ch ? sizeof(mlv_wavi_hdr_t) : 0);
 }
 
 /* The frame's VIDF header occupies the 32 bytes before the DMA target,
@@ -715,6 +728,7 @@ extern int xdmac_copy_sync(int channel, void *dst, void *src, unsigned int size)
 static int raw_srm_enabled = 1;         /* menu, not saved */
 /* "Canon video": 0 = off when the MLV goes to Canon's card, 1 = always on. */
 static int raw_canon_video = 0;         /* menu, not saved */
+static int raw_sound = 1;               /* menu, not saved: 1080p lossless audio */
 static volatile int ml_rec_request;     /* ML-only 1080p clip: set/cleared by Record */
 static volatile int ml_only;            /* current session runs without Canon recording */
 static volatile uint32_t srm_slot[SRM_MAX_GRANTS][2];     /* {buffer, size} from the callback */
@@ -1408,6 +1422,13 @@ static struct menu_entry raw4k_menu[] = {
         .select = lossless_select,
         .help = "14-bit lossless LJ92 of the 2304x1290 FIFO (2288x1286, PREWIN2).",
         .help2 = "MENU twice after enabling, then Record. No 1808x770 path.",
+    },
+    {
+        .name = "Sound",
+        .priv = &raw_sound,
+        .max = 1,
+        .help = "1080p lossless: record 48 kHz mono audio into the MLV (AUDF blocks).",
+        .help2 = "Off for an A/B test of frame drops without audio.",
     },
     {
         .name = "Canon video",
