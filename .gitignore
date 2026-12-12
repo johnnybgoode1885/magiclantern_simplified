@@ -2,7 +2,7 @@ syntax: glob
 *.gpr
 *.gar
 *.qcow2
-*.bin
+*.[Bb][Ii][Nn]
 *.elf
 !src/libs/*/*.a
 *.fir
@@ -31,7 +31,9 @@ tags
 *.jpeg
 *.wav
 *.i
-*.log
+*.[Ll][Oo][Gg]
+/LOGS/
+/usb-logs/
 *.pyc
 build_tools/xor_chk
 docs/html
