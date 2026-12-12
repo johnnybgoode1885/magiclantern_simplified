@@ -19,5 +19,10 @@
 
 #define CONFIG_MALLOC_STRUCT_V2
 
+// Canon allows 119 tasks. A saved Live View dump with ML shows 114 in use,
+// and Canon's USB tasks come on top while ML starts. With the cable in at
+// boot, task_create failed in ml_init (KerTask.c:191, Err 70).
+#define CONFIG_INCREASE_MAX_TASKS 16
+
 #define CONFIG_TASK_STRUCT_V2
 #define CONFIG_TASK_ATTR_STRUCT_V4
