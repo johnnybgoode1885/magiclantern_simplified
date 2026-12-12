@@ -27,6 +27,7 @@
 #include <config.h>
 #include <property.h>
 #include <propvalues.h>
+#include <powersave.h>
 #include <fio-ml.h>
 #include <raw.h>
 #include <string.h>
@@ -720,7 +721,8 @@ extern int xdmac_copy_sync(int channel, void *dst, void *src, unsigned int size)
 #define SRM_CONTEXT_PTR 0x00005160
 #define SRM_FLAGS 0x00008b84
 #define SRM_GRANT_BYTES 0x03458000
-#define SRM_MAX_GRANTS 2
+#define SRM_MAX_GRANTS 4         /* third and fourth: lossless ML-only clips only */
+#define SRM_FHD_GRANTS 2
 #define SRM_WAIT_MS 1500
 #define SRM_EMPTY 0xffffffffu
 #define SRM_WORD(a) (*(volatile uint32_t *)(uintptr_t)(a))
@@ -824,8 +826,11 @@ static int srm_grab(int max)
     {
         uint32_t free_nodes = srm_free_nodes(ctx);
         /* Canon recording: any free node (hardware 4K25 and 1080p25 runs).
-         * ML-only clip (Canon idle): leave at least two nodes for Canon. */
-        int state_ok = ml_only ? RECORDING_STATE == 0 && free_nodes >= 3 && free_nodes != 0xff
+         * ML-only clip (Canon idle): the first two blocks leave two nodes
+         * for Canon. Lossless clips take all four (v36 held three through
+         * 69 s); if Canon then queues a request, the clip ends and the blocks
+         * are released. */
+        int state_ok = ml_only ? RECORDING_STATE == 0 && free_nodes >= (i < 2 ? 3u : 1u) && free_nodes != 0xff
                                : RECORDING_STATE == 2;
         if (free_nodes == 0 || free_nodes == 0xff || SRM_WORD(ctx + 0x264) ||
             !state_ok || !lv || !is_movie_mode())
@@ -1168,7 +1173,7 @@ static void record_fhd_session(void)
     fhd_allocate(MAX(raw4k_buffers * 4, 8));
     if (raw_srm_enabled && file_ok)
     {
-        srm_grab(SRM_MAX_GRANTS);
+        srm_grab(SRM_FHD_GRANTS);
         fhd_add_srm_slots();
     }
     if (!file_ok || fhd_ring.count < 2)
@@ -1281,10 +1286,60 @@ extern void dcache_clean(uint32_t addr, uint32_t size);
 extern void icache_invalidate(uint32_t addr, uint32_t size);
 #include "fhd_lj.h"
 
+/* Canon applies the 2248x1265 ch8 size only when Live View starts, so restart
+ * Live View once instead of asking for MENU twice. Limited to three restarts
+ * per boot; one try until the size has been right again. */
+#define LJ_LVR_MAX 3
+static int lj_lvr_tried;          /* lj_lvr_count: fhd_lj.h, logged */
+static uint32_t lj_lvr_since;
+
+static int lj_lv_restart_allowed(void)
+{
+    return raw4k_enabled && raw_lossless && !lj_engine_dead && lv && !lv_paused &&
+           movie_is_fhd25() && !RECORDING_H264 && !session_active &&
+           !gui_menu_shown() && gui_state == GUISTATE_IDLE;
+}
+
+static void lj_lv_auto_restart(int now)
+{
+    if (!lj_lv_restart_allowed())
+    {
+        lj_lvr_since = 0;
+        return;
+    }
+    if (lj_geom_ready())
+    {
+        lj_lvr_tried = 0;
+        lj_lvr_since = 0;
+        return;
+    }
+    if (lj_lvr_tried || lj_lvr_count >= LJ_LVR_MAX)
+        return;
+    /* Let Live View and the mode settle for 2 s, unless Record was pressed. */
+    uint32_t t = get_ms_clock();
+    if (!lj_lvr_since)
+        lj_lvr_since = t ? t : 1;
+    if (!now && t - lj_lvr_since < 2000)
+        return;
+    lj_lvr_tried = 1;
+    lj_lvr_count++;
+    lj_arm();
+    PauseLiveView();
+    msleep(300);
+    ResumeLiveView();
+    for (int i = 0; i < 30 && !(lv && lj_geom_ready()); i++)
+        msleep(100);
+    msleep(500);
+    if (!(lv && lj_geom_ready()))
+        NotifyBox(5000, "RAW lossless: MENU twice, then Record");
+}
+
 static void raw4k_task(void)
 {
     while (task_running)
     {
+        if (!ml_rec_request || (movie_is_fhd25() && lv && !RECORDING_H264))
+            lj_lv_auto_restart(ml_rec_request);
         if (raw4k_enabled && RECORDING_H264_STARTED && movie_is_4k25() && raw_lv_is_enabled())
         {
             /* Every redirect test ran with ML's older 14-bit RAW tap off. */

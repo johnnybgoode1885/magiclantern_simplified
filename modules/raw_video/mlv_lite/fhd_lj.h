@@ -19,7 +19,7 @@
 #define LJ_OUTMAX 0x00500000u              /* > one uncompressed 2248×1265 frame */
 #define LJ_ALIGN 0x1000u
 #define LJ_RUN_MAX 6                       /* ~16 MB card writes */
-#define LJ_QMAX 64
+#define LJ_QMAX 128                        /* v37: four blocks hold ~70-80 frames */
 #define LJ_STALL_US 90000                  /* test take: cutting this + attempts=1 dropped save rate */
 #define LJ_ATTEMPTS 3
 #define LJ_EMPTY 0xffffffffu
@@ -34,8 +34,10 @@ static int lj_use_prewin;                  /* 1 if encoder crops (1920 path); 0 
 static uint32_t lj_param_mem, lj_thumb;
 static uint32_t lj_ring[LJ_RING_MAX], lj_scratch;
 static int lj_nring;
-static uint32_t lj_area_start[2], lj_area_end[2];
+static uint32_t lj_area_start[SRM_MAX_GRANTS], lj_area_end[SRM_MAX_GRANTS];
 static int lj_nareas;
+static uint32_t lj_q_max;          /* v36: most encoded frames waiting for the card */
+static int lj_lvr_count;
 
 static struct { uint32_t hdr, addr, size, end, frame, tick; } lj_q[LJ_QMAX];
 static volatile uint32_t lj_qhead, lj_qtail;
@@ -111,9 +113,19 @@ static int lj_apply_geom(uint32_t geom)
     return 0;
 }
 
+/* v34: v32 takes 2-3 have 2304-px rows in a 2248-px (LTKIDS) ch8 layout: 56 px shear per row.
+ * lv_set_raw_wp(n) (FE1C2600 -> FE20CD52) stores the CAPT selector straight into P0[1]; ch8's size only follows at
+ * an LV restart (MENU). The old end-of-take lv_set_raw_wp(2) therefore left selector 8 (2304 source) with a 2248
+ * ch8 size. The size shadow was right. v33 compared a direct D0026410 read, which never matched: log it only. */
+#define LJ_SEL_REC 0x2e
+static uint32_t lj_geom_live, lj_geom_sh, lj_sel_start, lj_sel_bad, lj_sel_bad_val;
 static int lj_geom_ready(void)
 {
-    return shamem_read(0xd003724c) == 0x20 && lj_apply_geom(shamem_read(0xd0026410));
+    lj_geom_live = LJ_W(LJ_EDMAC + 0x10);
+    lj_geom_sh = shamem_read(0xd0026410);
+    lj_sel_start = LJ_P0[1];
+    /* LTKIDS only: the output size must be the same in every take. */
+    return shamem_read(0xd003724c) == 0x20 && lj_geom_sh == LJ_GEOM_REC && lj_apply_geom(lj_geom_sh);
 }
 
 static int lj_save_raw_on;                 /* 1 after arm/test turned it on */
@@ -186,9 +198,63 @@ static uint32_t lj_start_ph, lj_fk, lj_fn, lj_ok_k, lj_ok_n, lj_fph[12], lj_okph
 /* v18: first error callbacks: code, ms after Start, card write in progress */
 static uint32_t lj_errlog[8][3], lj_nerr;
 static uint32_t lj_kok[18], lj_kf[18], lj_skips, lj_prev_ts, lj_skip_after_fail, lj_last_failed;
+/* v29: encoder code-2 failures cluster where our capture kick (ch8 re-arm + PepperPack restart) lands within
+ * ~-6..+6 ms of the job Start (all v26-v28 takes: ok jobs have the kick at Start+10..14). The kick follows the
+ * previous capture's end, so its phase vs E is set by Canon and varies take to take. Guard: delay a kick that
+ * would land < LJ_KG_AFTER after Start, if the measured inter-frame gap leaves room; the encoder does not
+ * Start within LJ_KG_BEFORE after a kick. Gap = kick -> first ch8 write, extrapolated from two cursor polls. */
+#define LJ_KG_AFTER  8000
+#define LJ_KG_BEFORE 8000
+#define LJ_KG_MARGIN 3000
+static uint32_t lj_kd_n, lj_kd_max, lj_kd_skip, lj_kd_tight, lj_kwait, lj_gap_min, lj_gap_hist[22], lj_gap_n, lj_ke_hist[21];
+static volatile uint32_t lj_kd_cur;
+/* v31: torn-phase detection. a previous take kicked at E+0..6 with a measured gap of 0 on 516/518 kicks: ch8
+ * was re-armed during sensor readout, so each capture = tail of frame k + inter-frame pause + head of k+1, and
+ * completion again lands mid-readout (self-sustaining). A cursor pause inside a capture marks it torn: drop the
+ * frame and delay the next kick until the real frame's readout ends (T_done + bytes_before_pause / rate). */
+static uint32_t lj_torn, lj_resync_at, lj_resync_n;
+static void lj_kick_guard(void)
+{
+    if (lj_resync_at)
+    {
+        uint32_t t = lj_resync_at;
+        lj_resync_at = 0;
+        lj_resync_n++;
+        while ((int32_t)(t - get_us_clock()) > 12000)
+            msleep(10);
+        while ((int32_t)(t - get_us_clock()) > 0)
+            lj_e_poll();
+        lj_kd_cur = 0;
+        return;                     /* kick now: start of the inter-frame pause */
+    }
+    uint32_t js = lj_job_ts;
+    lj_kd_cur = 0;
+    if (!js)
+        return;
+    uint32_t el = get_us_clock() - js;
+    if (el >= LJ_KG_AFTER)
+        return;
+    uint32_t need = LJ_KG_AFTER - el;
+    if (lj_gap_n < 4 || need + LJ_KG_MARGIN > lj_gap_min)
+    {
+        lj_kd_skip++;
+        return;
+    }
+    uint32_t t0 = get_us_clock();
+    while (get_us_clock() - t0 < need)
+        lj_e_poll();
+    lj_kd_n++;
+    lj_kd_cur = need;
+    lj_kd_max = MAX(lj_kd_max, need);
+}
 static int lj_kick_to(uint32_t sb, uint32_t base, uint32_t *off_out)
 {
     lj_kick_t = get_us_clock();
+    {
+        uint32_t el = lj_e_last, ph = lj_kick_t - el;
+        lj_ke_hist[(el && ph < 42000) ? ph / 2000 : 20]++;
+    }
+    uint32_t g_t1 = 0, g_o1 = 0, g_done = 0, r_dt = 0, r_do = 0, p_off = 0, prev_poll = 0;
     lj_select_kick_path();                  /* keep CAPT sel 0x8 every frame */
     LJ_W(LJ_EDMAC) = 0;
     LJ_W(LJ_EDMAC + 8) = base;
@@ -201,7 +267,38 @@ static int lj_kick_to(uint32_t sb, uint32_t base, uint32_t *off_out)
     {
         lj_e_poll();
         uint32_t live = LJ_W(LJ_EDMAC + 8) & 0x3fffffff, now = get_us_clock();
+        if (live == last && prev_poll && now - lm >= 3000 && !p_off &&
+            live > base && live - base < lj_frame_bytes)
+            p_off = live - base;            /* cursor stood still mid-capture: inter-frame pause */
+        prev_poll = now;
         if (live != last) { last = live; lm = now; }
+        if (!g_done && live > base && live - base <= LJ_RSLOT)
+        {
+            uint32_t o = live - base;
+            if (!g_t1) { g_t1 = now; g_o1 = o; }
+            else if (now - g_t1 >= 2000 && o > g_o1)
+            {
+                /* extrapolate the time of the first write: t1 - o1 * dt / do */
+                uint64_t back = (uint64_t)g_o1 * (now - g_t1) / (o - g_o1);
+                r_dt = now - g_t1; r_do = o - g_o1;
+                int32_t gap = (int32_t)(g_t1 - (uint32_t)back - lj_kick_t);
+                g_done = 1;
+                if (gap < 0) gap = 0;
+                lj_gap_hist[MIN((uint32_t)gap / 1000, 21)]++;
+                if (lj_kd_cur)
+                {
+                    if (gap < 1000) lj_kd_tight++;
+                }
+                /* v30: gaps < 2 ms come from kicks issued after the frame began (recovery/scratch kicks);
+                 * v29 let one of them pin gap_min to 0, which disabled every delay. */
+                else if (gap >= 2000)
+                {
+                    lj_gap_n++;
+                    if ((uint32_t)gap < lj_gap_min)
+                        lj_gap_min = gap;
+                }
+            }
+        }
         /* A cursor below base, or past this slot, is not a finished frame. */
         if (live >= base && live - base <= LJ_RSLOT)
         {
@@ -210,6 +307,19 @@ static int lj_kick_to(uint32_t sb, uint32_t base, uint32_t *off_out)
             {
                 if (off_out) *off_out = off;
                 LJ_W(LJ_EDMAC) = 0;
+                if (LJ_P0[1] != LJ_SEL_REC)
+                {
+                    lj_sel_bad++;               /* counted, not dropped */
+                    lj_sel_bad_val = LJ_P0[1];
+                }
+                if (p_off)
+                {
+                    /* readout of the real frame ends after the p_off bytes we already have of it */
+                    uint32_t w = r_do ? (uint32_t)((uint64_t)p_off * r_dt / r_do) : 20000;
+                    lj_torn++;
+                    lj_resync_at = now + MIN(w, 40000) + 500;
+                    return 0;
+                }
                 return 1;
             }
         }
@@ -243,8 +353,8 @@ static int lj_prime_canon(void)
 {
     if (!lj_wait_live_preview(800))
         return 0;
-    lj_kick_sel = shamem_read(0xd0026410) == LJ_GEOM_REC ? 0 : 0x8;
-    lj_select_kick_path();
+    lj_kick_sel = 0;
+    call("lv_set_raw_wp", 13);          /* v34: selector 0x2E must match the 2248 ch8 size */
     msleep(50);
     lj_enable_save_raw();
     msleep(400);                /* match stream-first-run settle before kick */
@@ -255,10 +365,10 @@ static int lj_prime_canon(void)
     uint32_t off = 0;
     for (int try = 0; try < 6; try++)
     {
-        if (try == 3 && !lj_kick_sel)
+        if (try == 3)
         {
-            lj_kick_sel = 0x8;      /* ltkbench2: Canon's selector did not fill this boot */
-            lj_select_kick_path();
+            /* v34: no fallback to selector 0x8, it feeds 2304-px rows into the 2248 layout */
+            call("lv_set_raw_wp", 13);
             msleep(50);
             lj_enable_save_raw();
             msleep(200);
@@ -313,7 +423,13 @@ static int lj_wait_ready_phase(volatile uint32_t *unpack_shadow, uint32_t t0, ui
         if (ready && !*ready_us) *ready_us = now - t0;
         uint32_t ph = now - el;
         int known = el && ph < 38000;   /* older: an E was missed, fall back to bit 28 */
-        if (ready && ((known && ph >= 2000 && ph <= 7000) || (!known && hi)))
+        int kick_recent = now - lj_kick_t < LJ_KG_BEFORE;
+        if (ready && kick_recent && ((known && ph >= 2000 && ph <= 10000) || (!known && hi)))
+        {
+            lj_kwait++;
+            continue;
+        }
+        if (ready && ((known && ph >= 2000 && ph <= 10000) || (!known && hi)))
         {
             if (!hi) lj_late_start++;
             lj_last_rise = now;
@@ -560,6 +676,7 @@ static void lj_encoder_task(void)
                     }
                     lj_alloc_pos = lj_q[i].end;
                     lj_qhead = lj_qhead + 1;
+                    lj_q_max = MAX(lj_q_max, lj_qhead - lj_qtail);
                     lj_stats[1]++;
                 }
                 else
@@ -579,6 +696,14 @@ static void lj_capture_task(void)
     lj_cap_alive = 1;
     uint32_t sb = LJ_W(0x41ac14b8) | 0x40000000;
     uint32_t f = 0;
+    /* v32: v31 dropped one torn frame at the start of every take (the prime kick leaves a random phase).
+     * Settle the phase on two scratch captures before frame 0. */
+    for (int i = 0; i < 2 && lj_cap_run; i++)
+    {
+        uint32_t off = 0;
+        lj_kick_guard();
+        lj_kick_to(sb, lj_scratch & 0x3fffffff, &off);
+    }
     while (lj_cap_run)
     {
         if (f >= lj_encoded_next + lj_nring)
@@ -587,12 +712,14 @@ static void lj_capture_task(void)
              * and re-arming later lands at a random phase and costs up to two frame times (v4: 13 fps). */
             lj_stats[4]++;
             uint32_t off = 0;
+            lj_kick_guard();
             lj_kick_to(sb, lj_scratch & 0x3fffffff, &off);
             continue;
         }
         /* No kick/encode mutex: ltkbench C ran 20/20 kicks during encodes (2026-12-05). */
         int r = f % lj_nring;
         uint32_t base = lj_ring[r] & 0x3fffffff;
+        lj_kick_guard();
         uint32_t ts = get_us_clock(), off = 0;
         int ok = lj_kick_to(sb, base, &off);
         lj_ok[r] = ok;
@@ -717,6 +844,58 @@ static volatile uint32_t lj_aud_wpos, lj_aud_rpos, lj_aud_drop, lj_aud_stop_seen
 static volatile uint64_t lj_aud_bytes_in;
 static volatile uint64_t lj_aud_t0;
 static volatile int lj_aud_t0_valid;
+static uint32_t lj_aud_settle_ms;
+static uint32_t lj_warmup_blocks, lj_warmup_max_ms;
+static int out_audio_ch_dead;
+/* v25: card write timeline: first LJ_WL_N writes plus up to LJ_WL_N slow ones (>= 250 ms). Entry:
+ * ms since session start, kB into the file before the write, kB written, duration ms. */
+#define LJ_WL_N 40
+static uint32_t lj_wl[2][LJ_WL_N][4], lj_wl_n[2];
+/* v38: two tasks that wake every 10 ms, one just above the writer (0x1b) and one just below it (0x1d). If the lower
+ * one keeps its pace during a slow write, the CPU was free and the write waited for the card or for a Canon lock;
+ * if it stops, some task held the CPU. Per slow write: longest gap in ms of each. They end with the take. */
+static volatile int lj_hb_run, lj_hb_alive[2];
+static volatile uint32_t lj_hb_last[2], lj_hb_max[2];
+static uint32_t lj_wl_hb[LJ_WL_N][2];
+static void lj_hb_task(void *arg)
+{
+    int i = (int)arg;
+    lj_hb_last[i] = get_ms_clock();
+    while (lj_hb_run)
+    {
+        msleep(10);
+        uint32_t now = get_ms_clock(), gap = now - lj_hb_last[i];
+        if (gap > lj_hb_max[i]) lj_hb_max[i] = gap;
+        lj_hb_last[i] = now;
+    }
+    lj_hb_alive[i] = 0;
+}
+static void lj_hb_start(void)
+{
+    if (lj_hb_alive[0] || lj_hb_alive[1]) return;      /* a task of the previous take has not ended */
+    lj_hb_run = lj_hb_alive[0] = lj_hb_alive[1] = 1;
+    lj_hb_last[0] = lj_hb_last[1] = get_ms_clock();
+    task_create("raw_hb_hi", 0x1b, 0x800, lj_hb_task, (void *)0);
+    task_create("raw_hb_lo", 0x1d, 0x800, lj_hb_task, (void *)1);
+}
+static void lj_hb_stop(void)
+{
+    lj_hb_run = 0;
+    for (int w = 0; w < 100 && (lj_hb_alive[0] || lj_hb_alive[1]); w++)
+        msleep(10);
+}
+static inline void lj_hb_mark(void) { lj_hb_max[0] = lj_hb_max[1] = 0; }
+static void lj_wlog(uint32_t t0_us, uint64_t off, uint32_t bytes, int aud)
+{
+    uint32_t now = (uint32_t)get_us_clock(), dur = now - t0_us;
+    int k = (dur >= 250000 && lj_wl_n[1] < LJ_WL_N) ? 1 : (lj_wl_n[0] < LJ_WL_N) ? 0 : -1;  /* v37: every slow write */
+    if (k < 0) return;
+    if (k == 1)
+        for (int i = 0; i < 2; i++)
+            lj_wl_hb[lj_wl_n[1]][i] = MAX(lj_hb_max[i], get_ms_clock() - lj_hb_last[i]);
+    uint32_t *e = lj_wl[k][lj_wl_n[k]++];
+    e[0] = get_ms_clock() - lj_sess_ms; e[1] = (uint32_t)(off >> 10); e[2] = aud ? (uint32_t)-(int)(bytes >> 10) : bytes >> 10; e[3] = dur / 1000;
+}
 static uint32_t lj_aud_skip_left, lj_aud_frames, lj_aud_started_write, lj_aud_err, lj_aud_bytes_out;
 static int32_t lj_aud_offset_us;
 static uint8_t lj_aud_zero[sizeof(mlv_audf_hdr_t) + LJ_AUD_BPS / 2] __attribute__((aligned(32)));
@@ -736,8 +915,10 @@ static void lj_aud_put(uint32_t src, uint32_t n)
         n -= k;
     }
 }
+static volatile uint32_t lj_aud_take, lj_aud_idle_cbs, lj_aud_boot_starts;
 static void lj_aud_rec_cb(uint32_t r0, uint32_t obj)
 {
+    if (!lj_aud_take) { lj_aud_idle_cbs++; return; }
     uint64_t now = get_us_clock();
     uint32_t ad1 = LJ_W(obj + 0xd4), sz1 = LJ_W(obj + 0xd8), ad2 = LJ_W(obj + 0xdc), sz2 = LJ_W(obj + 0xe0);
     if (sz1 > 0x100000) sz1 = 0;
@@ -760,34 +941,41 @@ static void lj_aud_rec_cb(uint32_t r0, uint32_t obj)
 }
 static void lj_aud_stop_cb(uint32_t r0, uint32_t r1) { lj_aud_stop_seen++; }
 
+/* v27: Canon's stream stop (FE27412A) leaves the music ADC unable to deliver data again until a restart
+ * (audprb2 fresh boot: 1st start 2 callbacks, starts 2-5 none; restoring mode word A5A8 and the rec object
+ * words does not help, audfix). So the stream is started once per boot and kept running; takes only switch
+ * the callback between recording into the ring and ignoring the data. */
 static int lj_aud_start(void)
 {
+    lj_aud_take = 0;
     lj_aud_wpos = lj_aud_rpos = lj_aud_drop = lj_aud_stop_seen = lj_aud_cbs = 0;
     lj_aud_bytes_in = 0; lj_aud_t0 = 0; lj_aud_t0_valid = 0;
     lj_aud_skip_left = lj_aud_frames = lj_aud_started_write = lj_aud_err = lj_aud_bytes_out = 0;
-    lj_aud_offset_us = 0;
+    lj_aud_offset_us = 0; lj_aud_settle_ms = 0; out_audio_ch_dead = 0;
     if (!raw_sound) { lj_aud_err |= 0x20; return 0; }
     if (!lj_aud_base) { lj_aud_err |= 0x10; return 0; }
+    if (lj_aud_on)
+    {
+        lj_aud_take = 1;    /* stream already running from an earlier take: reuse it */
+        return 1;
+    }
     int (*music_mode)(int) = (void *)0xfe27493d;
     int (*stream_start)(uint32_t *) = (void *)0xfe274233;
     if (music_mode(1) || LJ_W(0xa5a4 + 0x1c) != 1) { lj_aud_err |= 4; return 0; }
     memset(lj_aud_param, 0, sizeof(lj_aud_param));
     lj_aud_param[3] = LJ_AUD_RATE; lj_aud_param[4] = 16; lj_aud_param[5] = LJ_AUD_CH;
     lj_aud_param[6] = (uint32_t)lj_aud_rec_cb; lj_aud_param[7] = (uint32_t)lj_aud_stop_cb;
-    if (stream_start(lj_aud_param)) { lj_aud_err |= 8; return 0; }
+    lj_aud_take = 1;
+    if (stream_start(lj_aud_param)) { lj_aud_take = 0; lj_aud_err |= 8; return 0; }
     lj_aud_on = 1;
+    lj_aud_boot_starts++;
     return 1;
 }
 
 static void lj_aud_stop(void)
 {
-    if (!lj_aud_on)
-        return;
-    int (*stream_stop)(void) = (void *)0xfe27412b;
-    stream_stop();
-    for (int i = 0; i < 100 && !lj_aud_stop_seen; i++)
-        msleep(10);
-    lj_aud_on = 0;
+    /* v27: end of take only; the stream keeps running (see lj_aud_start). */
+    lj_aud_take = 0;
 }
 
 static int lj_aud_emit(struct output *out, mlv_audf_hdr_t *h, uint32_t data, uint64_t *total_written)
@@ -806,7 +994,11 @@ static int lj_aud_emit(struct output *out, mlv_audf_hdr_t *h, uint32_t data, uin
     h->blockSize = bytes;
     h->timestamp = (uint64_t)lj_aud_bytes_out * 1000000ull / LJ_AUD_BPS;
     h->frameNumber = lj_aud_frames;
-    if (FIO_WriteFile(out->file, h, bytes) != (int)bytes)
+    uint32_t tw = (uint32_t)get_us_clock();
+    lj_hb_mark();
+    int wr = FIO_WriteFile(out->file, h, bytes);
+    lj_wlog(tw, out->written, bytes, 1);   /* negative kB = audio */
+    if (wr != (int)bytes)
     {
         lj_aud_err |= 2;
         mlv_stop_flags = 8;
@@ -824,7 +1016,7 @@ static int lj_aud_emit(struct output *out, mlv_audf_hdr_t *h, uint32_t data, uin
  * Later blocks wait for LJ_AUD_BATCH bytes, unless final. Returns 0 on a card write error. */
 static int lj_aud_write(struct output *out, uint32_t first_tick, int final, uint64_t *total_written)
 {
-    if (!out->ok || !lj_aud_base || !out_audio_ch)
+    if (!out->ok || !lj_aud_base || !out_audio_ch || out_audio_ch_dead)
         return 1;
     if (!lj_aud_started_write)
     {
@@ -913,12 +1105,28 @@ static void lj_save_log(const char *name, struct card_info *card, uint32_t saved
             ms ? (int)(write_bytes / 1048576 * 10000 / ms / 10) : 0, ms ? (int)(write_bytes / 1048576 * 10000 / ms % 10) : 0,
             ms ? (int)(write_us_total / 10 / ms) : 0, (int)(lj_wr_idle_q_us / 1000), (int)lj_wr_calls);
     }
-    my_fprintf(log, "\n  audio on=%d cbs=%d bytes_in=%d bytes_out=%d AUDF=%d drops=%d offset_us=%d err=%x stop_seen=%d",
+    my_fprintf(log, "\n  audio on=%d cbs=%d bytes_in=%d bytes_out=%d AUDF=%d drops=%d offset_us=%d err=%x stop_seen=%d settle_ms=%d boot_starts=%d idle_cbs=%d\n  warmup blocks=%d max_ms=%d",
         (int)lj_aud_started_write, (int)lj_aud_cbs, (int)lj_aud_bytes_in, (int)lj_aud_bytes_out, (int)lj_aud_frames,
-        (int)lj_aud_drop, (int)lj_aud_offset_us, (int)lj_aud_err, (int)lj_aud_stop_seen);
+        (int)lj_aud_drop, (int)lj_aud_offset_us, (int)lj_aud_err, (int)lj_aud_stop_seen, (int)lj_aud_settle_ms, (int)lj_aud_boot_starts, (int)lj_aud_idle_cbs, (int)lj_warmup_blocks, (int)lj_warmup_max_ms);
+    for (int k = 0; k < 2; k++)
+    {
+        my_fprintf(log, "\n  writes_%s(ms,offkB,kB,durms):", k ? "slow" : "first");
+        for (uint32_t i = 0; i < lj_wl_n[k]; i++)
+            my_fprintf(log, " %d,%d,%d,%d", (int)lj_wl[k][i][0], (int)lj_wl[k][i][1], (int)lj_wl[k][i][2], (int)lj_wl[k][i][3]);
+    }
     my_fprintf(log, "\n  err_callbacks=%d first(code,ms,writing):", (int)lj_nerr);
     for (int i = 0; i < 8 && i < (int)lj_nerr; i++)
         my_fprintf(log, " %x,%d,%d", (int)lj_errlog[i][0], (int)lj_errlog[i][1], (int)lj_errlog[i][2]);
+    my_fprintf(log, "\n  v29 kick_delay n=%d max_us=%d skip=%d tight=%d start_wait=%d gap_min_us=%d gap_ms 0..20,21+:",
+        (int)lj_kd_n, (int)lj_kd_max, (int)lj_kd_skip, (int)lj_kd_tight, (int)lj_kwait, (int)lj_gap_min);
+    for (int i = 0; i < 22; i++) my_fprintf(log, " %d", (int)lj_gap_hist[i]);
+    my_fprintf(log, "\n  v38 uptime_ms=%d slow writes hb_hi,hb_lo max gap ms:", (int)lj_sess_ms);
+    for (uint32_t i = 0; i < lj_wl_n[1]; i++) my_fprintf(log, " %d,%d", (int)lj_wl_hb[i][0], (int)lj_wl_hb[i][1]);
+    my_fprintf(log, "\n  v31 torn=%d resync=%d; v37 pend=%d srm_free=%d held=%d max_q=%d lvr=%d; v34 geom shadow=%x live=%x sel start=%x end=%x bad=%d bad_val=%x", (int)lj_torn, (int)lj_resync_n,
+        srm_pending_seen, (int)srm_free_before, srm_held, (int)lj_q_max, lj_lvr_count,
+        (int)lj_geom_sh, (int)lj_geom_live, (int)lj_sel_start, (int)LJ_P0[1], (int)lj_sel_bad, (int)lj_sel_bad_val);
+    my_fprintf(log, "\n  kick after E ms 0..40 by 2,unk:");
+    for (int i = 0; i < 21; i++) my_fprintf(log, " %d", (int)lj_ke_hist[i]);
     my_fprintf(log, "\n  next E after Start ms 0..46 by 2,none ok:");
     for (int i = 0; i < 24; i++) my_fprintf(log, " %d", (int)lj_e1ok[i]);
     my_fprintf(log, " fail:");
@@ -938,7 +1146,7 @@ static void record_lj_session(void)
     mlv_stop_flags = 0;
     write_bytes = write_us_total = 0;
     write_us_max = 0;
-    lj_sess_ms = get_ms_clock(); lj_nerr = 0; lj_wr_idle_q_us = lj_wr_last_end = lj_wr_calls = 0;
+    lj_sess_ms = get_ms_clock(); lj_wl_n[0] = lj_wl_n[1] = 0; lj_warmup_blocks = lj_warmup_max_ms = 0; lj_nerr = 0; lj_wr_idle_q_us = lj_wr_last_end = lj_wr_calls = 0;
     memset((void *)lj_stats, 0, sizeof(lj_stats));
     lj_stats_size_fallback = lj_last_guess = 0;
     lj_stall_writing = lj_stall_idle = lj_write_waits = lj_spurious = 0;
@@ -947,6 +1155,8 @@ static void record_lj_session(void)
     lj_ok_k = lj_ok_n = lj_fk = lj_fn = 0;
     memset(lj_kok, 0, sizeof(lj_kok)); memset(lj_kf, 0, sizeof(lj_kf));
     lj_skips = lj_prev_ts = lj_skip_after_fail = lj_last_failed = 0;
+    lj_kd_n = lj_kd_max = lj_kd_skip = lj_kd_tight = lj_kwait = lj_kd_cur = lj_gap_n = lj_torn = lj_resync_at = lj_resync_n = lj_sel_bad = lj_sel_bad_val = 0; lj_gap_min = 0xffffffff;
+    memset(lj_gap_hist, 0, sizeof(lj_gap_hist)); memset(lj_ke_hist, 0, sizeof(lj_ke_hist));
     memset(lj_fph, 0, sizeof(lj_fph)); memset(lj_okph, 0, sizeof(lj_okph));
     lj_last_rise = 0;
     lj_in_job = lj_writing = 0;
@@ -955,7 +1165,7 @@ static void record_lj_session(void)
     lj_cbr_us_total = lj_cbr_us_max = 0;
     lj_stop_us_total = lj_stop_us_max = 0;
     lj_last_unpack_us = lj_last_cbr_us = lj_last_stop_us = 0;
-    lj_qhead = lj_qtail = 0;
+    lj_qhead = lj_qtail = lj_q_max = 0;
     lj_captured = lj_encoded_next = 0;
     srm_held = srm_pending_seen = srm_abandoned = srm_release_errors = 0;
 
@@ -995,7 +1205,7 @@ static void record_lj_session(void)
     out_height = lj_enc_h;
     out_x = out_y = 0;
     out_bpp = 14;
-    out_black = 1022;
+    out_black = 2048;               /* v33: 1022 (12-bit scale) gave a magenta cast; 14-bit floor measures ~2050-2150 */
     out_white = 16383;
     out_cfa = 0x00010102;
     out_rawc_y = 3;
@@ -1056,10 +1266,13 @@ static void record_lj_session(void)
     lj_scratch = ring0 + lj_nring * LJ_RSLOT;
     lj_area_start[lj_nareas] = ring0 + (lj_nring + 1) * LJ_RSLOT;
     lj_area_end[lj_nareas++] = b0end;
-    if (srm_usable(1))
+    /* v36: every further block queues compressed frames. Two blocks held ~1.2 s; a ~2.1 s card stall lost 28 frames. */
+    for (int g = 1; g < SRM_MAX_GRANTS; g++)
     {
-        lj_area_start[lj_nareas] = (srm_slot[1][0] + 0xfff) & ~0xfffu;
-        lj_area_end[lj_nareas++] = (srm_slot[1][0] + SRM_GRANT_BYTES) & ~0xfffu;
+        if (!srm_usable(g))
+            break;
+        lj_area_start[lj_nareas] = (srm_slot[g][0] + 0xfff) & ~0xfffu;
+        lj_area_end[lj_nareas++] = (srm_slot[g][0] + SRM_GRANT_BYTES) & ~0xfffu;
     }
     /* v19: audio slots (768 KB) from the end of the first output area (~17 MB; the 16 MB warm-up still fits). */
     lj_aud_base = 0;
@@ -1074,8 +1287,29 @@ static void record_lj_session(void)
     /* v20: start audio before the warm-up write: Canon's ADC delivered its first sample 62 ms after the first
      * video frame when started just before capture (v19). Samples before frame 0 are dropped by the writer. */
     lj_aud_start();
-    /* Card warm-up: one 16 MB NULL block right after
-     * the headers, before capture starts. MLV readers skip NULL blocks. Uses the empty output area. */
+    /* v23: with audio on, every take had a ~2 s card stall in the first seconds (warm-up 1.9-2.2 s or a
+     * 2.1-2.6 s write); without audio warm-up was 0.2 s. Let the audio stream settle (2 callbacks, <= 1.5 s)
+     * before the card is touched. */
+    {
+        uint32_t t = get_ms_clock();
+        while (lj_aud_on && lj_aud_cbs < 2 && get_ms_clock() - t < 1500)
+            msleep(20);
+        lj_aud_settle_ms = get_ms_clock() - t;
+        if (lj_aud_on && lj_aud_cbs == 0)
+        {
+            /* v27: the running stream stopped delivering (e.g. Live View interrupted). A new start would
+             * not deliver either (v25/v26, audprb2), so this take records video only. */
+            lj_aud_err |= 0x40;
+            lj_aud_take = 0;
+            out_audio_ch_dead = 1;
+        }
+    }
+    /* Card warm-up: NULL blocks right after the
+     * headers, before capture starts. MLV readers skip NULL blocks. Uses the empty output area.
+     * v28: most early card stalls (0.6-2.6 s of slow writes) came within the first ~16-60 MB of a file
+     * (v16-v18 warm-up, v21, v22, v27 take 1). Write at least 4 x 16 MB, and keep going while a block
+     * takes > 300 ms, up to 12 blocks or 5 s. */
+    lj_hb_start();
     {
         uint32_t wsize = 16 * 1024 * 1024;
         if (lj_area_end[0] - lj_area_start[0] >= wsize)
@@ -1084,12 +1318,24 @@ static void record_lj_session(void)
             memset(nb, 0, sizeof(*nb));
             memcpy(nb->blockType, "NULL", 4);
             nb->blockSize = wsize;
-            uint64_t tw = get_us_clock();
-            if (FIO_WriteFile(out.file, nb, wsize) == (int)wsize)
+            uint64_t t0 = get_us_clock();
+            for (int b = 0; b < 12; b++)
             {
+                uint64_t tw = get_us_clock();
+                uint64_t woff = out.written;
+                lj_hb_mark();
+                int wr = FIO_WriteFile(out.file, nb, wsize);
+                lj_wlog((uint32_t)tw, woff, wsize, 0);
+                if (wr != (int)wsize)
+                    break;
                 out.written += wsize;
-                lj_warmup_us = (uint32_t)(get_us_clock() - tw);
+                uint32_t ms = (uint32_t)(get_us_clock() - tw) / 1000;
+                lj_warmup_blocks = b + 1;
+                lj_warmup_max_ms = MAX(lj_warmup_max_ms, ms);
+                if ((b >= 3 && ms <= 300) || get_us_clock() - t0 > 5000000)
+                    break;
             }
+            lj_warmup_us = (uint32_t)(get_us_clock() - t0);
         }
     }
 
@@ -1139,7 +1385,12 @@ static void record_lj_session(void)
             int chunk = out.chunk;
             int wrote_ok = 0;
             if (free_bytes > RESERVE_BYTES + total_written + out.written + 16 * 1024 * 1024)
+            {
+                uint32_t tw = (uint32_t)get_us_clock();
+                lj_hb_mark();
                 wrote_ok = lj_write_run(&out, t, n, first_tick, &k);
+                lj_wlog(tw, before, (uint32_t)(out.written - before), 0);
+            }
             saved += k;                       /* complete frames, even after a torn write */
             if (!wrote_ok)
             {
@@ -1184,6 +1435,7 @@ static void record_lj_session(void)
         msleep(5);
     }
     lj_aud_stop();                  /* idempotent; also covers early loop exits */
+    lj_hb_stop();
     if (have_first && out.ok)
         lj_aud_write(&out, first_tick, 1, &total_written);
     {
@@ -1193,7 +1445,10 @@ static void record_lj_session(void)
             NotifyBox(4000, "RAW: clip count not written to every piece");
     }
     lj_save_log(file_ok ? out.base : "(no file)", card, saved, failures);
-    lj_disarm();
+    /* v33: keep LTKIDS armed between takes. lj_disarm's lv_set_raw_wp(2) after take 1 put Canon in the
+     * 2304x1290 layout for takes 2+, while ch8 kept the 2248 size (row shear). */
+    lj_disable_save_raw();
+    LJ_W(LJ_EDMAC) = 0;
     srm_release_all();
     out_lj92 = 0; out_audio_ch = 0;
     redraw();
