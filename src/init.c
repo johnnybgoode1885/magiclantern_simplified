@@ -61,7 +61,10 @@ int ml_started = 0; // 1 after ML is fully loaded
 int ml_gui_initialized = 0; // 1 after gui_main_task is started 
 struct task *first_task = 0; // first item in the array of task structs
 
-#ifdef CONFIG_5D4
+/* Off: the QEMU port has its capture. Define to write ML/LOGS/MPUBOOT.BIN 5 s after start. */
+//~ #define CONFIG_5D4_MPU_BOOT_LOG
+
+#ifdef CONFIG_5D4_MPU_BOOT_LOG
 /* Capture the first MPU exchange for the 5D4 QEMU port. The Canon rings are
  * initialized after this hook is installed, so ignore empty slots. */
 extern void (*volatile pre_isr_hook)(uint32_t);
@@ -878,7 +881,7 @@ static void cpu1_ready(void)
 /* called before Canon's init_task */
 void boot_pre_init_task()
 {
-#ifdef CONFIG_5D4
+#ifdef CONFIG_5D4_MPU_BOOT_LOG
     pre_isr_hook = mpu_boot_pre_isr;
     post_isr_hook = mpu_boot_post_isr;
 #endif
@@ -908,7 +911,7 @@ void boot_pre_init_task()
 /* called right after Canon's init_task, while their initialization continues in background */
 void boot_post_init_task(void)
 {
-#ifdef CONFIG_5D4
+#ifdef CONFIG_5D4_MPU_BOOT_LOG
     task_create("mpu_boot_save", 0x1e, 0x1000, mpu_boot_save_task, 0);
 #endif
 #if defined(CONFIG_PLATFORM_POST_INIT)
