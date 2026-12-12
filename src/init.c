@@ -26,6 +26,9 @@
  */
 
 #include "dryos.h"
+#ifdef CONFIG_5D4
+#include "usb_hold.h"
+#endif
 #include "dryos_rpc.h"
 #include "config.h"
 #include "version.h"
@@ -199,6 +202,10 @@ my_task_dispatch_hook(
     tskmon_task_dispatch(next_task);
 #endif
     
+#ifdef CONFIG_5D4
+    usb_hold_install();
+#endif
+
     if (ml_started)
     {
         /* all task overrides should be done by now */
@@ -881,6 +888,9 @@ static void cpu1_ready(void)
 /* called before Canon's init_task */
 void boot_pre_init_task()
 {
+#ifdef CONFIG_5D4
+    usb_hold_prepare();
+#endif
 #ifdef CONFIG_5D4_MPU_BOOT_LOG
     pre_isr_hook = mpu_boot_pre_isr;
     post_isr_hook = mpu_boot_post_isr;
@@ -913,6 +923,9 @@ void boot_post_init_task(void)
 {
 #ifdef CONFIG_5D4_MPU_BOOT_LOG
     task_create("mpu_boot_save", 0x1e, 0x1000, mpu_boot_save_task, 0);
+#endif
+#ifdef CONFIG_5D4
+    task_create("usb_hold", 0x1e, 0x1000, usb_hold_task, 0);
 #endif
 #if defined(CONFIG_PLATFORM_POST_INIT)
     platform_post_init();

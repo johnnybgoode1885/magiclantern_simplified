@@ -15,3 +15,11 @@ one session with `tools/5d4_raw_usb.py --reload-probe
 modules/rawprobe/build/rawprobe.mo --raw-progress`. The replacement lasts
 until restart. Probe code runs synchronously and must own no background
 tasks, timers, or registered callbacks.
+
+Booting with USB connected
+--------------------------
+
+If the cable was in, or Canon hit an internal error during boot,
+ML/LOGS/USBBOOT.LOG records the cable state and the text of the error.
+The ML core postpones Canon's USB connection until this module is ready.
+ML/LOGS/USBHOLD.LOG records when it was released.

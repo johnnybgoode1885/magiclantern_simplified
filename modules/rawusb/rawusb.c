@@ -130,6 +130,19 @@ static struct canon_idle_dialog *volatile *const idle_dialog =
     (struct canon_idle_dialog *volatile *)0xb42c;
 static const canon_dialog_handler canon_idle_handler = (canon_dialog_handler)0xfe4f9a1f;
 static const canon_ptp_handler canon_set_ui_lock = (canon_ptp_handler)0xfe2caa3f;
+
+/* Boot with the cable already in: the hooks go in as on any other boot. A
+ * version that stayed passive until the cable was pulled still crashed, and it
+ * let Canon's UI lock through. The boot is only logged here. */
+#define CANON_PROP_PHYSICAL_CONNECT 0x80030016 /* 0 = disconnected (fe75039e) */
+/* Set by Canon's USB task on tcVBUS_ASSERTED (fe35301e), cleared on
+ * tcVBUS_NEGATED (fe353406). */
+static const volatile uint32_t *const canon_vbus = (const volatile uint32_t *)0x9878;
+static int usb_boot_cable;
+static volatile uint32_t usb_physical_connect = UINT32_MAX;
+static volatile uint32_t usb_device_connect = UINT32_MAX;
+static uint32_t usb_boot_start_ms;
+
 static volatile uint32_t usb_pc_start_skips, usb_pc_notify_skips, usb_lock_skips;
 static int usb_lock_hook_installed;
 
@@ -188,8 +201,20 @@ static int set_local_gui_hook(int enable)
     return ok;
 }
 
+PROP_HANDLER(CANON_PROP_PHYSICAL_CONNECT)
+{
+    if (len >= 1 && len <= 4)
+    {
+        uint32_t value = 0;
+        memcpy(&value, buf, len);
+        usb_physical_connect = value;
+    }
+}
+
 PROP_HANDLER(PROP_USBDEVICE_CONNECT)
 {
+    if (len)
+        usb_device_connect = *(const uint8_t *)buf;
     if (usb_transition_active && len)
     {
         usb_connect_value = *(const uint8_t *)buf;
@@ -815,10 +840,158 @@ static void save_status(const uint32_t status[5])
     memcpy(saved_status, status, sizeof(saved_status));
 }
 
+/* Canon's assert handler (pointer at 0x4ab0, installed by fe365b70) raises the
+ * error screen and stops the asserting task. The text only reaches Canon's
+ * debug log, so keep a copy and save it to the card. */
+#define CANON_ASSERT_HANDLER_PTR ((void *volatile *)0x4ab0)
+typedef void (*canon_assert_handler_t)(const char *, const char *, int, int);
+static const canon_assert_handler_t canon_assert_handler =
+    (canon_assert_handler_t)0xfe0de167;
+/* fe0de1d0: Canon sets this word on its first assert since power-on. */
+static const volatile uint32_t *const canon_assert_seen = (const volatile uint32_t *)0x45ec;
+
+static struct {
+    uint32_t ms;
+    uint32_t line;
+    char task[20];
+    char file[48];
+    char msg[80];
+} assert_log[4];
+static volatile uint32_t assert_count;
+static int assert_hook_installed;
+
+static void copy_assert_text(char *dst, const char *src, unsigned int size)
+{
+    unsigned int i = 0;
+    if (src)
+        for (; i + 1 < size && src[i]; i++)
+            dst[i] = src[i] >= ' ' && src[i] < 127 ? src[i] : '.';
+    dst[i] = 0;
+}
+
+static void record_canon_assert(const char *msg, const char *file, int line, int arg)
+{
+    uint32_t irq = cli();
+    uint32_t n = assert_count;
+    if (n < COUNT(assert_log))
+    {
+        assert_log[n].ms = get_ms_clock();
+        assert_log[n].line = line;
+        copy_assert_text(assert_log[n].task, get_current_task_name(), sizeof(assert_log[n].task));
+        copy_assert_text(assert_log[n].file, file, sizeof(assert_log[n].file));
+        copy_assert_text(assert_log[n].msg, msg, sizeof(assert_log[n].msg));
+    }
+    assert_count = n + 1;
+    sei(irq);
+    canon_assert_handler(msg, file, line, arg);
+}
+
+static void set_assert_hook(int enable)
+{
+    void *from = enable ? (void *)canon_assert_handler : (void *)record_canon_assert;
+    void *to = enable ? (void *)record_canon_assert : (void *)canon_assert_handler;
+    uint32_t irq = cli();
+    if (*CANON_ASSERT_HANDLER_PTR == from)
+    {
+        *CANON_ASSERT_HANDLER_PTR = to;
+        assert_hook_installed = enable;
+    }
+    sei(irq);
+}
+
+/* Append-only text log, rewritten as a whole. It is only written when the
+ * cable was in at boot or Canon asserted. */
+static char usb_boot_log[3072];
+static unsigned int usb_boot_log_len;
+
+static int usb_cable_screen(void)
+{
+    uint32_t mode = *(const volatile uint32_t *)0x6fc0;
+    uint32_t request = *(const volatile uint32_t *)0x6fc8;
+    return mode == 0x5a || mode == 0x24 || request == 0x5a || request == 0x24;
+}
+
+/* The physical-connect property may not be delivered before its first change,
+ * so an unknown value counts as "no information". */
+static int usb_cable_in(void)
+{
+    return *canon_vbus ||
+           (usb_physical_connect != 0 && usb_physical_connect != UINT32_MAX);
+}
+
+static void usb_boot_note(const char *what)
+{
+    if (sizeof(usb_boot_log) - usb_boot_log_len < 320)
+        return;
+    uintptr_t com = *(const volatile uintptr_t *)0x6668;
+    int com_ok = com >= 0x400000 && com < 0x20000000 && !(com & 3);
+    usb_boot_log_len += snprintf(usb_boot_log + usb_boot_log_len,
+        sizeof(usb_boot_log) - usb_boot_log_len,
+        "%d ms %s: cable %d hooks %d skips %d %d %d unlocks %d vbus %d physical 0x%x usbdev 0x%x uilock 0x%x comlock 0x%x "
+        "gui 0x%x req 0x%x lv %d asserted %d hook %d\n",
+        (int)get_ms_clock(), what, usb_boot_cable,
+        usb_lock_hook_installed, (int)usb_pc_start_skips, (int)usb_pc_notify_skips,
+        (int)usb_lock_skips, (int)usb_icu_unlock_requests, (int)*canon_vbus, usb_physical_connect, usb_device_connect,
+        usb_icu_current, com_ok ? *(const volatile uint32_t *)(com + 0x38c) : 0xffffffff,
+        *(const volatile uint32_t *)0x6fc0, *(const volatile uint32_t *)0x6fc8,
+        !!lv, (int)*canon_assert_seen, assert_hook_installed);
+}
+
+static void usb_boot_save(void)
+{
+    FILE *file = FIO_CreateFile("ML/LOGS/USBBOOT.LOG");
+    if (!file)
+        return;
+    FIO_WriteFile(file, usb_boot_log, usb_boot_log_len);
+    FIO_CloseFile(file);
+}
+
+static void usb_boot_poll(void)
+{
+    static uint32_t asserts_logged;
+    static int notes;
+    uint32_t elapsed = get_ms_clock() - usb_boot_start_ms;
+    int changed = 0;
+
+    /* A cable seen this early was in at boot. */
+    if (!usb_boot_cable && elapsed < 5000 &&
+        (usb_cable_in() || usb_cable_screen() || (usb_icu_current & 0x5f) == 0x5f))
+        usb_boot_cable = 1;
+    if ((usb_boot_cable || *canon_assert_seen) && notes < 7 &&
+        elapsed >= (uint32_t)notes * 4000)
+    {
+        notes++;
+        usb_boot_note(*canon_assert_seen ? "Canon asserted" : "cable in at boot");
+        /* Save once, after the last note (about 24 s). Rewriting the file every
+         * 4 s stalled RAW card writes in the first ~25 s after a cable-in boot.
+         * An assert still saves at once. */
+        if (notes == 7)
+            changed = 1;
+    }
+
+    uint32_t asserts = assert_count;
+    while (asserts_logged < asserts && asserts_logged < COUNT(assert_log))
+    {
+        if (sizeof(usb_boot_log) - usb_boot_log_len > 320)
+            usb_boot_log_len += snprintf(usb_boot_log + usb_boot_log_len,
+                sizeof(usb_boot_log) - usb_boot_log_len,
+                "ASSERT at %d ms: %s, %s line %d, task %s\n",
+                (int)assert_log[asserts_logged].ms, assert_log[asserts_logged].msg,
+                assert_log[asserts_logged].file, (int)assert_log[asserts_logged].line,
+                assert_log[asserts_logged].task);
+        asserts_logged++;
+        usb_boot_note("after assert");
+        changed = 1;
+    }
+    if (changed)
+        usb_boot_save();
+}
+
 static unsigned int sample_movie_live_view(unsigned int unused)
 {
     if (rawusb_stopping)
         return 0;
+    usb_boot_poll();
     register_rawusb();
     enable_usb_local_controls();
 
@@ -839,6 +1012,8 @@ static const char *const trace_paths[] = {
     "ML/LOGS/MPUBOOT.BIN",
     /* 8-10: 5D4 RAW recorder session logs (mlv_lite_5d4.c) */
     "ML/LOGS/RAW4K.LOG", "ML/LOGS/RAW4K.CSV", "ML/LOGS/FHDPOLL.CSV",
+    "ML/LOGS/USBBOOT.LOG",
+    "ML/LOGS/USBHOLD.LOG", /* usb_hold.c in the ML core */
 };
 
 static void trace_usb_live_view(void)
@@ -1749,6 +1924,8 @@ static unsigned int rawusb_init(void)
     if (!is_camera("5D4", "1.3.3"))
         return 1;
     menu_add("Debug", rawusb_menu, COUNT(rawusb_menu));
+    usb_boot_start_ms = get_ms_clock();
+    set_assert_hook(1);
     register_rawusb();
     enable_usb_local_controls();
     return 0;
@@ -1757,6 +1934,9 @@ static unsigned int rawusb_init(void)
 static unsigned int rawusb_deinit(void)
 {
     rawusb_stopping = 1;
+    set_assert_hook(0);
+    if (assert_hook_installed)
+        return 1;
     if (rawprobe_module && !rawprobe_running && !module_update_in_progress)
     {
         module_unload(rawprobe_module);
@@ -1800,6 +1980,7 @@ MODULE_CBRS_START()
 MODULE_CBRS_END()
 
 MODULE_PROPHANDLERS_START()
+    MODULE_PROPHANDLER(CANON_PROP_PHYSICAL_CONNECT)
     MODULE_PROPHANDLER(PROP_USBDEVICE_CONNECT)
     MODULE_PROPHANDLER(PROP_LV_ACTION)
     MODULE_PROPHANDLER(PROP_ICU_UILOCK)
