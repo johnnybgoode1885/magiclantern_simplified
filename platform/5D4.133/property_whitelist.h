@@ -71,6 +71,11 @@ const uint32_t prop_write_allow [] =
     PROP_PICSTYLE_SETTINGS_USERDEF3,
     /* SHOOT04: native Canon Bulb Timer, FW 1.3.3 */
     0x80040060,
+
+    /* Live View start/stop (0 = start, 1 = stop), used by PauseLiveView and
+     * ResumeLiveView. Canon writes the same 4-byte values through the same
+     * function: start at FE24BE92 and FE21E9D2, stop at FE1371B0. */
+    PROP_LV_ACTION,
 };
 
 // anything not listed above will allow reads but not writes
