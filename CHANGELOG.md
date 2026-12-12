@@ -1,8 +1,30 @@
 # Changelog
 
-## Unreleased 5D4 1.3.3 work — 2026-11-21
+## Unreleased 5D4 1.3.3 work
 
-### Firmware and modules
+### 2026-12-12
+
+- Add 25 fps lossless RAW recording with camera audio in MLV. Check Live View
+  geometry before capture, recover out-of-phase captures, and queue compressed
+  frames across up to four SRM blocks. Hardware tests produced 2232×1261 clips
+  with no dropped frames on some takes. Long card-write stalls still caused
+  overruns on others.
+- Delay Canon's USB connection until `rawusb` can keep the camera controls
+  active, and raise the DryOS task limit. One cable-connected hardware boot
+  passed after the change. The separate MPU boot capture is now opt-in.
+- Add `usbstor` and `tools/5d4_storage.py` for FUSE access to both cards over
+  PTP. Version 2 supports writes. The fallback shows Canon's read-only PTP
+  object view. The experimental `usbmode` selector changes the advertised
+  USB personality. Its mass-storage option has no disk command responder.
+- Use the ROM-verified 50-channel EDMAC map on the 5D4. The connection lookup
+  is based on static analysis and still needs hardware validation.
+- Preserve opt-in encoder, audio, startup, Live View timing, and 4K width
+  probes. A 25-to-24 fps Live View redirect worked on hardware. The 30 fps
+  and shortened-line experiments failed.
+
+### 2026-11-21
+
+#### Firmware and modules
 
 - Add experimental Bayer writer/reader redirection and buffer ownership
   tracking, Live View state hooks, firmware interfaces, and card free-space
@@ -21,7 +43,7 @@
 - Add a ROM-signature-guarded sensor EEPROM read probe. No EEPROM write
   routine is included.
 
-### Python tools and documentation
+#### Python tools and documentation
 
 - Add USB diagnostics, PTP downloads, MPU boot trace decoding, RAW12-to-MLV
   wrapping, and MLV frame inspection tools.
@@ -30,7 +52,7 @@
 - Document dependencies, commands, generated files, camera-write operations
   and verification limits in the 5D4 and Python tool guides.
 
-### Validation and limitations
+#### Validation and limitations
 
 The local 5D4 firmware, `rawusb`, `mlv_lite` and `mfconf` module builds
 passed. The focus tracker, synthetic focus-rack tests and three Dual Pixel
