@@ -50,6 +50,7 @@ ML_MODULES = \
     bench \
     rawusb \
     usbstor \
+    usbmode \
     mfconf \
     selftest \
     adv_int \
