@@ -25,6 +25,7 @@
 #define SRM_BUFFER_SIZE 0x3458000 // SRM first-job grant size
 
 #define RAW_LV_EDMAC_CHANNEL_ADDR 0xd0004200
+#define EDMAC_CONN_TABLE_ADDR 0x9E7C // per-channel EDMAC connection table (FE1489CC/FE148A1A); static trace 2026-12-12
 #define SHAD_GAIN_REGISTER 0xd0008030 // copied from 7D2, safe while _EngDrvOut is a nop
 /* shamem_read indexes only the low 20 bits (0x08030 here). USB observations
  * on 2026-11-21: zero with LV off and in movie LV at user-selected ISO
