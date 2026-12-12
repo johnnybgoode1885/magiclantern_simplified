@@ -49,6 +49,7 @@ ML_MODULES = \
     lua \
     bench \
     rawusb \
+    usbstor \
     mfconf \
     selftest \
     adv_int \
