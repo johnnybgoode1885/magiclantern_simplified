@@ -52,8 +52,11 @@ def wrap_burst(trace, frame_paths, output, cfa, black, white):
         guid_hash.update(path.read_bytes())
     guid = struct.unpack_from("<Q", guid_hash.digest())[0]
     cfa_value = int.from_bytes(bytes("RGB".index(color) for color in cfa), "little")
+    # Match the 5D4 D65 matrix in src/raw.c. Dynamic range remains unknown.
+    color = (6446, -366, -864, -4436, 12204, 2513, -952, 2496, 6348)
+    matrix = tuple(v for coefficient in color for v in (coefficient, 10000))
     raw_info = (1, 0, HEIGHT, WIDTH, PITCH, FRAME_BYTES, 12, black, white,
-                0, 0, WIDTH, HEIGHT, 0, 0, HEIGHT, WIDTH, 0, 1, cfa_value, 0, *([0] * 19))
+                0, 0, WIDTH, HEIGHT, 0, 0, HEIGHT, WIDTH, 0, 1, cfa_value, 21, *matrix, 0)
 
     with output.open("xb") as movie:
         movie.write(MLVI.pack(b"MLVI", MLVI.size, b"v2.0", guid, 0, 1, 0, 1, 0,
