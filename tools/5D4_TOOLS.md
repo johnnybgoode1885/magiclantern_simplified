@@ -4,6 +4,11 @@ Run these commands from the repository root with Python 3. The USB tools
 target the experimental 5D4 firmware 1.3.3 port. Offline converters can be
 used without a connected camera. Paths below are examples, not bundled data.
 
+Jump to [capture and recovery](#choosing-a-capture-or-recovery-tool),
+[Files and disk images](#files-images-and-desktop-helpers),
+[USB measurements](#usb-measurements-and-offline-diagnostics) or
+[build and test helpers](#build-and-test-helpers).
+
 ## Dependencies
 
 ```sh
@@ -244,3 +249,158 @@ The optional device views live under the mount. Read dev/sensor or dev/state for
 dev/sda and dev/sdb link to the corresponding mounted card roots. The mem
 and rom views require explicit local dump paths. Native USB disk still
 serves only the protected RAM test image.
+
+## Choosing a capture or recovery tool
+
+| Source | Tool | Result |
+| --- | --- | --- |
+| Idle 1080p25 Live View in RAW mode | `5d4_stream.py` | Bayer frames and a matching JSONL timing and hash index |
+| A single frame or a live RAW feed | `5d4_compose.py` | Alignment preview and clean frame grabs |
+| A lossless take about to start | `5d4_lj_mirror.py` | Host mirror alongside the card recording |
+| A completed lossless take | `5d4_stream_ingest.py` | Integrity report or a verified copy with a manifest |
+| A running Canon 4K25 recording | `5d4_raw4.py` | Experimental packed RAW12 capture with delivery statistics |
+| A saved six-frame pre-capture burst | `modules/storm/unpack.py` | MLV retaining the burst timestamps |
+
+### Align and save a frame
+
+Install Pillow and Tk for the finder. Replay accepts one or more individual
+1824 × 774 little-endian Bayer frames. Each file must contain one frame.
+For a live feed, omit `--replay` and use the same camera setup as
+`5d4_stream.py`. Adjust the first image opacity to line up the next shot.
+**Save clean RAW** saves the current frame without the overlay.
+
+```sh
+python3 tools/5d4_compose.py --first reference.png --replay first.raw second.raw --output stills
+python3 tools/test_5d4_compose.py first.raw second.raw
+```
+
+The offline smoke test needs two visually distinct RAW frames. Add `--gui`
+to exercise the controls on a test display.
+
+### Inspect or copy a take offline
+
+Keep split chunks together. Give the metadata reader every chunk to inspect.
+It counts blocks and reports RAWX and AFLG fields without decoding pixels.
+For ingest, supply only the first file. Omit `--output` to inspect in place.
+Strict mode rejects missing frame numbers and intervals of 60 ms or longer.
+Use `--decoder` with the built `5d4_stream_lj92` helper for pixel validation.
+
+```sh
+python3 tools/5d4_mlv_metadata.py take.MLV take.M00
+python3 tools/5d4_stream_ingest.py take.MLV --strict --output verified
+python3 tools/5d4_stream.py --mlv preview.MLV check.raw
+python3 modules/storm/unpack.py burst.BST event.MLV
+```
+
+The third command requires the stream's original JSONL sidecar. The last
+command accepts a BST1 file from the optional storm module. For a one-piece
+take over USB, replace the ingest source with `--usb-index N` from the current
+MLV listing and supply a new output directory.
+
+### Experimental 4K and wide captures
+
+Read the [RAW12 module restrictions](../modules/usbraw4/README.rst) first.
+The receiver requires an existing Canon 4K25 card recording and an idle
+`usbraw4` sender. Keep other recorder and probe modules disabled. Use a new
+directory and allow 13,333,896 bytes per frame plus 64 MiB of free space.
+
+```sh
+python3 tools/5d4_raw4.py take4k --frames 10
+```
+
+Check `summary.json` for timing and loss flags before using `frames.raw`
+and `frames.jsonl`. The receiver exits with an error when it detects issues.
+Restart the camera after a disconnect or pinned buffer.
+
+The following two tools run offline and take different inputs.
+`5d4_wide10_budget.py` models buffer demand from a successful `--wide10`
+benchmark JSON record. The estimate excludes sensor load.
+`5d4_wide_recover.py` pairs WJB1 or WJS1 bands in unordered chunks and
+writes complete little-endian 16-bit frames and `report.json` to a new
+directory. Review skipped pairs in the report and retain the input chunks.
+
+```sh
+python3 tools/5d4_wide10_budget.py timing.json
+cc -O2 tools/5d4_wide_decode.c -ljpeg -lm -o wide_decode
+python3 tools/5d4_wide_recover.py --decoder ./wide_decode --out recovered part1.bin part2.bin
+```
+
+## Files, images and desktop helpers
+
+- `5d4_devices.py` implements the optional views for `5d4_storage.py --devices`.
+  They appear inside the mount. Memory views read user-supplied dumps.
+- `python3 tools/5d4_desktop.py` packages the Files client with fusepy and
+  PyUSB and prints the archive location. Run `python3 files.pyz --check`
+  beside the archive to check Linux FUSE 2 and libusb before mounting.
+- `python3 tools/5d4_camera_disk.py A HS_PORT` attaches slot A's
+  `MLDISK.IMG` through the Linux disk relay. Substitute the numeric high-speed
+  port and use `B` for the other slot. This requires the privileged
+  `5d4-attach` helper. Leave `--writable` off for read-only access.
+
+For a FAT snapshot, use Python 3.11+ and install mtools and dosfstools.
+Choose a mounted data subfolder and a new, separate workspace. Export creates `camera.img` and
+a backup. Eject the image after editing it and keep the source unchanged.
+
+```sh
+python3 tools/5d4_file_disk.py export card/DCIM snapshot --mib 512
+python3 tools/5d4_file_disk.py plan card/DCIM snapshot
+```
+
+Review the proposed changes. Only `apply` writes them back to the mounted
+folder. It requires write access, and removals or renames also require
+`--allow-delete`. Keep an independent backup before applying changes.
+
+## USB measurements and offline diagnostics
+
+Use one client and an idle camera for each live benchmark. Run only the
+command for the installed module. Card reads include storage latency.
+Synthetic transfers measure the USB path without writing a recording.
+
+| Command after `python3 tools/` | Requirement and measurement |
+| --- | --- |
+| `5d4_usb_link.py` | Read Linux USB descriptors, or use `--rom ROM1.BIN` offline to inspect firmware templates. |
+| `5d4_ptp_read_bench.py --mib 32 --compare` | Standard PTP and a MOV or MP4 of at least 32 MiB. Compare 8 and 32 MiB requests without saving media. |
+| `5d4_usb_ram_bench.py --rounds 1` | Time and verify the rawusb synthetic RAM payloads. |
+| `5d4_usb_read_compare.py` | Use the same rawusb sender to compare Linux read sizes for a fixed 4 MiB payload. |
+| `5d4_usb_send_compare.py --status` | Check the usbbnch sender. Omit `--status` to compare camera send sizes. |
+
+`usb5d4_ptp.py` checks replies for video clients. `usb5d4_native.py`
+provides optional libusb endpoints. Both are imported by clients.
+
+```sh
+python3 tools/5d4_binary_check.py < synthetic.bin
+python3 tools/5d4_volume_audit.py fixtures
+```
+
+The first command checks a synthetic 5DB1 stream through its end marker and
+prints record and byte counts. The second checks the reference ROM1.BIN and
+RAM4.BIN digests before reporting candidate volumes as JSON. Follow the
+[fixture instructions](../platform/5D4.133/fixtures.md) for the trusted RAM
+digest. Keep dumps, reports and captured media out of Git.
+
+## Build and test helpers
+
+The build invokes `analyze_compile.py` to run GCC analysis separately
+before compiling ARM C and C++ objects. Run `python3 tools/test_analyze_compile.py`
+with the ARM toolchain to check the compiler rules. For the combined USB
+suite, see the dependencies and test command above.
+
+### Module and platform scripts
+
+These support the build, fixture checks and protocol tests. Use the suite
+runner where available. Some scripts generate files or require external
+inputs. Keep generated headers, private inputs and reports outside Git.
+
+| Directory | Scripts and purpose |
+| --- | --- |
+| `platform/5D4.133` | `make_help.py` builds indexed help. `check_analysis.py` verifies GCC reports. `check_port.py`, `check_foundation.py` and `test_foundation.py` check the port and firmware assumptions. `check_fhd.py` checks phase and clipping against external frames. |
+| `modules` | `readme2modulestrings.py` converts module documentation to build metadata. |
+| `modules/encprobe` | `generate_headers.py` prepares private probe headers. `reloc/dl.py`, `reloc/reloc.py` and `reloc/gen.py` support firmware analysis and relocation. |
+| `modules/filmlook` | `generate.py` rebuilds look tables and `generate_label.py` renders glyphs. `tests/check.py` and `tests/matrix_check.py` exercise replay and matrices. `tests/native_fit.py` estimates fit error offline. |
+| `modules/storm` | `tests/export.py` exercises the BST1 conversion described above. |
+| `modules/rawusb` and `modules/usbbnch` | `tests/test_ram.py` checks the RAM benchmark. The usbbnch scripts `tests/check.py` and `tests/check_binary.py` check sender behavior and binary records. |
+| `modules/usbpipe_probe` | `media.py` builds test media. `window.py` defines disk requests and `wire.py` checks the response sequence. |
+| `modules/usbplus` | `panel_font.py` generates panel glyphs. Start the offline suite with `python3 modules/usbplus/tests/run.py`. |
+| `modules/usbplus/tests` | `bridge.py`, `panel_check.py`, `storage.py` and `file_disk.py` cover control, display and files. `stream.py`, `stream_ingest.py`, `stream_replay.py`, `mirror.py` and `webcam.py` cover media. Guest helpers include `ptp_guest.py`, `ptp_qemu.py` and `webcam_qemu.py`. |
+| `modules/usbraw4/tests` | `verify.py`, `replay.py`, `budget.py` and `disk.py` check RAW12 behavior, timing estimates and disk throughput. |
+| `modules/usbstor/tests` | `card.py` and `mock_ptp.py` exercise card access and simulate transport. `qemu_disk.py`, `guest_disk.py` and `guest_fuse.py` exercise disk and FUSE access in guests. |
