@@ -1,0 +1,47 @@
+5D4 USB services
+================
+
+Experimental combined rawusb.mo for 5D4 1.3.3. Disable standalone
+usbstor, usbbnch and usbmode. Requires PTP and a trusted host.
+
+:License: GPL
+
+:Summary: PTP, Files, RAW video, Webcam and two native storage modes.
+
+USB mode
+--------
+
+Connect at startup or while idle. The full-screen list highlights the
+last choice until SET confirms. PTP stays active while browsing. Use the dial or joystick to navigate.
+Unplug to cancel. Switch later under
+Prefs > USB mode. Normal config saving remembers the choice.
+
+Unmount or stop capture first. Files starts read-only. Enable USB
+card writes only before mounting if needed. RAW uses stock 1080p25
+movie LV. Webcam sends preview. Both require Linux companion tools.
+
+Display
+-------
+
+The selector uses ML bitmap fonts by default. For local anti-aliased
+labels, set USB_MENU_FONT to a standalone TTF or OTF you may use and
+install Pillow. Releases always use ML bitmap fonts.
+
+Native SD storage trial
+-----------------------
+
+5D4 1.3.3 SuperSpeed only. Use a backed-up single-partition SD card.
+Stop recording, leave Live View and close all host camera clients. Choose
+File storage with SET. Canon releases B and Linux sees the actual disk.
+Host writes can change or delete pictures and boot files. Eject the drive
+in the file manager before disconnecting. V12 reopens the selector after eject. No helper is needed. PTP files
+is a separate service. If remount fails, restart after ejecting.
+
+Camera FS
+---------
+
+With Live View off, V15 presents a compatible SD card under CAMERA_FS/mnt/sd
+with full read and write access. Keep card changes inside this directory.
+Only use a backed-up card. Eject CAMERA_FS before unplugging.
+Stock movie 1080p25 Live View retains the V14 read-only card view and
+sensor disk.
