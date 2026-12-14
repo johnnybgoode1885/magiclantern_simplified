@@ -135,9 +135,12 @@ static void LoadConstants (LoadState *S, Proto *f) {
       setivalue(o, LoadInteger(S));
       break;
     case LUA_TSHRSTR:
-    case LUA_TLNGSTR:
-      setsvalue2n(S->L, o, LoadString(S));
+    case LUA_TLNGSTR: {
+      TString *str = LoadString(S);
+      if (!str) error(S, "missing string constant in");
+      setsvalue2n(S->L, o, str);
       break;
+    }
     default:
       lua_assert(0);
     }
@@ -212,9 +215,9 @@ static void LoadFunction (LoadState *S, Proto *f, TString *psource) {
 }
 
 
-static void checkliteral (LoadState *S, const char *s, const char *msg) {
+static void checkliteral (LoadState *S, const char *s, size_t len, const char *msg) {
   char buff[sizeof(LUA_SIGNATURE) + sizeof(LUAC_DATA)]; /* larger than both */
-  size_t len = strlen(s);
+  if (len > sizeof(buff)) error(S, msg);
   LoadVector(S, buff, len);
   if (memcmp(s, buff, len) != 0)
     error(S, msg);
@@ -230,12 +233,12 @@ static void fchecksize (LoadState *S, size_t size, const char *tname) {
 #define checksize(S,t)	fchecksize(S,sizeof(t),#t)
 
 static void checkHeader (LoadState *S) {
-  checkliteral(S, LUA_SIGNATURE + 1, "not a");  /* 1st char already checked */
+  checkliteral(S, LUA_SIGNATURE + 1, sizeof(LUA_SIGNATURE) - 2, "not a");  /* 1st char already checked */
   if (LoadByte(S) != LUAC_VERSION)
     error(S, "version mismatch in");
   if (LoadByte(S) != LUAC_FORMAT)
     error(S, "format mismatch in");
-  checkliteral(S, LUAC_DATA, "corrupted");
+  checkliteral(S, LUAC_DATA, sizeof(LUAC_DATA) - 1, "corrupted");
   checksize(S, int);
   checksize(S, size_t);
   checksize(S, Instruction);

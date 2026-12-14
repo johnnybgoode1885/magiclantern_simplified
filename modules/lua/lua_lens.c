@@ -173,7 +173,11 @@ static int luaCB_lens_autofocus(lua_State * L)
     }
     else
     {
-        lens_setup_af(AF_ENABLE);
+        if (lens_setup_af(AF_ENABLE) < 0)
+        {
+            lens_cleanup_af();
+            goto error;
+        }
         module_send_keypress(MODULE_KEY_PRESS_HALFSHUTTER);
     }
 
