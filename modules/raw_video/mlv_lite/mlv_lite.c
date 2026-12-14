@@ -134,6 +134,7 @@ static CONFIG_INT("raw.5d4.write_live", raw_5d4_write_live, 1);
 static CONFIG_INT("raw.5d4.card", raw_5d4_card, 0);
 /* 5D4: centered crop saved from each 4K frame (0 = full), and 12.5 fps. */
 static CONFIG_INT("raw.5d4.area", raw_5d4_area, 0);
+static CONFIG_INT("raw.5d4.lj_area", raw_5d4_lj_area, 0);
 static CONFIG_INT("raw.5d4.half_rate", raw_5d4_half_rate, 0);
 static CONFIG_INT("raw.5d4.lossless", raw_5d4_lossless, 0);
 
@@ -183,7 +184,9 @@ static CONFIG_INT("raw.output_format", output_format, 3);
 #define OUTPUT_14BIT_LOSSLESS 3
 #define OUTPUT_12BIT_LOSSLESS 4
 #define OUTPUT_AUTO_BIT_LOSSLESS 5
-#define OUTPUT_COMPRESSION (output_format>2)
+/* 5D4 uses its own LJ92 path. A restored config must never select
+ * the generic backend that writes legacy C0F registers. */
+#define OUTPUT_COMPRESSION (!cam_5d4 && output_format > 2)
 
 /* container BPP (variable for uncompressed, always 14 for lossless JPEG) */
 static const int bpp_container[] = { 14, 12, 10, 14, 14, 14, 14, 14, 14 };
@@ -1011,28 +1014,6 @@ static void measure_compression_ratio()
 
 static int setup_buffers();
 
-static int raw_menu_geometry(int *width, int *height)
-{
-    int w = raw_info.width;
-    int h = raw_info.height;
-    if (w < 320 || h < 160 || raw_info.pitch != w * 14 / 8)
-        return 0;
-
-    int aspect = COERCE(aspect_ratio_index, 0, COUNT(aspect_ratio_presets_num) - 1);
-    *width = w;
-    *height = calc_res_y(w, h, aspect_ratio_presets_num[aspect],
-                         aspect_ratio_presets_den[aspect], 1.0f);
-    return *height > 0;
-}
-
-static int show_5d4_raw_geometry(struct menu_display_info *info)
-{
-    if (!cam_5d4)
-        return 0;
-    MENU_SET_VALUE("4104x2166");
-    return 1;
-}
-
 static EXCLUDES(settings_sem)
 void refresh_raw_settings(int force)
 {
@@ -1139,11 +1120,6 @@ static MENU_UPDATE_FUNC(resolution_update)
         return;
     }
     
-    if (show_5d4_raw_geometry(info))
-    {
-        MENU_SET_HELP("Uses the full RAW buffer width. Change Canon's movie mode to change it.");
-        return;
-    }
     refresh_raw_settings(1);
 
     MENU_SET_VALUE("%dx%d", res_x, res_y);
@@ -1223,18 +1199,6 @@ static MENU_UPDATE_FUNC(aspect_ratio_update)
         return;
     }
 
-    if (cam_5d4 && RAW_IS_IDLE)
-    {
-        int width, height;
-        if (raw_menu_geometry(&width, &height))
-        {
-            MENU_SET_VALUE("%s", aspect_ratio_choices[COERCE(aspect_ratio_index, 0, COUNT(aspect_ratio_choices) - 1)]);
-            MENU_SET_HELP("Estimated frame: %dx%d, including uncalibrated sensor margins.", width, height);
-        }
-        else
-            MENU_SET_VALUE("Waiting for RAW");
-        return;
-    }
     refresh_raw_settings(0);
 
     int num = aspect_ratio_presets_num[aspect_ratio_index];
@@ -4738,6 +4702,9 @@ static unsigned int raw_rec_init()
 
     if (cam_5d4)
     {
+        mlv_lite_5d4_resolution(&raw_video_menu->children[0], &raw_video_menu->children[1],
+                                &raw_5d4_area, &raw_5d4_lj_area);
+        raw_video_menu->children[2].shidden = 1; /* 4K is RAW12, 1080p has its own format menu */
         raw_video_menu->children[2].max = 0;
         output_format = 0;
         raw_video_menu->children[3].shidden = 1;
@@ -4746,7 +4713,7 @@ static unsigned int raw_rec_init()
     menu_add("Movie", raw_video_menu, COUNT(raw_video_menu));
     if (cam_5d4)
         mlv_lite_5d4_init((volatile int *)&raw_video_enabled, &raw_5d4_buffers, &raw_5d4_write_live,
-                          &raw_5d4_card, &raw_5d4_area, &raw_5d4_half_rate, &raw_5d4_lossless);
+                          &raw_5d4_card, &raw_5d4_half_rate, &raw_5d4_lossless);
 
     /* hack: force proper alignment in menu */
     raw_video_menu->children->parent_menu->split_pos = 15;
@@ -4754,7 +4721,7 @@ static unsigned int raw_rec_init()
     lvinfo_add_items(info_items, COUNT(info_items));
 
     /* some cards may like this */
-    if (warm_up)
+    if (warm_up > 0 && warm_up <= 7)
     {
         NotifyBox(100000, "Card warming up...");
         char warmup_filename[100];
@@ -4762,7 +4729,23 @@ static unsigned int raw_rec_init()
         FILE* f = FIO_CreateFile(warmup_filename);
         if (f)
         {
-            FIO_WriteFile(f, (void*)0x40000000, 8*1024*1024 * (1 << warm_up));
+            if (cam_5d4)
+            {
+                /* Avoid reading up to 1 GiB from Canon RAM at startup. */
+                const int chunk = 1024 * 1024;
+                void *buf = fio_malloc(chunk);
+                if (buf)
+                {
+                    memset(buf, 0, chunk);
+                    for (int i = 0; i < (8 << warm_up); i++)
+                        if (FIO_WriteFile(f, buf, chunk) != chunk) break;
+                    fio_free(buf);
+                }
+            }
+            else
+            {
+                FIO_WriteFile(f, (void*)0x40000000, 8*1024*1024 * (1 << warm_up));
+            }
             FIO_CloseFile(f);
             FIO_RemoveFile(warmup_filename);
         }
@@ -4808,6 +4791,7 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(raw_5d4_write_live)
     MODULE_CONFIG(raw_5d4_card)
     MODULE_CONFIG(raw_5d4_area)
+    MODULE_CONFIG(raw_5d4_lj_area)
     MODULE_CONFIG(raw_5d4_half_rate)
     MODULE_CONFIG(raw_5d4_lossless)
     MODULE_CONFIG(resolution_index_x)
