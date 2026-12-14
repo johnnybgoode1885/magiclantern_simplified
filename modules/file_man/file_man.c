@@ -250,6 +250,7 @@ static bool ordered_file_entries(struct file_entry *a, struct file_entry *b)
 
 static void build_file_menu()
 {
+    if (!file_entries) return;
     int start_time = get_ms_clock();
 
     // Mergesort on a linked list
@@ -321,6 +322,7 @@ static void build_file_menu()
             p = q;
         }
 
+        if (!tail) return;
         tail->next = NULL;
 
         length *= 2;
@@ -331,6 +333,18 @@ static void build_file_menu()
 
     // Compacts all the independently allocated menu_entry structures into a single array
     struct menu_entry *compacted = malloc(count * sizeof(struct menu_entry));
+    if (!compacted)
+    {
+        /* No entries have been published or compacted yet. */
+        while (file_entries)
+        {
+            struct file_entry *next = file_entries->next;
+            free(file_entries->menu_entry);
+            free(file_entries);
+            file_entries = next;
+        }
+        return;
+    }
     struct menu_entry *ptr = compacted;
 
     for (struct file_entry *fe = file_entries; fe; fe = fe->next) {
