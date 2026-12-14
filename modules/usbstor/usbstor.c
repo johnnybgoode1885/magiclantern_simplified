@@ -1,5 +1,7 @@
 #include "dryos.h"
+#ifndef USB_COMBINED
 #include "module.h"
+#endif
 #include "ptp.h"
 #include "fio-ml.h"
 #include "mem.h"
@@ -26,6 +28,25 @@ static int registered;
 static volatile int busy;
 static char current_path[120];
 
+#ifdef USB_COMBINED
+#include "../usbplus/service.h"
+#define send_all usb_send_buffer
+/* Optional 1 MiB read window, allocated once for the mounted session.
+ * The original 64 KiB command retains its wire format and fallback. */
+#define USBSTOR_WINDOW (1024u * 1024)
+static uint8_t *read_window;
+static int disk_lease;
+#include "msc/camera.h"
+void usb_files_release(void)
+{
+    disk_lease = 0;
+    image_close();
+    if (read_window) fio_free(read_window);
+    read_window = NULL;
+    current_path[0] = 0;
+}
+void usb_files_forget(void) { current_path[0] = 0; }
+#else
 static int send_all(struct ptp_context *context, void *data, unsigned int size)
 {
     unsigned int offset = 0;
@@ -44,6 +65,8 @@ static int send_all(struct ptp_context *context, void *data, unsigned int size)
     return 1;
 }
 
+#endif
+
 static int path_ok(const uint8_t *text, int length)
 {
     int i;
@@ -53,19 +76,25 @@ static int path_ok(const uint8_t *text, int length)
         return 0;
     if (length > 2 && text[2] != '/')
         return 0;
-    for (i = 0; i < length; i++)
+    /* Root is A:, B:, A:/ or B:/. Never accept a drive change,
+     * relative components, DOS aliases such as "name. " or wildcards. */
+    for (i = 3; i < length; i++)
     {
-        if (text[i] < 0x20 || text[i] >= 0x7f || text[i] == '\\')
+        uint8_t c = text[i];
+        if (c < 0x20 || c >= 0x7f || c == '\\' || c == ':' || c == '*' ||
+            c == '?' || c == '"' || c == '<' || c == '>' || c == '|')
             return 0;
-        if (i + 1 < length && text[i] == '.' && text[i + 1] == '.')
+        if (c == '/' && (text[i-1] == '/' || text[i-1] == '.' || text[i-1] == ' '))
             return 0;
     }
+    if (text[length-1] == '.' || text[length-1] == ' ')
+        return 0;
     return 1;
 }
 
 static void remember_path(const uint8_t *text, int length)
 {
-    if (length == 2)
+    if (length == 2 || (length == 3 && text[2] == '/'))
     {
         current_path[0] = (char)text[0];
         current_path[1] = ':';
@@ -93,16 +122,22 @@ static int join_child(char *out, unsigned int cap, const char *name)
     return 1;
 }
 
+static int discard_upload(struct ptp_context *context, int size);
+
 static int take_path(struct ptp_context *context)
 {
     uint8_t text[sizeof(current_path)];
     int size;
     int offset;
+    current_path[0] = 0; /* failed selection must not target the last file */
     if (!context->get_data_size || !context->recv_data)
         return 0;
     size = context->get_data_size(context->handle);
     if (size < 2 || size >= (int)sizeof(text))
+    {
+        if (size > 0 && size <= USBSTOR_CHUNK) discard_upload(context, size);
         return 0;
+    }
     for (offset = 0; offset < size; )
     {
         int part = size - offset;
@@ -125,7 +160,7 @@ static int stat_path(struct ptp_msg *response)
     uint32_t size = 0;
     if (!current_path[0])
         return 0;
-    if (!FIO_GetFileSize(current_path, &size))
+    if (current_path[3] && !FIO_GetFileSize(current_path, &size))
     {
         response->param_count = 3;
         response->param[0] = size;
@@ -151,7 +186,7 @@ static int stat_path(struct ptp_msg *response)
     return 1;
 }
 
-static int list_path(struct ptp_context *context, struct ptp_msg *response)
+static int list_path(struct ptp_context *context, struct ptp_msg *response, uint32_t skip)
 {
     uint8_t *buf;
     struct fio_file *entry;
@@ -189,11 +224,17 @@ static int list_path(struct ptp_context *context, struct ptp_msg *response)
         uint32_t size = 0;
         uint32_t stamp;
         uint8_t kind;
-        while (nlen < 100 && info.name[nlen])
+        while (nlen < sizeof(info.name) && info.name[nlen])
             nlen++;
-        if (!nlen || nlen == 100 ||
+        if (!nlen || nlen == sizeof(info.name) ||
             (info.name[0] == '.' && (nlen == 1 || (nlen == 2 && info.name[1] == '.'))))
         {
+            more = FIO_FindNextEx(dirent, entry) == 0;
+            continue;
+        }
+        if (skip)
+        {
+            skip--;
             more = FIO_FindNextEx(dirent, entry) == 0;
             continue;
         }
@@ -243,32 +284,32 @@ static int read_path(struct ptp_context *context, struct ptp_msg *response, uint
     int got;
     if (!current_path[0] || !context->send_data)
         return 0;
-    if (index > 0xffffffffu / USBSTOR_CHUNK)
+    unsigned step = USBSTOR_CHUNK;
+    uint8_t *window = NULL;
+#ifdef USB_COMBINED
+    if ((cmd >> 28) == 4)
+    {
+        if (!read_window) return 0;
+        window = read_window;
+        step = USBSTOR_WINDOW;
+    }
+#endif
+    if (index > 0xffffffffu / step)
         return 0;
-    offset = index * USBSTOR_CHUNK;
+    offset = index * step;
     if (FIO_GetFileSize(current_path, &size) || offset >= size)
         return 0;
     count = size - offset;
-    if (count > USBSTOR_CHUNK)
-        count = USBSTOR_CHUNK;
-    buf = fio_malloc(count);
-    if (!buf)
-        return 0;
+    if (count > step) count = step;
+    buf = window ? window : fio_malloc(count);
+    if (!buf) return 0;
     file = FIO_OpenFile(current_path, O_RDONLY | O_SYNC);
-    if (!file)
-    {
-        fio_free(buf);
-        return 0;
-    }
-    got = FIO_SeekSkipFile(file, offset, SEEK_SET) == (int64_t)offset &&
+    got = file && FIO_SeekSkipFile(file, offset, SEEK_SET) == (int64_t)offset &&
           FIO_ReadFile(file, buf, count) == (int)count;
-    FIO_CloseFile(file);
-    if (!got || !send_all(context, buf, count))
-    {
-        fio_free(buf);
-        return 0;
-    }
-    fio_free(buf);
+    if (file) FIO_CloseFile(file);
+    int sent = got && send_all(context, buf, count);
+    if (!window) fio_free(buf);
+    if (!sent) return 0;
     response->param_count = 2;
     response->param[0] = count;
     response->param[1] = size;
@@ -329,6 +370,36 @@ static int path_is_dir(void)
     return 1;
 }
 
+/* Canon FIO_RemoveFile cannot remove an empty directory on 5D4.133.
+ * Use the separate, nonrecursive rmdir entry verified by usbclean v2.
+ * Never route a failed directory check to the regular unlink operation. */
+static int remove_directory(void)
+{
+    if (card_root()) return 0;
+    struct fio_file *entry=alloc_fio_file();
+    if (!entry) return 0;
+    struct fio_dirent *dir=FIO_FindFirstEx(current_path,entry);
+    if (IS_ERROR(dir)) { free(entry); return 0; }
+    int empty=1;
+    do {
+        struct file_info info=convert_fio_file_info(entry);
+        const char *s=info.name;
+        if (!s[0]) continue;
+        if (s[0]!='.' || (s[1] && (s[1]!='.' || s[2]))) { empty=0; break; }
+    } while (!FIO_FindNextEx(dir,entry));
+    FIO_FindClose(dir);
+    free(entry);
+    if (!empty) return 0;
+#ifdef __arm__
+    if (*(volatile uint16_t *)0xfe4946a2!=0xb5f8 ||
+        *(volatile uint16_t *)0xfe4946a4!=0x4604) return 0;
+    int (*remove_empty)(const char *)=(void *)0xfe4946a3;
+    return remove_empty(current_path)==0;
+#else
+    return rmdir(current_path)==0;
+#endif
+}
+
 static int make_dir(void)
 {
     uint32_t size;
@@ -339,12 +410,16 @@ static int make_dir(void)
     return FIO_CreateDirectory(current_path) == 0;
 }
 
-static int create_file(void)
+static int create_file(int truncate)
 {
     FILE *file;
+    uint32_t size;
     if (card_root() || path_is_dir())
         return 0;
-    FIO_RemoveFile(current_path);
+    /* FIO_CreateFile first unlinks an existing path. Only allow that
+     * destructive behavior for an explicit request to truncate to zero. */
+    if ((!FIO_GetFileSize(current_path, &size)) != truncate)
+        return 0;
     file = FIO_CreateFile(current_path);
     if (!file)
         return 0;
@@ -360,23 +435,34 @@ static int write_file(struct ptp_context *context)
     uint8_t *buf;
     FILE *file;
     int ok = 0;
-    if (!context->get_data_size || !context->recv_data || card_root())
+    if (!context->get_data_size || !context->recv_data)
         return 0;
     size = context->get_data_size(context->handle);
-    if (size < 4 || size > (int)USBSTOR_CHUNK + 4)
-        return size > 0 ? discard_upload(context, size) && 0 : 0;
+    if (card_root() || size < 4 || size > (int)USBSTOR_CHUNK + 4)
+    {
+        if (size > 0 && size <= USBSTOR_CHUNK + 4) discard_upload(context, size);
+        return 0;
+    }
     buf = fio_malloc((unsigned int)size);
     if (!buf || !recv_exact(context, buf, size))
     {
         if (buf)
             fio_free(buf);
+        else
+            discard_upload(context, size);
         return 0;
     }
     memcpy(&offset, buf, 4);
     payload = size - 4;
+    /* Never silently replace an existing file after an open error. */
+    uint32_t existing;
+    if (offset > 0xffffffffu - (uint32_t)payload ||
+        FIO_GetFileSize(current_path, &existing) || offset > existing)
+    {
+        fio_free(buf);
+        return 0;
+    }
     file = FIO_OpenFile(current_path, O_RDWR | O_SYNC);
-    if (!file && offset == 0 && !path_is_dir())
-        file = FIO_CreateFile(current_path);
     if (file)
     {
         ok = (offset == 0 || FIO_SeekSkipFile(file, offset, SEEK_SET) == (int64_t)offset) &&
@@ -393,11 +479,14 @@ static int truncate_file(struct ptp_context *context)
     uint32_t size = 0;
     uint8_t raw[4];
     int n;
-    if (!context->get_data_size || !context->recv_data || card_root())
+    if (!context->get_data_size || !context->recv_data)
         return 0;
     n = context->get_data_size(context->handle);
-    if (n != 4)
-        return n > 0 ? discard_upload(context, n) && 0 : 0;
+    if (n != 4 || card_root())
+    {
+        if (n > 0 && n <= USBSTOR_CHUNK) discard_upload(context, n);
+        return 0;
+    }
     if (!recv_exact(context, raw, 4))
         return 0;
     memcpy(&length, raw, 4);
@@ -405,7 +494,43 @@ static int truncate_file(struct ptp_context *context)
         return 1;
     if (length != 0)
         return 0;
-    return create_file();
+    return create_file(1);
+}
+
+/* On this port FIO_RenameFile delegates to copy + erase. An early EOF
+ * must never turn into source deletion, so check sizes and compare the
+ * closed copy byte-for-byte first. Non-atomic, requires free space. */
+static int checked_move(const char *src, const char *dst, uint32_t size)
+{
+    uint8_t *scratch = fio_malloc(USBSTOR_CHUNK);
+    if (!scratch) return 0;
+    int ok = 1;
+    for (int check = 0; check < 2 && ok; check++)
+    {
+        FILE *a = FIO_OpenFile(src, O_RDONLY | O_SYNC);
+        FILE *b = !a ? NULL : check ? FIO_OpenFile(dst, O_RDONLY | O_SYNC) : FIO_CreateFile(dst);
+        ok = a && b;
+        uint32_t remaining = size;
+        while (remaining && ok)
+        {
+            unsigned n = remaining < USBSTOR_CHUNK / 2 ? remaining : USBSTOR_CHUNK / 2;
+            ok = FIO_ReadFile(a, scratch, n) == (int)n;
+            if (ok && check)
+                ok = FIO_ReadFile(b, scratch + USBSTOR_CHUNK / 2, n) == (int)n &&
+                     !memcmp(scratch, scratch + USBSTOR_CHUNK / 2, n);
+            else if (ok)
+                ok = FIO_WriteFile(b, scratch, n) == (int)n;
+            remaining -= n;
+        }
+        if (b) FIO_CloseFile(b);
+        if (a) FIO_CloseFile(a);
+        uint32_t src_size, dst_size;
+        ok = ok && !FIO_GetFileSize(src, &src_size) && src_size == size &&
+             !FIO_GetFileSize(dst, &dst_size) && dst_size == size;
+    }
+    fio_free(scratch);
+    /* Leave a partial destination for inspection after any media failure. */
+    return ok && FIO_RemoveFile(src) == 0;
 }
 
 static int rename_paths(struct ptp_context *context)
@@ -420,7 +545,10 @@ static int rename_paths(struct ptp_context *context)
         return 0;
     size = context->get_data_size(context->handle);
     if (size < 4 || size > (int)sizeof(buf))
-        return size > 0 ? discard_upload(context, size) && 0 : 0;
+    {
+        if (size > 0 && size <= USBSTOR_CHUNK) discard_upload(context, size);
+        return 0;
+    }
     if (!recv_exact(context, buf, size))
         return 0;
     slen = buf[0];
@@ -435,10 +563,61 @@ static int rename_paths(struct ptp_context *context)
     src[slen] = 0;
     memcpy(dst, buf + 2 + slen, dlen);
     dst[dlen] = 0;
-    if ((src[2] == '/' && src[3] == 0) || (dst[2] == '/' && dst[3] == 0))
+    /* Current 5D4 FIO_RenameFile can be implemented as copy + erase.
+     * Preserve existing destinations (including case aliases). */
+    if (slen <= 3 || dlen <= 3 || src[0] != dst[0] ||
+        src[slen-1] == '/' || dst[dlen-1] == '/') return 0;
+    uint32_t before, after;
+    if (FIO_GetFileSize(src, &before) || !FIO_GetFileSize(dst, &after))
         return 0;
-    return FIO_RenameFile(src, dst) == 0;
+    memcpy(current_path, dst, dlen + 1);
+    int is_dir = path_is_dir();
+    current_path[0] = 0;
+    return !is_dir && checked_move(src, dst, before);
 }
+
+#ifdef USB_COMBINED
+static void reject_upload(struct ptp_context *ctx, unsigned cmd)
+{
+    if ((cmd == 1 || cmd == USBSTOR_WRITE || cmd == USBSTOR_RENAME ||
+         cmd == USBSTOR_TRUNC || cmd == 0x34) && ctx->get_data_size && ctx->recv_data)
+    {
+        int n = ctx->get_data_size(ctx->handle);
+        if (n > 0 && n <= USBSTOR_CHUNK + 4) discard_upload(ctx, n);
+    }
+}
+
+static int disk_transfer(struct ptp_context *ctx, unsigned cmd, struct ptp_msg *r)
+{
+    int result;
+    if (cmd == 0x34 && ctx->get_data_size && ctx->recv_data)
+    {
+        int n = ctx->get_data_size(ctx->handle);
+        if (n < 1 || n > USBSTOR_CHUNK) { reject_upload(ctx, cmd); return 0; }
+        if (!recv_exact(ctx, read_window, n)) return 0;
+        result = bot_out(&camera_disk, read_window, n);
+    }
+    else if (cmd > 0x50000000 && cmd <= 0x50000000 + USBSTOR_CHUNK)
+    {
+        result = bot_in(&camera_disk, read_window, cmd - 0x50000000);
+        if (result > 0 && !send_all(ctx, read_window, result)) return 0;
+    }
+    else if (cmd == 0x35)
+    {
+        bot_reset(&camera_disk);
+        result = 0;
+    }
+    else
+    {
+        reject_upload(ctx, cmd);
+        return 0;
+    }
+    r->param[0] = (uint32_t)result;
+    r->param[1] = image_fault;
+    r->param_count = 2;
+    return 1;
+}
+#endif
 
 static int usbstor_handle(void *unused, struct ptp_context *context, uint32_t opcode,
                           uint32_t session, uint32_t transaction, uint32_t cmd)
@@ -457,32 +636,80 @@ static int usbstor_handle(void *unused, struct ptp_context *context, uint32_t op
         return 1;
     if (busy)
         return context->send_resp(context->handle, &response);
+#ifdef USB_COMBINED
+    int version = usb_files_enter(cmd);
+    if (!version)
+    {
+        /* A host may have already queued the data phase. */
+        reject_upload(context, cmd);
+        return context->send_resp(context->handle, &response);
+    }
+#endif
     busy = 1;
     if (cmd == 0)
     {
-        response.param_count = 2;
         response.param[0] = USBSTOR_MAGIC;
+#ifdef USB_COMBINED
+        response.param_count = 3;
+        response.param[1] = version;
+        response.param[2] = 1; /* explicit mount lease */
+#else
+        response.param_count = 2;
         response.param[1] = USBSTOR_VERSION;
+#endif
         ok = 1;
     }
+#ifdef USB_COMBINED
+    else if (cmd == 5 || cmd == 7)
+    {
+        usb_files_release();
+        disk_lease = cmd == 7;
+        read_window = fio_malloc(USBSTOR_WINDOW);
+        response.param_count = 2;
+        response.param[0] = version;
+        response.param[1] = read_window ? USBSTOR_WINDOW : USBSTOR_CHUNK;
+        ok = 1;
+    }
+    else if (cmd == 6)
+    {
+        usb_files_release();
+        ok = 1;
+    }
+    else if (disk_lease)
+    {
+        if (image_handle)
+            ok = disk_transfer(context, cmd, &response);
+        else if (cmd >= 0x30 && cmd <= 0x33)
+            ok = image_open(cmd, version, &response);
+        else reject_upload(context, cmd);
+    }
+    else if (cmd == 0x34)
+        reject_upload(context, cmd);
+    else if ((cmd >> 28) == 4)
+        ok = read_path(context, &response, cmd);
+#endif
     else if (cmd == 1)
         ok = take_path(context);
     else if (cmd == 4)
         ok = stat_path(&response);
-    else if (cmd == 2)
-        ok = list_path(context, &response);
+    else if (cmd == 2 || (cmd >> 28) == 2)
+        ok = list_path(context, &response, cmd == 2 ? 0 : cmd & 0x0fffffffu);
     else if ((cmd >> 28) == 3)
         ok = read_path(context, &response, cmd);
     else if (cmd == USBSTOR_WRITE)
         ok = write_file(context);
     else if (cmd == USBSTOR_CREATE)
-        ok = create_file();
+        ok = create_file(0);
     else if (cmd == USBSTOR_UNLINK)
-        ok = !card_root() && !path_is_dir() && FIO_RemoveFile(current_path) == 0;
+    {
+        uint32_t size;
+        ok = !card_root() && !FIO_GetFileSize(current_path, &size) &&
+             FIO_RemoveFile(current_path) == 0;
+    }
     else if (cmd == USBSTOR_MKDIR)
         ok = make_dir();
     else if (cmd == USBSTOR_RMDIR)
-        ok = !card_root() && path_is_dir() && FIO_RemoveFile(current_path) == 0;
+        ok = remove_directory();
     else if (cmd == USBSTOR_RENAME)
         ok = rename_paths(context);
     else if (cmd == USBSTOR_TRUNC)
@@ -491,6 +718,9 @@ static int usbstor_handle(void *unused, struct ptp_context *context, uint32_t op
         response.id = PTP_RC_OK;
     rc = context->send_resp(context->handle, &response);
     busy = 0;
+#ifdef USB_COMBINED
+    usb_files_leave();
+#endif
     return rc;
 }
 
@@ -503,6 +733,21 @@ static int register_usbstor(void)
     return registered;
 }
 
+#ifdef USB_COMBINED
+int usb_files_register(void) { return register_usbstor(); }
+
+int usb_files_remove(void)
+{
+    int (*handler)(void *, struct ptp_context *, uint32_t, uint32_t, uint32_t, uint32_t) = NULL;
+    if (busy) return 0;
+    if (registered && (ptp_5d4_find_operation(USBSTOR_OPCODE, &handler) != 0 ||
+        handler != usbstor_handle || ptp_5d4_remove_operation(USBSTOR_OPCODE, 0) != 0))
+        return 0;
+    registered = 0;
+    usb_files_release();
+    return 1;
+}
+#else
 static unsigned int usbstor_init(void)
 {
     if (!is_camera("5D4", "1.3.3"))
@@ -530,3 +775,5 @@ MODULE_INFO_START()
     MODULE_INIT(usbstor_init)
     MODULE_DEINIT(usbstor_deinit)
 MODULE_INFO_END()
+
+#endif
