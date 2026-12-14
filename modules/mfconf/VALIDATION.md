@@ -47,11 +47,11 @@ no lens data, so no focal length / aperture chooser is needed.
 - **Not verified on hardware:** the pActive address in Live View, its pixel
   format (assumed UYVY 4:2:2 like other ML cameras), and width/height.
 
-The ML core's own `YUV422_LV_BUFFER_DISPLAY_ADDR` for 5D4 is 0, so
-`get_yuv422_vram()` returns NULL and ML focus peaking/zebras cannot see the
-image either. The module reads the VRAMCTRL pointer itself and only falls
-back to the core buffer when that fails. A frozen-buffer check reports
-"no LV image" if the samples do not change for ~2 s.
+The 5D4 path now uses the core's completed Imac1 descriptor. The older
+VRAMCTRL observations above are historical. The source menu reports the
+last observation because sampling stops while the menu is open. Test in
+idle movie Live View at FHD25 or 4K25 on the internal LCD. The 4K layout
+still needs a pixel format check on hardware.
 
 ## Tests run
 
