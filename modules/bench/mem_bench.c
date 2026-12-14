@@ -115,7 +115,7 @@ static void mem_benchmark_run(char *msg, int *y, int bufsize,
     bmp_fill(COLOR_BLACK, 0, 0, 720, font_large.height);
     bmp_printf(FONT_LARGE, 0, 0, "%s", msg);
 
-    uint32_t speeds[2];
+    uint32_t speeds[2] = {0};
 
     for (int display = 1; display >= 0; display--)
     {
@@ -166,6 +166,7 @@ static void mem_benchmark_run(char *msg, int *y, int bufsize,
         uint64_t dt = t1 - t0;
 
         info_led_off();
+        if (!dt) continue;
 
         /* units: KB/s */
         // float cast is to avoid int overflow, which can happen even with uint64_t

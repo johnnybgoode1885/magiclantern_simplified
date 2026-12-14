@@ -173,6 +173,21 @@ static void mem_perf_test(uint32_t address)
     canon_gui_enable_front_buffer(1);
 }
 
+static void mem_perf_ram(int cached)
+{
+    if (!is_camera("5D4", "1.3.3"))
+    {
+        mem_perf_test(cached ? 0x00100000 : 0x40100000);
+        return;
+    }
+    /* Largest sweep is 256 KiB. Never sample an arbitrary Canon buffer. */
+    void *buf = fio_malloc(262144);
+    if (!buf) return;
+    memset(buf, 0x5a, 262144);
+    mem_perf_test((uintptr_t)(cached ? CACHEABLE(buf) : UNCACHEABLE(buf)));
+    fio_free(buf);
+}
+
 static void mem_perf_test_cached()
 {
     /* run these tests only in PLAY mode
@@ -180,18 +195,18 @@ static void mem_perf_test_cached()
      * and they are not very short - enough to disrupt LiveView)
      */
     enter_play_mode();
-    mem_perf_test(0x00100000);
+    mem_perf_ram(1);
 }
 
 static void mem_perf_test_uncached()
 {
     enter_play_mode();
-    mem_perf_test(0x40100000);
+    mem_perf_ram(0);
 }
 
 static void mem_perf_test_rom()
 {
     enter_play_mode();
-    mem_perf_test(0xFF010000);
+    mem_perf_test(is_camera("5D4", "1.3.3") ? 0xFE0A0000 : 0xFF010000);
 }
 #endif
