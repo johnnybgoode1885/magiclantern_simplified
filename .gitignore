@@ -79,3 +79,35 @@ developer_guide/developer_guide.html
 developer_guide/developer_guide.pdf
 
 syntax: regexp
+
+# Private 5D4 work and capture artifacts
+/doc/5d4-research/
+/doc/5D4-SHOOT04.md
+/platform/5D4.133/TODO.md
+/platform/5D4.133/RAW-sampling.md
+/platform/5D4.133/boot-timing.md
+/modules/encprobe/RUN.md
+/modules/encprobe/*_blob.h
+/modules/encprobe/prebuilt/
+/.encprobe_tmp/
+/_bmad/
+/_bmad-output/
+/before.json
+/after*.json
+/tools/build/
+*.bundle
+*.bak
+*.mo
+*.o
+*.[Dd][Aa][Tt]
+*.[Mm][Ll][Vv]
+*.[Mm][Oo][Vv]
+*.[Mm][Pp]4
+*.[Rr][Aa][Ww]
+*.[Cc][Rr][23]
+*.[Dd][Nn][Gg]
+*.[Jj][Pp][Gg]
+*.[Jj][Pp][Ee][Gg]
+*.[Ww][Aa][Vv]
+*.[Ff][Ii][Rr]
+*.[Zz][Ii][Pp]
