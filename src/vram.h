@@ -108,6 +108,7 @@ void guess_fastrefresh_direction();
 void* get_fastrefresh_422_buf();
 
 struct vram_info * get_yuv422_vram();
+void *get_lcd_422_buf(void);
 struct vram_info * get_yuv422_hd_vram();
 void display_filter_get_buffers(uint32_t** src_buf, uint32_t** dst_buf);
 int display_filter_enabled();

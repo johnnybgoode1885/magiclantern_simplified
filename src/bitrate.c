@@ -14,6 +14,28 @@
 #include "zebra.h"
 #include "lvinfo.h"
 
+#ifdef CONFIG_5D4
+#include "platform/live_buffers.h"
+
+int movie_5d4_frames(void)
+{
+    struct movie_5d4_stats s;
+    return RECORDING_H264_STARTED && movie_5d4_read(&s) ? (int)s.frames : 0;
+}
+
+unsigned int movie_5d4_bytes_low(void)
+{
+    struct movie_5d4_stats s;
+    return RECORDING_H264_STARTED && movie_5d4_read(&s) ? (uint32_t)s.bytes : 0;
+}
+
+int movie_5d4_usage(void)
+{
+    struct movie_5d4_stats s;
+    return RECORDING_H264_STARTED && movie_5d4_read(&s) ? (int)s.usage : -1;
+}
+#endif
+
 //----------------begin qscale-----------------
 static CONFIG_INT( "h264.qscale", qscale_neg, 8 );
 static CONFIG_INT( "h264.bitrate-mode", bitrate_mode, 1 ); // off, CBR, VBR
@@ -395,12 +417,29 @@ void time_indicator_show()
 
 static void measure_bitrate() // called once / second
 {
+#ifdef CONFIG_5D4
+    static uint64_t previous;
+    struct movie_5d4_stats stats;
+    if (!RECORDING_H264_STARTED || !movie_5d4_read(&stats))
+    {
+        previous = 0;
+        measured_bitrate = movie_bytes_written_32k = 0;
+        return;
+    }
+    /* The file size resets at a split and can cross 4 GiB on exFAT. */
+    uint64_t delta = previous && movie_elapsed_time_01s > 10 && stats.bytes >= previous
+                   ? stats.bytes - previous : 0;
+    previous = stats.bytes;
+    movie_bytes_written_32k = stats.bytes >> 15;
+    measured_bitrate = delta >> 17;
+#else
     static uint32_t prev_bytes_written = 0;
     uint32_t bytes_written = MVR_BYTES_WRITTEN;
     int bytes_delta = (((int)(bytes_written >> 1)) - ((int)(prev_bytes_written >> 1))) << 1;
     prev_bytes_written = bytes_written;
     movie_bytes_written_32k = bytes_written >> 15;
     measured_bitrate = (ABS(bytes_delta) / 1024) * 8 / 1024;
+#endif
 }
 
 /*static void
@@ -429,6 +468,7 @@ static LVINFO_UPDATE_FUNC(time_indicator_update)
     if (RECORDING_H264 && !gui_menu_shown() )
     {
 
+    if (movie_bytes_written_32k <= 0) return;
     // time until filling the card
     // in "movie_elapsed_time_01s" seconds, the camera saved "movie_bytes_written_32k"x32kbytes, and there are left "free_space_32k"x32kbytes
     int time_cardfill = movie_elapsed_time_01s * get_free_space_32k(get_shooting_card()) / movie_bytes_written_32k / 10;
@@ -464,7 +504,11 @@ int is_mvr_buffer_almost_full()
         return 1;
     // 2
 
+#ifdef CONFIG_5D4
+    if (MVR_BUFFER_USAGE > buffer_warning_level)
+#else
     if (MVR_BUFFER_USAGE > (unsigned int)buffer_warning_level)
+#endif
         warning = 1;
 
     return warning;
@@ -478,7 +522,9 @@ void show_mvr_buffer_status()
     if (warning) warning--;
     if (RECORDING_H264 && get_global_draw() && !gui_menu_shown())
     {
-        bmp_printf(fnt, os.x_max - 131, buffer_indic_y, "%3d%%", MVR_BUFFER_USAGE);
+        int usage = MVR_BUFFER_USAGE;
+        if (usage >= 0)
+            bmp_printf(fnt, os.x_max - 131, buffer_indic_y, "%3d%%", usage);
     }
 }
 

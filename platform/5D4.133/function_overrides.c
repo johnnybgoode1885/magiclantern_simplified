@@ -5,7 +5,8 @@
 #include <consts.h>
 #include <lens.h>
 #include <tasks.h>
-#include <edmac.h>
+#include "platform/edmac_geometry.h"
+#include "platform/live_buffers.h"
 #include <patch.h>
 #include <timer.h>
 #include <propvalues.h>
@@ -508,141 +509,82 @@ void raw_5d4_redirect_finish_pair(uint32_t result[12])
     }
 }
 
-// fake WINSYS_BMP_DIRTY_BIT_NEG
-int winsys_bmp_dirty_bit_neg = 0;
+#include "platform/port_helpers.h"
 
 void LoadCalendarFromRTC(struct tm *tm)
 {
-    // differs from D78, one arg is missing
+    /* FE5F432E and FE5F4424 supply four arguments and a 40-byte tm. */
     _LoadCalendarFromRTC(tm, 0, 0, 16);
 }
 
-// Partition tables stuff. Copied from 750D.  The parsing logic
-// does exist in 5D4, but the specific function we want no longer exists.
-struct chs_entry
+void fsuDecodePartitionTable(void *entry, struct partition_table *out)
 {
-  uint8_t head;
-  uint8_t sector; //sector + cyl_msb
-  uint8_t cyl_lsb;
-}__attribute__((packed));
-
-struct partition
-{
-  uint8_t  state;
-  struct chs_entry start;
-  uint8_t  type;
-  struct chs_entry end;
-  uint32_t start_sector;
-  uint32_t size;
-}__attribute__((aligned,packed));
-
-struct partition_table
-{
-    uint8_t  state; // 0x80 = bootable
-    uint8_t  start_head;
-    uint16_t start_cylinder_sector;
-    uint8_t  type;
-    uint8_t  end_head;
-    uint16_t end_cylinder_sector;
-    uint32_t sectors_before_partition;
-    uint32_t sectors_in_partition;
-}__attribute__((packed));
-
-extern int uart_printf(const char * fmt, ...);
-void fsuDecodePartitionTable(void * partIn, struct partition_table * pTable){
-    struct partition * part = (struct partition *) partIn;
-    pTable->state      = part->state;
-    pTable->type       = part->type;
-    pTable->start_head = part->start.head;
-    pTable->end_head   = part->end.head;
-    pTable->sectors_before_partition = part->start_sector;
-    pTable->sectors_in_partition     = part->size;
-
-    //tricky bits - TBD
-    pTable->start_cylinder_sector = 0;
-    pTable->end_cylinder_sector   = 0;
-
-    uart_printf("Bootflag: %02x\n", pTable->state);
-    uart_printf("Type: %02x\n", pTable->type);
-    uart_printf("Head start: %02x end %02x\n", pTable->start_head, pTable->end_head);
-    uart_printf("Sector start: %08x size %08x\n", pTable->sectors_before_partition, pTable->sectors_in_partition);
-    uart_printf("CS: Start %04x End %04x\n", pTable->start_cylinder_sector, pTable->end_cylinder_sector);
+    partition_5d4_decode(entry, out);
 }
 
-extern struct task* first_task;
-int get_task_info_by_id(int unknown_flag, int task_id, void *task_attr)
+extern unsigned int task_max;
+int get_task_info_by_id(int exact, int task_id, void *task_attr)
 {
-    // task_id is something like two u16s concatenated.  The flag argument,
-    // present on D45 but not on D678 allows controlling if the task info request
-    // uses the whole thing, or only the low half.
-    //
-    // ML calls with this set to 1, meaning task_id is used as is,
-    // if 0, the high half is masked out first.
-    //
-    // D678 doesn't have the 1 option, we use the low half as index
-    // to find the full value.
-    struct task *task = first_task + (task_id & 0xffff);
-    return _get_task_info_by_id(task->taskId, task_attr);
+    int index = task_5d4_index(task_id, task_max);
+    if (!first_task || !task_attr || index < 0) return -1;
+    struct task *task = &first_task[index];
+    uint32_t id = task->taskId;
+    if (task->self != task || !task_5d4_matches(task_id, id, exact)) return -1;
+    return _get_task_info_by_id(id, task_attr);
 }
 
-void SetEDmac(unsigned int channel, void *address, struct edmac_info *ptr, int flags)
+volatile unsigned int rejected_5d4_reg, rejected_5d4_writes, rejected_5d4_dma;
+volatile int rejected_5d4_bpp, rejected_5d4_gain;
+
+extern void canon_edmac_address_now(unsigned channel, void *address);
+extern void canon_edmac_geometry_now(unsigned channel, const struct edmac_info *info);
+extern void canon_edmac_flags_now(unsigned channel, unsigned flags);
+
+/* Like SetEDmac on other ports, the caller owns the channel and buffer.
+ * No route, start or interrupt changes. Check the complete transfer envelope
+ * before the first write. Never pass legacy D4/D5 flags to Canon. */
+void SetEDmac(unsigned channel, void *address, struct edmac_info *ptr, int flags)
 {
+    const uint32_t (*table)[2] = (const uint32_t (*)[2])0xfeb82484;
+    if (!ptr || ((uintptr_t)ptr & 3) || channel >= 50 || !LV_NON_PAUSED ||
+        ml_shutdown_requested || RECORDING_H264_STARTED || RECORDING_CUSTOM)
+        goto rejected;
+
+    struct edmac_info info = *ptr;
+    if (!edmac_5d4_valid(table[channel][1], flags, (uintptr_t)address, &info))
+        goto rejected;
+
+    uint32_t irq = cli();
+    if (!MEM(0x9fe8) || edmac_get_state(channel) != 0)
+    {
+        sei(irq);
+        goto rejected;
+    }
+    canon_edmac_flags_now(channel, flags);
+    canon_edmac_address_now(channel, address);
+    canon_edmac_geometry_now(channel, &info);
+    sei(irq);
     return;
-}
-
-void ConnectWriteEDmac(unsigned int channel, unsigned int where)
-{
-    return;
-}
-
-void ConnectReadEDmac(unsigned int channel, unsigned int where)
-{
-    return;
-}
-
-void StartEDmac(unsigned int channel, int flags)
-{
-    return;
-}
-
-void AbortEDmac(unsigned int channel)
-{
-    return;
-}
-
-void RegisterEDmacCompleteCBR(int channel, void (*cbr)(void*), void* cbr_ctx)
-{
-    return;
-}
-
-void UnregisterEDmacCompleteCBR(int channel)
-{
-    return;
-}
-
-void RegisterEDmacAbortCBR(int channel, void (*cbr)(void*), void* cbr_ctx)
-{
-    return;
-}
-
-void UnregisterEDmacAbortCBR(int channel)
-{
-    return;
-}
-
-void RegisterEDmacPopCBR(int channel, void (*cbr)(void*), void* cbr_ctx)
-{
-    return;
-}
-
-void UnregisterEDmacPopCBR(int channel)
-{
-    return;
+rejected:
+    rejected_5d4_dma++;
 }
 
 void _EngDrvOut(uint32_t reg, uint32_t value)
 {
-    return;
+    if (engio_5d4_single(reg, value))
+    {
+        uint32_t list[] = {reg, value, 0xffffffff, 0xffffffff};
+        engio_write(list);
+        return;
+    }
+    if (LV_NON_PAUSED && !ml_shutdown_requested && NOT_RECORDING &&
+        raw_mode_5d4_pair(reg, value))
+    {
+        uint32_t list[] = {reg, value, 0xffffffff, 0xffffffff};
+        if (_engio_write(list) == 1) return;
+    }
+    rejected_5d4_reg = reg;
+    rejected_5d4_writes++;
 }
 
 void *dma_memcpy(void *dest, void *srce, size_t n)
@@ -651,47 +593,7 @@ void *dma_memcpy(void *dest, void *srce, size_t n)
     return memcpy(dest, srce, n);
 }
 
-void edmac_memcpy_res_lock()
-{
-}
-
-void edmac_memcpy_res_unlock()
-{
-}
-
-void *edmac_copy_rectangle_cbr_start(void *dst, void *src,
-                                     int src_width, int src_x, int src_y,
-                                     int dst_width, int dst_x, int dst_y,
-                                     int w, int h,
-                                     void (*cbr_r)(void *), void (*cbr_w)(void *), void *cbr_ctx)
-{
-    if ((src == NULL) || (dst == NULL))
-    {
-        ASSERT(0);
-        return NULL;
-    }
-
-    // The 5D4 recorder supplies contiguous, full-width rows.
-    if (src_width != dst_width || dst_width != w)
-        return NULL;
-
-    if (src_x != 0 || dst_x != 0)
-        return NULL;
-
-    dma_memcpy(dst + (dst_y * dst_width),
-               src + (src_y * src_width),
-               w * h);
-
-    cbr_w(NULL);
-    return dst;
-}
-
-void edmac_copy_rectangle_adv_cleanup()
-{
-}
-
-uint32_t edmac_read_chan = 0x6;  // dummy, unused when dma_memcpy is used
-uint32_t edmac_write_chan = 0x6; // dummy, unused when dma_memcpy is used
+#include "edmac_cpu.inc"
 
 // DIGIC 6 does not use cache-lockdown hooks (patch_cache.c is D45-only),
 // but modules like crop_rec reference patch_hook_function.

@@ -111,7 +111,12 @@ void ml_gui_main_task()
     void* funcs[GMT_NFUNCS];
     memcpy(funcs, (void*)GMT_FUNCTABLE, 4*GMT_NFUNCS);
 
+    boot_mark("GUI task running", "");
     gui_init_end(); // no params?
+#ifdef CONFIG_5D4
+    boot_gui_ready = 1;
+#endif
+    boot_mark("GUI init end", "");
 
     while(1)
     {
@@ -136,6 +141,17 @@ void ml_gui_main_task()
         index = event->type;
 
 #ifdef CONFIG_5D4
+        static int first_event = 1, first_button = 1;
+        if (first_event)
+        {
+            first_event = 0;
+            boot_mark("first GUI event", "");
+        }
+        if (first_button && event->type == 0)
+        {
+            first_button = 0;
+            boot_mark("first type 0", "");
+        }
         /* boot event log; the buffer stops filling by itself */
         boot_event_record(BOOT_EVT_GUI, event->type, event->param, event->obj, event->arg);
 #endif

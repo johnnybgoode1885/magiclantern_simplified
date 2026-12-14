@@ -34,7 +34,11 @@
 
 extern int menu_help_active;
 static int current_page = 1;
-static int help_pages = 100; // dummy value, will be updated on the fly
+#ifdef CONFIG_5D4
+static int help_pages = 1; /* compact guide, updated from menuidx.dat */
+#else
+static int help_pages = 100;
+#endif
 
 void 
 draw_beta_warning()

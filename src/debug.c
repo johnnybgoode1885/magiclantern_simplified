@@ -678,14 +678,31 @@ static void screenshot_start(void* priv, int delta)
     screenshot_sec = 10;
 }
 
+#ifdef CONFIG_5D4
+#include "platform/live_buffers.h"
+static MENU_UPDATE_FUNC(heap_5d4_display)
+{
+    int heap = GetFreeMemForMalloc();
+    if (heap < 0) MENU_SET_VALUE("Unavailable");
+    else MENU_SET_VALUE("%d KiB", heap / 1024);
+}
+#endif
 #ifdef FEATURE_SHOW_IMAGE_BUFFERS_INFO
 static MENU_UPDATE_FUNC(image_buf_display)
 {
+#ifdef CONFIG_5D4
+    if (!LV_NON_PAUSED || !is_movie_mode() || video_mode_fps != 25 ||
+        RECORDING || EXT_MONITOR_CONNECTED || !imac_5d4_completed(video_mode_resolution))
+        MENU_SET_VALUE("Unavailable");
+    else
+        MENU_SET_VALUE("900x%d, %d B/row", video_mode_resolution == 3 ? 475 : 506, YUV422_LV_PITCH);
+#else
     MENU_SET_VALUE(
         "%dx%d, %dx%d",
         vram_lv.width, vram_lv.height,
         vram_hd.width, vram_hd.height
     );
+#endif
 }
 #endif
 
@@ -885,6 +902,7 @@ static int gui_events_show = 0;
 static MENU_SELECT_FUNC(gui_events_toggle);
 
 #if defined(CONFIG_5D4) && defined(CONFIG_RAW_LIVEVIEW)
+#include "platform/live_buffers.h"
 static void save_raw_video_status(void)
 {
     extern void *lv_raw_get_buffer(void);
@@ -898,6 +916,19 @@ static void save_raw_video_status(void)
     my_fprintf(file, "Live View=%d Movie=%d Canon resolution=%d fps=%d RAW enabled=%d\n",
                lv, is_movie_mode(), video_mode_resolution, video_mode_fps, raw_lv_is_enabled());
     my_fprintf(file, "Movie select=%d Shooting mode=%d\n", lv_movie_select, shooting_mode);
+    unsigned clocks, lines;
+    if (LV_NON_PAUSED && is_movie_mode() && timing_5d4_read(&clocks, &lines))
+        my_fprintf(file, "Canon clocks/line=%u lines/frame=%u\n", clocks, lines);
+    else
+        my_fprintf(file, "Canon timing unavailable\n");
+    my_fprintf(file, "Unsupported legacy requests: ENGIO=%u last_reg=0x%08x SetEDmac=%u last_bpp=%d last_gain=%d\n",
+               rejected_5d4_writes, rejected_5d4_reg, rejected_5d4_dma, rejected_5d4_bpp, rejected_5d4_gain);
+    struct movie_5d4_stats movie;
+    if (RECORDING_H264_STARTED && movie_5d4_read(&movie))
+        my_fprintf(file, "Canon frames=%u file bytes=0x%08x%08x buffer=%u%%\n",
+                   movie.frames, (unsigned)(movie.bytes >> 32), (unsigned)movie.bytes, movie.usage);
+    else
+        my_fprintf(file, "Canon recorder counters unavailable\n");
     if (lv && raw_lv_is_enabled())
     {
         my_fprintf(file, "Canon buffer=0x%08x width=%d height=%d bpp=%d\n",
@@ -906,7 +937,10 @@ static void save_raw_video_status(void)
         my_fprintf(file, "ML buffer=0x%08x width=%d height=%d pitch=%d bpp=%d\n",
                    (unsigned int)(uintptr_t)raw_info.buffer, raw_info.width, raw_info.height, raw_info.pitch,
                    raw_info.bits_per_pixel);
-        my_fprintf(file, "EDMAC shadow address=0x%08x geometry=0x%08x\n",
+        my_fprintf(file, "Mem1 WR2 shadow address=0x%08x geometry=0x%08x\n",
+                   shamem_read(MEM1_WR2_EDMAC_CHANNEL_ADDR + offsetof(struct edmac_mmio, ram_addr)),
+                   shamem_read(MEM1_WR2_EDMAC_CHANNEL_ADDR + offsetof(struct edmac_mmio, yb_xb)));
+        my_fprintf(file, "Bayer EDMAC8 shadow address=0x%08x geometry=0x%08x\n",
                    shamem_read(RAW_LV_EDMAC_CHANNEL_ADDR + offsetof(struct edmac_mmio, ram_addr)),
                    shamem_read(RAW_LV_EDMAC_CHANNEL_ADDR + offsetof(struct edmac_mmio, yb_xb)));
     }
@@ -1134,13 +1168,26 @@ static struct menu_entry debug_menus[] = {
         .help = "Cycle through all GUI modes and take screenshots.",
     },
 #endif
+#ifdef CONFIG_5D4
+    {
+        .name = "Free Memory",
+        .update = heap_5d4_display,
+        .icon_type = IT_ALWAYS_ON,
+        .help = "Free space in the Canon malloc heap. Excludes SRM and shoot buffers.",
+    },
+#else
     MENU_PLACEHOLDER("Free Memory"),
+#endif
 #ifdef FEATURE_SHOW_IMAGE_BUFFERS_INFO
     {
         .name = "Image buffers",
         .update = image_buf_display,
         .icon_type = IT_ALWAYS_ON,
+#ifdef CONFIG_5D4
+        .help = "Imac1 preview dimensions and row pitch in idle FHD25 or 4K25.",
+#else
         .help = "Display the image buffer sizes (LiveView and Craw).",
+#endif
         //.essential = 0,
     },
 #endif
@@ -1909,6 +1956,10 @@ void spy_event(struct event *event)
     else
     {
         printf("Event param: %8x arg: %8x ", event->param, event->arg);
+#ifdef CONFIG_5D4
+        /* Event objects can be opaque values. Never follow them. */
+        printf(" obj: %8x\n", event->obj);
+#else
         if (event->obj == NULL)
         {
             printf(" obj:     NULL\n");
@@ -1945,6 +1996,7 @@ void spy_event(struct event *event)
                 }
             }
         }
+#endif
     }
 }
 
@@ -2050,7 +2102,7 @@ int handle_tricky_canon_calls(struct event *event)
 void EngDrvOut(uint32_t reg, uint32_t value)
 {
     if (ml_shutdown_requested) return;
-#if defined(CONFIG_200D)
+#if defined(CONFIG_200D) || defined(CONFIG_5D4)
     // 200D doesn't seem to do this check.  Compare ConnectWriteEDmac() on 70D,
     // where it calls into ff2bc3cc(), passing some channel info ptr.  That func
     // only returns the val if the LCLK bit is set.
@@ -2069,8 +2121,22 @@ void EngDrvOut(uint32_t reg, uint32_t value)
     _EngDrvOut(reg, value);
 }
 
+#ifdef CONFIG_5D4
+#include "platform/port_helpers.h"
+#endif
 void engio_write(uint32_t* reg_list)
 {
+#ifdef CONFIG_5D4
+    int count = engio_5d4_count(reg_list);
+    if (!count) return;
+    if (count < 0 || !LV_NON_PAUSED || ml_shutdown_requested ||
+        _engio_write(reg_list) != count)
+    {
+        rejected_5d4_reg = reg_list && !((uintptr_t)reg_list & 3) ? reg_list[0] : 0;
+        rejected_5d4_writes++;
+    }
+#else
     if (!(MEM(0xC0400008) & 0x2)) return; // this routine requires LCLK enabled
     _engio_write(reg_list);
+#endif
 }

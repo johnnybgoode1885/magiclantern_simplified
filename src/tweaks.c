@@ -1174,10 +1174,12 @@ tweak_task( void* unused)
         /* reset powersave counters for those events don't send a button code, e.g. shutter/aperture change 
          * (GMT_OLC_INFO_CHANGED doesn't reset them, because it's also sent by auto exposure changes)
          * => we use heuristics like Canon bottom bar or popping up to detect these events */
+        #ifdef LV_BOTTOM_BAR_DISPLAYED
         if (lv_disp_mode == 0 && LV_BOTTOM_BAR_DISPLAYED)
         {
             idle_wakeup_reset_counters(0);
         }
+        #endif
         
         #ifdef ISO_ADJUSTMENT_ACTIVE
         if (ISO_ADJUSTMENT_ACTIVE)

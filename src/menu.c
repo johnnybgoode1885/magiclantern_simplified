@@ -22,6 +22,7 @@
  */
 
 #include "dryos.h"
+#include "boot-hack.h"
 #include "math.h"
 #include "version.h"
 #include "bmp.h"
@@ -2429,6 +2430,10 @@ static int check_default_warnings(struct menu_entry * entry, char* warning)
         snprintf(warning, MENU_MAX_WARNING_LEN, "This feature requires autofocus enabled.");
     else if (DEPENDS_ON(DEP_MANUAL_FOCUS) && !is_manual_focus())
         snprintf(warning, MENU_MAX_WARNING_LEN, "This feature requires manual focus.");
+#ifdef CONFIG_5D4
+    else if ((DEPENDS_ON(DEP_CFN_AF_HALFSHUTTER) || DEPENDS_ON(DEP_CFN_AF_BACK_BUTTON)) && !is_manual_focus() && cfn_get_af_button_assignment() < 0)
+        snprintf(warning, MENU_MAX_WARNING_LEN, "AF button mapping unknown. Check Canon controls or use MF.");
+#endif
     else if (DEPENDS_ON(DEP_CFN_AF_HALFSHUTTER) && cfn_get_af_button_assignment() != AF_BTN_HALFSHUTTER && !is_manual_focus())
         snprintf(warning, MENU_MAX_WARNING_LEN, "Set AF to Half-Shutter from Canon menu (CFn / custom ctrl), or use MF.");
 #if !defined(CONFIG_NO_HALFSHUTTER_AF_IN_LIVEVIEW)
@@ -2478,7 +2483,11 @@ static int check_default_warnings(struct menu_entry * entry, char* warning)
             snprintf(warning, MENU_MAX_WARNING_LEN, "This feature works best with autofocus enabled.");
         else if (WORKS_BEST_IN(DEP_MANUAL_FOCUS) && !is_manual_focus())
             snprintf(warning, MENU_MAX_WARNING_LEN, "This feature works best with manual focus.");
-        else if (WORKS_BEST_IN(DEP_CFN_AF_HALFSHUTTER) && cfn_get_af_button_assignment() != AF_BTN_HALFSHUTTER && !is_manual_focus())
+    #ifdef CONFIG_5D4
+    else if ((WORKS_BEST_IN(DEP_CFN_AF_HALFSHUTTER) || WORKS_BEST_IN(DEP_CFN_AF_BACK_BUTTON)) && !is_manual_focus() && cfn_get_af_button_assignment() < 0)
+        snprintf(warning, MENU_MAX_WARNING_LEN, "AF button mapping unknown. Check Canon controls or use MF.");
+#endif
+    else if (WORKS_BEST_IN(DEP_CFN_AF_HALFSHUTTER) && cfn_get_af_button_assignment() != AF_BTN_HALFSHUTTER && !is_manual_focus())
             snprintf(warning, MENU_MAX_WARNING_LEN, "Set AF to Half-Shutter from Canon menu (CFn / custom ctrl).");
 #if !defined(CONFIG_NO_HALFSHUTTER_AF_IN_LIVEVIEW)
         else if (WORKS_BEST_IN(DEP_CFN_AF_BACK_BUTTON) && cfn_get_af_button_assignment() == AF_BTN_HALFSHUTTER && !is_manual_focus())
@@ -5536,11 +5545,13 @@ menu_init( void )
 
     struct menu *m = menu_find_by_name( "Modules", 0 );
     ASSERT(m);
+    if (!m) return;
     m->split_pos = -11;
     m->no_name_lookup = 1;
 
     m = menu_find_by_name( "Help", 0 );
     ASSERT(m);
+    if (!m) return;
     m->no_name_lookup = 1;
 }
 
@@ -5765,11 +5776,15 @@ void show_welcome_screen()
 static void
 menu_task( void* unused )
 {
+#ifdef CONFIG_5D4
+    boot_wait_menu();
+#else
     extern int ml_started;
     while (!ml_started)
         msleep(100);
-    
+#endif
     debug_menu_init();
+    boot_mark("menu ready", "");
     
     int initial_mode = 0; // shooting mode when menu was opened (if changed, menu should close)
     
@@ -6607,6 +6622,7 @@ int handle_quick_access_menu_items(struct event * event)
             give_semaphore( gui_sem ); 
             return 0;
         }
+        #if defined(CURRENT_GUI_MODE_2) || defined(GUIMODE_FOCUS_MODE)
         #ifdef CURRENT_GUI_MODE_2
         else if (CURRENT_GUI_MODE_2 == DLG2_FOCUS_MODE)
         #else
@@ -6614,9 +6630,10 @@ int handle_quick_access_menu_items(struct event * event)
         #endif
         {
             select_menu("Focus", 0);
-            give_semaphore( gui_sem ); 
+            give_semaphore( gui_sem );
             return 0;
         }
+        #endif
     }
 #endif
     return 1;

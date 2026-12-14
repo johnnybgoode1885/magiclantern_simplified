@@ -1,5 +1,6 @@
 
 #include "dryos.h"
+#include "boot-hack.h"
 #include "menu.h"
 #include "console.h"
 #include "libtcc.h"
@@ -508,50 +509,30 @@ struct TCCState {
 
 #endif
 
-static void _module_load_all(uint32_t list_only)
+/* No preset-dependent decisions, module code or callbacks in this phase. */
+static TCCState *module_discover(uint32_t *count)
 {
-    TCCState *state = NULL;
-    uint32_t module_cnt = 0;
-    struct fio_file file;
-    uint32_t update_properties = 0;
-
-    if(module_console_enabled)
-    {
-        console_show();
-    }
-    else
-    {
-        console_hide();
-    }
-
-#ifdef CONFIG_TCC_UNLOAD
-    if (module_code)
-#else
-    if (module_state)
-#endif
-    {
-        printf("Modules already loaded.\n");
-        beep();
-        return;
-    }
-
     /* initialize linker */
-    state = tcc_new();
+    TCCState *state = tcc_new();
+    if (!state) return NULL;
     tcc_set_options(state, "-nostdlib");
     if(module_load_symbols(state, MAGIC_SYMBOLS) < 0)
     {
         NotifyBox(2000, "Missing symbol file: " MAGIC_SYMBOLS );
         tcc_delete(state); console_show();
-        return;
+        return NULL;
     }
 
+    boot_mark("symbols ready", "");
     printf("Scanning modules...\n");
+    struct fio_file file;
+    uint32_t module_cnt = 0;
     struct fio_dirent * dirent = FIO_FindFirstEx( MODULE_PATH, &file );
     if( IS_ERROR(dirent) )
     {
         NotifyBox(2000, "Module dir missing" );
         tcc_delete(state); console_show();
-        return;
+        return NULL;
     }
 
     do
@@ -594,34 +575,6 @@ static void _module_load_all(uint32_t list_only)
             }
             strncpy(module_list[module_cnt].name, module_name, sizeof(module_list[module_cnt].name));
             
-            /* check for a .en file that tells the module is enabled */
-            char enable_file[FIO_MAX_PATH_LENGTH];
-            snprintf(enable_file, sizeof(enable_file), "%s%s.en", get_config_dir(), module_list[module_cnt].name);
-            
-            /* if enable-file is nonexistent, dont load module */
-            if(!config_flag_file_setting_load(enable_file))
-            {
-                module_list[module_cnt].enabled = 0;
-                snprintf(module_list[module_cnt].status, sizeof(module_list[module_cnt].status), "OFF");
-                snprintf(module_list[module_cnt].long_status, sizeof(module_list[module_cnt].long_status), "Module disabled");
-                //printf("  [i] %s\n", module_list[module_cnt].long_status);
-            }
-            else
-            {
-                module_list[module_cnt].enabled = 1;
-            
-                if(list_only)
-                {
-                    snprintf(module_list[module_cnt].status, sizeof(module_list[module_cnt].status), "");
-                    snprintf(module_list[module_cnt].long_status, sizeof(module_list[module_cnt].long_status), "Module not loaded");
-                }
-                else
-                {
-                    snprintf(module_list[module_cnt].status, sizeof(module_list[module_cnt].status), "???");
-                    snprintf(module_list[module_cnt].long_status, sizeof(module_list[module_cnt].long_status), "Seems linking failed. Unknown symbols?");
-                }
-            }
-
             module_cnt++;
             if (module_cnt >= MODULE_COUNT_MAX)
             {
@@ -631,7 +584,100 @@ static void _module_load_all(uint32_t list_only)
         }
     } while( FIO_FindNextEx( dirent, &file ) == 0);
     FIO_FindClose(dirent);
-    
+    *count = module_cnt;
+    boot_mark("directory scanned", "");
+    return state;
+}
+
+#ifdef CONFIG_5D4
+/* Single handoff from ml_init before the module task is created. */
+static TCCState *prepared_state;
+static uint32_t prepared_count;
+
+void module_prepare_startup(void)
+{
+    uint32_t size;
+    if (FIO_GetFileSize(module_lockfile, &size) == 0)
+        return; /* keep crash recovery on the normal path */
+    prepared_state = module_discover(&prepared_count);
+}
+#endif
+
+static void _module_load_all(uint32_t list_only)
+{
+    TCCState *state = NULL;
+    uint32_t module_cnt = 0;
+    uint32_t update_properties = 0;
+
+    if(module_console_enabled)
+    {
+        console_show();
+    }
+    else
+    {
+#ifdef CONFIG_5D4
+        /* console_hide sleeps 100 ms to let a visible console disappear. */
+        extern int console_visible;
+        if (!prepared_state || console_visible)
+#endif
+            console_hide();
+    }
+
+#ifdef CONFIG_TCC_UNLOAD
+    if (module_code)
+#else
+    if (module_state)
+#endif
+    {
+        printf("Modules already loaded.\n");
+        beep();
+        return;
+    }
+
+#ifdef CONFIG_5D4
+    state = prepared_state;
+    module_cnt = prepared_count;
+    prepared_state = NULL;
+#endif
+    if (!state)
+        state = module_discover(&module_cnt);
+    if (!state)
+        return;
+
+    for (uint32_t i = 0; i < module_cnt; i++)
+    {
+        if (module_show_hidden)
+            module_list[i].visible = 1;
+        /* check for a .en file that tells the module is enabled */
+        char enable_file[FIO_MAX_PATH_LENGTH];
+        snprintf(enable_file, sizeof(enable_file), "%s%s.en", get_config_dir(), module_list[i].name);
+
+        /* if enable-file is nonexistent, dont load module */
+        if(!config_flag_file_setting_load(enable_file))
+        {
+            module_list[i].enabled = 0;
+            snprintf(module_list[i].status, sizeof(module_list[i].status), "OFF");
+            snprintf(module_list[i].long_status, sizeof(module_list[i].long_status), "Module disabled");
+            //printf("  [i] %s\n", module_list[i].long_status);
+        }
+        else
+        {
+            module_list[i].enabled = 1;
+
+            if(list_only)
+            {
+                snprintf(module_list[i].status, sizeof(module_list[i].status), "");
+                snprintf(module_list[i].long_status, sizeof(module_list[i].long_status), "Module not loaded");
+            }
+            else
+            {
+                snprintf(module_list[i].status, sizeof(module_list[i].status), "???");
+                snprintf(module_list[i].long_status, sizeof(module_list[i].long_status), "Seems linking failed. Unknown symbols?");
+            }
+        }
+    }
+    boot_mark("module settings ready", "");
+
     /* sort modules */
     for (int i = 0; i < (int) module_cnt-1; i++)
     {
@@ -666,7 +712,9 @@ static void _module_load_all(uint32_t list_only)
         {
             printf("  [i] load: %s\n", module_list[mod].filename);
 
+            boot_mark("load begin", module_list[mod].name);
             int32_t ret = tcc_add_file(state, module_list[mod].long_filename);
+            boot_mark("load end", module_list[mod].name);
 
             // SJE FIXME trying to determine module base address
             // so I can use addr2line.  The listed address seems wrong,
@@ -705,6 +753,7 @@ static void _module_load_all(uint32_t list_only)
         }
     }
 
+    boot_mark("link begin", "");
     printf("Linking..\n");
 #ifdef CONFIG_TCC_UNLOAD
     int32_t size = tcc_relocate(state, NULL);
@@ -737,6 +786,7 @@ static void _module_load_all(uint32_t list_only)
         return;
     }
     
+    boot_mark("link done", "");
     /* load modules symbols */
     printf("Register modules...\n");
     for (uint32_t mod = 0; mod < module_cnt; mod++)
@@ -830,7 +880,9 @@ static void _module_load_all(uint32_t list_only)
             /* initialize module */
             if(module_list[mod].info->init)
             {
+                boot_mark("module init begin", module_list[mod].name);
                 int err = module_list[mod].info->init();
+                boot_mark("module init end", module_list[mod].name);
                 
                 if (err)
                 {
@@ -2165,6 +2217,7 @@ static void module_unload_offline_strings(int mod_number)
 
 static void module_load_task(void* unused) 
 {
+    boot_mark("module task", "");
     char *lockstr = "If you can read this, ML crashed last time. To save from faulty modules, autoload gets disabled.";
 
     if(!module_autoload_disabled)
@@ -2172,6 +2225,13 @@ static void module_load_task(void* unused)
         uint32_t size;
         if(!module_ignore_crashes && FIO_GetFileSize( module_lockfile, &size ) == 0 )
         {
+#ifdef CONFIG_5D4
+            if (prepared_state)
+            {
+                tcc_delete(prepared_state);
+                prepared_state = NULL;
+            }
+#endif
             /* uh, it seems the camera didnt shut down cleanly, skip module loading this time */
             msleep(1000);
             NotifyBox(10000, "Camera was not shut down cleanly.\r\nSkipping module loading." );
@@ -2197,6 +2257,9 @@ static void module_load_task(void* unused)
         module_menu_update();
     }
 
+#ifdef CONFIG_5D4
+    boot_modules_done();
+#endif
     /* main loop, also wait until clean shutdown */
     TASK_LOOP
     {

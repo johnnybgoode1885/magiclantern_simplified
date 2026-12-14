@@ -43,7 +43,7 @@ static void print_dialog_handler_stack()
 
 void canon_gui_disable_front_buffer()
 {
-#ifndef CONFIG_5DC
+#if !defined(CONFIG_5DC) && defined(WINSYS_BMP_DIRTY_BIT_NEG)
 BMP_LOCK(
     if (WINSYS_BMP_DIRTY_BIT_NEG == 0)
     {
@@ -55,7 +55,7 @@ BMP_LOCK(
 
 void canon_gui_enable_front_buffer(int also_redraw)
 {
-#ifndef CONFIG_5DC
+#if !defined(CONFIG_5DC) && defined(WINSYS_BMP_DIRTY_BIT_NEG)
 BMP_LOCK(
     if (WINSYS_BMP_DIRTY_BIT_NEG)
     {
@@ -66,4 +66,11 @@ BMP_LOCK(
 #endif
 }
 
-int canon_gui_front_buffer_disabled() { return WINSYS_BMP_DIRTY_BIT_NEG; }
+int canon_gui_front_buffer_disabled()
+{
+#ifdef WINSYS_BMP_DIRTY_BIT_NEG
+    return WINSYS_BMP_DIRTY_BIT_NEG;
+#else
+    return 0;
+#endif
+}

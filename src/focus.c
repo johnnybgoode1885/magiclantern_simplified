@@ -1031,6 +1031,7 @@ focus_misc_task(void* unused)
             focus_graph_dirty = 0;
         }
         
+#if defined(CONFIG_60D) || defined(GUIMODE_FOCUS_MODE)
 #ifdef CONFIG_60D
         if (CURRENT_GUI_MODE_2 == DLG2_FOCUS_MODE && is_manual_focus())
 #else
@@ -1047,6 +1048,7 @@ focus_misc_task(void* unused)
             while (CURRENT_GUI_MODE == GUIMODE_FOCUS_MODE) msleep(100);
             #endif
         }
+#endif
     }
 }
 

@@ -224,10 +224,16 @@ static int audio_release_running = 0;
 
 #define TIME_MAX_VALUE 28800 //8 hours
 
-#ifdef FEATURE_INTERVALOMETER
+/* Lua and external ramping use the interval settings even on ports
+ * without automatic shutter release. No internal shots occur there. */
+#if defined(FEATURE_INTERVALOMETER) || defined(CONFIG_5D4)
 int get_interval_count()
 {
+#ifdef FEATURE_INTERVALOMETER
     return intervalometer_pictures_taken;
+#else
+    return 0;
+#endif
 }
 
 int get_interval_time()
@@ -851,6 +857,8 @@ int handle_mlu_handheld(struct event * event)
 #ifdef CONFIG_RAW_LIVEVIEW
 int focus_box_get_raw_crop_offset(int* delta_x, int* delta_y)
 {
+#ifndef CONFIG_5D4
+    /* The 5D4 Pepper crop origin is not the zoom focus-box position. */
     /* are we in x5/x10 zoom mode? */
     if (lv && lv_dispsize > 1)
     {
@@ -910,7 +918,7 @@ int focus_box_get_raw_crop_offset(int* delta_x, int* delta_y)
         }
     }
 
-    /* phuck! */
+#endif
     *delta_x = 0;
     *delta_y = 0;
     return 0;
@@ -2802,9 +2810,15 @@ bulb_take_pic(int duration)
     int m0r = shooting_mode;
 
     ensure_bulb_mode();
-    
-    lens_setup_af(AF_DISABLE);
-    
+    if (lens_setup_af(AF_DISABLE) < 0)
+    {
+        lens_cleanup_af();
+        set_shooting_mode(m0r);
+        ml_taking_pic = 0;
+        ReleaseRecursiveLock(shoot_task_rlock);
+        return 1;
+    }
+
     msleep(100);
     
     int d0 = -1;
@@ -4476,7 +4490,11 @@ int take_a_pic(int should_af)
         }
         else
         {
+#ifdef CONFIG_5D4
+            canceled = lens_take_picture(64, should_af) < 0;
+#else
             lens_take_picture(64, should_af);
+#endif
         }
     }
 #ifdef CONFIG_MODULES
@@ -4777,7 +4795,11 @@ static void hdr_auto_take_pics(int step_size, int skip0)
     int i;
     
     // make sure it won't autofocus
-    lens_setup_af(AF_DISABLE);
+    if (lens_setup_af(AF_DISABLE) < 0)
+    {
+        lens_cleanup_af();
+        return;
+    }
     // be careful: don't return without restoring the setting back!
     
     hdr_check_cancel(1);
@@ -4873,7 +4895,11 @@ static void hdr_take_pics(int steps, int step_size, int skip0)
     int i;
     
     // make sure it won't autofocus
-    lens_setup_af(AF_DISABLE);
+    if (lens_setup_af(AF_DISABLE) < 0)
+    {
+        lens_cleanup_af();
+        return;
+    }
     // be careful: don't return without restoring the setting back!
     
     hdr_check_cancel(1);
@@ -5047,8 +5073,7 @@ void hdr_shot(int skip0, int wait)
     else // regular pic (not HDR)
 #endif
     {
-        lens_setup_af(AF_DISABLE);
-        hdr_shutter_release(0);
+        if (lens_setup_af(AF_DISABLE) >= 0) hdr_shutter_release(0);
         lens_cleanup_af();
     }
 
@@ -5373,7 +5398,12 @@ int take_fast_pictures( int number )
 #ifdef CONFIG_PROP_REQUEST_CHANGE
     if ( number > 1 && is_continuous_drive() && !is_bulb_mode() && !snap_sim)
     {
-        lens_setup_af(shoot_use_af ? AF_ENABLE : AF_DISABLE);
+        if (lens_setup_af(shoot_use_af ? AF_ENABLE : AF_DISABLE) < 0)
+        {
+            lens_cleanup_af();
+            ReleaseRecursiveLock(shoot_task_rlock);
+            return 1;
+        }
         
         // continuous mode - simply hold shutter pressed 
         int f0 = get_shooting_card()->file_number;

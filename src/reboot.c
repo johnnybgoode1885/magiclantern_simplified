@@ -187,7 +187,7 @@ static void fail()
     print_line(COLOR_WHITE_DD, 2, "");
     print_line(COLOR_WHITE_DD, 2, "");
   #ifdef CONFIG_70D
-    char* camera_model_line =  "Please try installing ML for 70D " STR(CONFIG_FW_VERSION) ".";
+    static char camera_model_line[] = "Please try installing ML for 70D " STR(CONFIG_FW_VERSION) ".";
     camera_model_line[36] = (camera_model_line[36] == 'A') ? 'B' : 'A';
     print_line(COLOR_WHITE_DD, 2, camera_model_line);
     print_line(COLOR_WHITE_DD, 2, "");
@@ -210,8 +210,8 @@ static void fail()
     print_line(COLOR_WHITE_DD, 2, "");
     print_line(COLOR_WHITE_DD, 2, "Model detection error.");
     print_line(COLOR_WHITE_DD, 2, "");
-    char* fw_version = STR(CONFIG_FW_VERSION);
-    char* camera_model_line =  "Your camera doesn't look like a " CAMERA_MODEL " x.x.x.";
+    const char* fw_version = STR(CONFIG_FW_VERSION);
+    static char camera_model_line[] = "Your camera doesn't look like a " CAMERA_MODEL " x.x.x.";
     int len = strlen(camera_model_line);
     camera_model_line[len-6] = fw_version[0];
     camera_model_line[len-4] = fw_version[1];
@@ -225,7 +225,7 @@ static void fail()
     print_line(COLOR_GRAY_DD+2, 2, "  for your camera model.");
     print_line(COLOR_GRAY_DD+2, 2, "");
     print_line(COLOR_GRAY_DD+2, 2, "- If in doubt, upgrade (or downgrade)");
-    char* upgrade_line =        "  your Canon firmware to x.x.x (again).";
+    static char upgrade_line[] = "  your Canon firmware to x.x.x (again).";
     len = strlen(upgrade_line);
     upgrade_line[len-14] = fw_version[0];
     upgrade_line[len-12] = fw_version[1];

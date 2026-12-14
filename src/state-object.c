@@ -103,7 +103,7 @@ static void FAST vsync_func() // called once per frame.. in theory :)
     hdr_step();
     #endif
 
-    #if !defined(CONFIG_DIGIC_V) && !defined(CONFIG_7D)
+    #if !defined(CONFIG_DIGIC_V) && !defined(CONFIG_7D) && !defined(CONFIG_5D4)
     vignetting_correction_apply_regs();
     #endif
 
@@ -288,7 +288,8 @@ static int stateobj_start_spy(struct state_object * stateobj, void* spy)
 
 #ifdef CONFIG_5D4
 /* BayerRawPath registers this callback in RAM via 0xfe242fd4. */
-#define BAYER_RAW_CALLBACK (*(void (*volatile *)(void *))0x14428)
+extern void (*volatile lv_capture_callback)(void *);
+extern void WriteEDmacBayerRawCompleteCBR(void *);
 static volatile unsigned int raw_write_completions;
 static volatile uint32_t raw_write_ticks;
 static volatile uint32_t raw_write_mem1_wr2;
@@ -297,10 +298,10 @@ static volatile uint32_t raw_write_edmac8;
 static void bayer_raw_complete(void *arg)
 {
     raw_write_ticks = GET_DIGIC_TIMER();
-    raw_write_mem1_wr2 = *(const volatile uint32_t *)0xd0004208;
-    raw_write_edmac8 = *(const volatile uint32_t *)0xd0026408;
+    raw_write_mem1_wr2 = *(const volatile uint32_t *)(MEM1_WR2_EDMAC_CHANNEL_ADDR + 8);
+    raw_write_edmac8 = *(const volatile uint32_t *)(RAW_LV_EDMAC_CHANNEL_ADDR + 8);
     raw_write_completions++;
-    ((void (*)(void *))0xfe20b875)(arg);
+    WriteEDmacBayerRawCompleteCBR(arg);
 }
 
 unsigned int raw_5d4_write_completions(void)
@@ -339,21 +340,28 @@ static void evf_hook_task(void *unused)
     static struct state_transition matrix[21 * 10];
     const struct state_transition *canon_matrix = (void *)EVF_STATE_MATRIX;
     memcpy(matrix, canon_matrix, sizeof(matrix));
+    /* FEB61934 has this callback only on input 5, states 3 through 6. */
     for (int i = 0; i < COUNT(matrix); i++)
-        if ((uintptr_t)matrix[i].state_transition_function == EVF_READOUT_DONE)
+    {
+        int expected = i >= 53 && i <= 56;
+        if (((uintptr_t)matrix[i].state_transition_function == EVF_READOUT_DONE) != expected)
+            return;
+        if (expected)
             matrix[i].state_transition_function = (state_transition_function_t)(void *)evf_readout_done;
+    }
 
     TASK_LOOP
     {
         /* Canon can recreate the state object following a mode transition. */
         uint32_t irq = cli();
         struct state_object *evf = EVF_STATE;
-        if ((uintptr_t)evf >= 0x4000 && (uintptr_t)evf < 0x20000000 &&
+        if ((uintptr_t)evf >= 0x4000 && (uintptr_t)evf <= 0x20000000 - sizeof(*evf) &&
+            !((uintptr_t)evf & 3) &&
             evf->state_matrix == canon_matrix &&
             evf->max_inputs == 21 && evf->max_states == 10)
             evf->state_matrix = matrix;
-        if (BAYER_RAW_CALLBACK == (void (*)(void *))0xfe20b875)
-            BAYER_RAW_CALLBACK = bayer_raw_complete;
+        if (lv_capture_callback == WriteEDmacBayerRawCompleteCBR)
+            lv_capture_callback = bayer_raw_complete;
         sei(irq);
         msleep(50);
     }

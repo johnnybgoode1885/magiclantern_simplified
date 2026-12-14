@@ -30,3 +30,11 @@
 #define CONFIG_STATE_OBJECT_HOOKS
 #define CONFIG_LIVEVIEW
 #define CONFIG_RAW_LIVEVIEW
+
+/* Read-only tools. Drawing requires a validated idle Imac1 FHD frame. */
+#define FEATURE_GLOBAL_DRAW
+#define FEATURE_HISTOGRAM
+#define FEATURE_WAVEFORM
+#define FEATURE_SHOW_GUI_EVENTS
+#define FEATURE_SHOW_TASKS
+#define FEATURE_SHOW_IMAGE_BUFFERS_INFO

@@ -29,13 +29,11 @@
 
 /* Some functions are Thumb, others are ARM. */
 
-//THUMB_FN(0x????????) means that it's not needed
-///THUMB_FN(0x[fake address]) means that it's needed, but I can't find it
 //-Lithiuman
 
 
 /** Startup **/
-NSTUB(MAIN_FIRMWARE_ADDR, firmware_entry)
+/* boot-d678.c uses MAIN_FIRMWARE_ADDR directly. */
 THUMB_FN(0xfe0dd4d8,  pre_cstart_func) // needed to easily patch for compacting firmware_entry and cstart regions
 THUMB_FN(0xfe0dd4f8,  cstart)                 
 ARM32_FN(0x80007d08,  bzero32)
@@ -50,7 +48,7 @@ DATA_PTR(    0x4584,  current_interrupt)
 DATA_PTR(    0x45a4,  current_task)
 THUMB_FN(     0x5B8,  msleep)
 THUMB_FN(     0x6D8,  task_create)
-NSTUB(0x478c,  task_dispatch_hook)
+DATA_PTR(0x478c,  task_dispatch_hook)
 THUMB_FN(0x80001724,  task_trampoline)
 
 /** Interrupts **/
@@ -88,8 +86,8 @@ THUMB_FN(0xfe4a89de,  SetGUIRequestMode)
 THUMB_FN(0xfe49547c,  gui_init_end) // EndGuiInit
 THUMB_FN(0xfe171748,  gui_main_task)
 THUMB_FN(0xfe2907d0,  gui_massive_event_loop)               // GUI task dispatches three event fields here
-NSTUB(0xfcfc,  gui_task_list)
-NSTUB(0x4bd0,  gui_main_struct)
+DATA_PTR(0xfcfc,  gui_task_list)
+DATA_PTR(0x4bd0,  gui_main_struct)
 
 /** ASIF **/
 THUMB_FN(0xfe43bd98,  SetAudioVolumeOut)                    // dispatches one volume argument to the active audio backend
@@ -105,8 +103,6 @@ THUMB_FN(0xfe27b1be, StopASIFDMADAC)                     // posts EV_STOP_DMA_DA
 /** Audio **/
 THUMB_FN(0xfe28a2a6,  FA_InitAudioVolumeReg)                 // AudioIC_AKM.c
 THUMB_FN(0xfe28a2dc,  FA_SetAudioVolumeReg)                  // AudioIC_AKM.c
-//NSTUB(0x????????, _audio_ic_read)
-//NSTUB(0x????????, _audio_ic_write)                          // str:Reg_0x_02X_Data_04x
 THUMB_FN(0xfe2a861c, canon_audio_ic_read_register)      // register byte and output byte pointer; SRL I2C read
 THUMB_FN(0xfe2a8402, canon_audio_ic_write_commands)     // Canon command list, used for SRL I2C writes
 
@@ -151,27 +147,29 @@ THUMB_FN(0xfe751238,  ErrCardForLVApp_handler)              // DlgLiveViewError.
 THUMB_FN(0xfe148a1a, canon_edmac_connect_read)           // checks INFO_DMAC_TYPE_READ; channel and connection
 THUMB_FN(0xfe1489cc, canon_edmac_connect_write)          // checks INFO_DMAC_TYPE_WRITE; channel and connection
 THUMB_FN(0xfe148b24, canon_edmac_disconnect_read)        // endpoint index; clears its routing enable bits
-//NSTUB(0x????????,  RegisterEDmacAbortCBR)
 THUMB_FN(0xfe148bac, canon_edmac_register_complete_cbr)  // stores callback/context and enables the channel interrupt
 THUMB_FN(0xfe148e40, GetEdmacAddress)                    // reads live channel address and sets its uncached alias bit
 THUMB_FN(0xfe148ba0, canon_edmac_get_irq_status)         // reads the channel +0x30 word tested by the IRQ handlers
+// Direct setters update hardware and Canon's register shadow. The FE148Exx
+// variants below instead enqueue writes in a caller-selected context.
+THUMB_FN(0xfe1472ee, canon_edmac_address_now)
+THUMB_FN(0xfe14736c, canon_edmac_geometry_now)
+THUMB_FN(0xfe147894, canon_edmac_flags_now)
 THUMB_FN(0xfe148e54, canon_edmac_set_address)            // channel, address, register-programming context
 THUMB_FN(0xfe148e7a, canon_edmac_set_geometry)           // channel, geometry, register-programming context
 THUMB_FN(0xfe148f2a, canon_edmac_set_flags)              // channel, mode flags, register-programming context
 THUMB_FN(0xfe149008, canon_edmac_start)                  // clears pending channel state and writes start control 1
 THUMB_FN(0xfe148d8e, canon_edmac_abort)                  // requests abort and switches the channel IRQ to the abort handler
-//NSTUB(0x????????,  RegisterEDmacPopCBR)
-//NSTUB(0x????????,  SetEDmac)
-//NSTUB(0x????????,  UnregisterEDmacAbortCBR)
+
 THUMB_FN(0xfe148bd0, canon_edmac_unregister_complete_cbr) // disables the interrupt and restores the default callback
-//NSTUB(0x????????,  UnregisterEDmacPopCBR)
 
 /** Electronic Level **/
 THUMB_FN(0xfe4b0e6e,  GUI_SetRollingPitchingLevelStatus)   // GUI_SetRollingPitchingLevelStatus Status(%d)
 
 /** Engio **/
 THUMB_FN(0xfe4e6588, _engio_write)                          // DSEngIo.c, register/value pairs ending at address 0xffffffff
-//NSTUB(0x????????, _EngDrvOut)                               // AJ_EngDrvOut_1xVar_to_ShadowStruct
+THUMB_FN(0xfe4800f0, canon_get_button_swap) // GUI_GetCfnButtonSwap
+THUMB_FN(0xfe480144, canon_set_button_swap) // GUI_SetCfnButtonSwap
 THUMB_FN(0xfe48cd38,  shamem_read)                          // ubfx r0, r0, #0, #20; ldr r1, [0x9fe8]; ldr r0, [r0, r1]
 THUMB_FN(0xfe48cd48,  shamem_write)                         // writes only to the shadow word indexed by the register address
 
@@ -184,7 +182,7 @@ THUMB_FN(0xfe124c54,  canon_4k_vram_complete)              // passed by MOV4K60P
 THUMB_FN(0xfe0f4dee,  canon_4k_reader_stage_start)         // 4K stage transition table entry at 0xfeb60770
 // Event procedures take an argument array. Use call("lv_save_raw", 1)
 // and call("lv_set_raw_wp", tap) to select the Live View RAW path.
-THUMB_FN(0xfe129ad4,  lv_save_raw_eventproc)               // stores the capture flag at 0x8438
+THUMB_FN(0xfe129ad4,  lv_save_raw_eventproc)               // FE129E9C + field 4 gives capture flag 0xB7F8
 THUMB_FN(0xfe13f44e,  lv_set_raw_wp_eventproc)             // registered as lv_set_raw_wp
 THUMB_FN(0xfe1c2708,  lv_unpack_raw_eventproc)            // sets Canon's 16Bit Mem1 Mode flag
 THUMB_FN(0xfe129d2e,  lv_raw_dump_eventproc)               // uses the buffer and geometry getters below
@@ -249,7 +247,7 @@ DATA_PTR(    0x7a24,  mpu_recv_ring_buffer_tail)            // receive helper ad
 THUMB_FN(0xfe441982,  mpu_recv)                             // callback passed by the InitializeIntercom wrapper
 
 /** Making the card bootable **/
-NSTUB(0x9444,  sd_device)
+DATA_PTR(0x9444,  sd_device)
 
 /** Memory allocation **/
 THUMB_FN(0x80004aaa, _AllocateMemory)
@@ -311,7 +309,6 @@ THUMB_FN(     0x296,  take_semaphore_now)
 DATA_PTR(    0x4750,  task_max)
 
 /** Misc **/
-DATA_PTR(       0x0,  LCD_Palette)                          // D6 has no indexed RGB buffers
 DATA_PTR(    0xf760,  cf_device_ptr)                        // MapPhysicToLog / RegisterClient (0xf744 + 0x1c)
 THUMB_FN(0xfe4caf60,  FSUunMountDevice)                     // [FSUunMountDevice] (%#x)
 // 0xfe3a2d60 is SetCfnDataToWinSystem; its third argument is a FuncNo.
