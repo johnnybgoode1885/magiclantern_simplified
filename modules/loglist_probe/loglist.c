@@ -25,7 +25,7 @@ static void scan(const char *dir)
             uint32_t w[3] = {0}; memcpy(w, f.name, n < 12 ? n : 12);
             addrow(0x454C4946 ^ (dir[0] == 'A'), w[0] | 0, w[1], f.size);  /* 'FILE' */
             rows[nrow-1][3] = f.size; rows[nrow-1][0] = w[2] ? w[2] : 0x454C4946;
-            if (pre(f.name, "CRASH") || pre(f.name, "ASSERT") || pre(f.name, "ERR"))
+            if (pre(f.name, "CRASH") || pre(f.name, "ASSERT") || pre(f.name, "ERR") || pre(f.name, "LLINE"))
             {
                 char path[64]; snprintf(path, sizeof(path), "%s%s", dir, f.name);
                 int r = read_file(path, buf, sizeof(buf));
