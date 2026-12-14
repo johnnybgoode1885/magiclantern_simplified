@@ -572,10 +572,10 @@ INCLUDE_ARGS = -I. -Iinclude -Ibuild -I$(SRC_DIR)
 # if there is a .c file in the cam dir with the same name
 # as in src/, this rule being first means we'll use the
 # cam one.
-$(BUILD_DIR)/%.o: %.c | $(BUILD_DIR)
+$(BUILD_DIR)/%.o: %.c $(ML_ANALYZER) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(CDEPS_FLAGS) -c -o $@ $< $(INCLUDE_ARGS) $(LFLAGS)
 
-$(BUILD_DIR)/%.o: $(SRC_DIR)/%.c | $(BUILD_DIR)
+$(BUILD_DIR)/%.o: $(SRC_DIR)/%.c $(ML_ANALYZER) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(CDEPS_FLAGS) -c -o $@ $< $(INCLUDE_ARGS) $(LFLAGS)
 
 $(BUILD_DIR)/reboot.o: $(SRC_DIR)/reboot.c $(BUILD_DIR)/version.bin $(BUILD_DIR)/magiclantern.bin | $(BUILD_DIR)
@@ -647,7 +647,7 @@ $(BUILD_DIR)/%.sym: $(BUILD_DIR)/% | $(BUILD_DIR)
 # copy tcc source into our build dir to avoid other things clobbering
 # tcc or partially building it while we're building, etc,
 # as well as trivialise cleanup.
-$(BUILD_DIR)/tcc/libtccx.o: $(BUILD_DIR)/tcc_status | $(BUILD_DIR)
+$(BUILD_DIR)/tcc/libtccx.o: $(BUILD_DIR)/tcc_status $(ML_ANALYZER) | $(BUILD_DIR)
 	rm -rf -- "$(BUILD_DIR)/tcc"; \
 	$(CP) -r ../../tcc $(BUILD_DIR); \
 	$(MAKE) -C $(BUILD_DIR)/tcc clean; \
