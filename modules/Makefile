@@ -183,6 +183,7 @@ $(BUILD_DIR)/README.rst: README.rst | $(BUILD_DIR)
 	$(CP) README.rst $@
 endif
 
+$(filter %.o,$(MODULE_OBJS)): $(ML_ANALYZER)
 $(MODULE_OBJS): $(BUILD_DIR)/module_strings.h | $(BUILD_DIR)
 
 $(BUILD_DIR)/$(MODULE_NAME).sym: $(BUILD_DIR)/$(MODULE_NAME).mo | $(BUILD_DIR)
