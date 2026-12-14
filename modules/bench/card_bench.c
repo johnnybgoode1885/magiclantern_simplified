@@ -6,6 +6,26 @@
  */
 #define CARD_BENCHMARK_FILE "DCIM/bench.tmp"
 
+/* On 5D4 the old fixed source is outside the RAM4 capture and has no
+ * ownership guarantee. Initialize the entire DMA buffer before timing. */
+static void *benchmark_source(uint32_t size)
+{
+    if (!is_camera("5D4", "1.3.3"))
+        return (void *)0x50000000;
+    void *buf = fio_malloc(size);
+    if (buf)
+        memset(buf, 0x5a, size);
+    else
+        bmp_printf(FONT_MONO_20, 0, 160, "No benchmark buffer (%u KiB)", size / 1024);
+    return buf;
+}
+
+static void release_source(void *buf)
+{
+    if (is_camera("5D4", "1.3.3"))
+        fio_free(buf);
+}
+
 static void card_benchmark_wr(uint32_t bufsize, int K, int N, int test_length)
 {
     int x = 0;
@@ -22,12 +42,18 @@ static void card_benchmark_wr(uint32_t bufsize, int K, int N, int test_length)
     if (f == NULL)
         return;
 
+    void *start = benchmark_source(bufsize);
+    if (!start)
+    {
+        FIO_CloseFile(f);
+        FIO_RemoveFile(CARD_BENCHMARK_FILE);
+        return;
+    }
     uint32_t n;
     uint32_t bytes_written = 0;
     int t0 = get_ms_clock();
     for (n = 1; n <= max_loops; n++)
     {
-        uint32_t start = 0x50000000;
         bmp_printf(FONT_LARGE, 0, 0, "[%d/%d] Writing: %d/100 (buf=%dK)... ",
                    K, N, n * 100 / max_loops, bufsize/1024);
         bytes_written += FIO_WriteFile(f, (const void *) start, bufsize);
@@ -41,6 +67,7 @@ static void card_benchmark_wr(uint32_t bufsize, int K, int N, int test_length)
     }
     FIO_CloseFile(f);
     int write_time = get_ms_clock() - t0;
+    release_source(start);
 
     if (write_time == 0)
     { // some impossible error occured
@@ -179,6 +206,7 @@ static void card_benchmark_task_full()
 static struct msg_queue * twocard_mq = 0;
 static volatile int twocard_bufsize = 0;
 static volatile int twocard_done = 0;
+static const void *twocard_source;
 
 static void twocard_write_task(char* filename)
 {
@@ -190,9 +218,9 @@ static void twocard_write_task(char* filename)
     FILE* f = FIO_CreateFile(filename);
     if (f)
     {
+        const void *start = twocard_source;
         while (msg_queue_receive(twocard_mq, (struct event **) &msg, 1000) == 0)
         {
-            uint32_t start = 0x50000000;
             bmp_printf(FONT_MONO_20, 0, cf*20, "[%s] Writing chunk %d [total=%d MB] (buf=%dK)... ", cf ? "CF" : "SD", msg, filesize, bufsize/1024);
             int r = FIO_WriteFile( f, (const void *) start, bufsize );
             if (r != bufsize)
@@ -232,6 +260,13 @@ static void twocard_benchmark_task()
     msleep(2000);
     uint32_t filesize = 2048; // MB
     uint32_t n = filesize * 1024 * 1024 / bufsize;
+    void *source = benchmark_source(bufsize);
+    if (!source)
+    {
+        canon_gui_enable_front_buffer(0);
+        return;
+    }
+    twocard_source = source;
     twocard_bufsize = bufsize;
 
     for (uint32_t i = 0; i < n; i++)
@@ -242,6 +277,8 @@ static void twocard_benchmark_task()
     task_create("twocard_sd", 0x1d, 0x2000, twocard_write_task, "B:/bench.tmp");
 
     while (twocard_done < 2) msleep(100);
+    release_source(source);
+    twocard_source = NULL;
 
     take_screenshot("bench%d.bmp", SCREENSHOT_BMP);
     msleep(3000);
@@ -291,11 +328,16 @@ static void card_bufsize_benchmark_task()
         if (!f)
             goto cleanup;
 
+        void *start = benchmark_source(bufsize);
+        if (!start)
+        {
+            FIO_CloseFile(f);
+            goto cleanup;
+        }
         int t0 = get_ms_clock();
         int total = 0;
         for (uint32_t i = 0; i < n; i++)
         {
-            uint32_t start = 0x50000000;
             bmp_printf(FONT_LARGE, 0, 0, "Writing: %d/100 (buf=%dK)... ", i * 100 / n, bufsize/1024);
             uint32_t r = FIO_WriteFile( f, (const void *) start, bufsize );
             total += r;
@@ -305,6 +347,7 @@ static void card_bufsize_benchmark_task()
         FIO_CloseFile(f);
 
         int t1 = get_ms_clock();
+        release_source(start);
         int speed = total / 1024 * 1000 / 1024 * 10 / (t1 - t0);
         bmp_printf(FONT_MONO_20, x, y += 20, "Write speed (buffer=%dk):\t %d.%d MB/s\n", bufsize/1024, speed/10, speed % 10);
         if (y > 450)
