@@ -1,0 +1,69 @@
+#ifndef FHD_LJ_HUFFMAN_H
+#define FHD_LJ_HUFFMAN_H
+
+#include <stdint.h>
+
+/* Persisted raw.5d4.lossless values. Keep the original three indices. */
+enum { LJ_PLAIN, LJ_CANON14, LJ_CANON12, LJ_NAVY12, LJ_NAVY10, LJ_FORMAT_COUNT };
+
+static inline unsigned lj_depth(int format)
+{
+    return format == LJ_NAVY10 ? 10 :
+           format == LJ_NAVY12 || format == LJ_CANON12 ? 12 : 14;
+}
+
+/* Navy's 7D2 LJ92 tables (navy-huffman-tables, GPL-2.0).
+ * Little endian BITS[16], HUFFVAL[15], pad. The last four words of the
+ * 48-byte definitions are identical zeros. Leave those and the gap alone. */
+static const uint32_t lj_canon[8] = {
+    0x02040100, 0x01010103, 0x00000101, 0,
+    0x05080406, 0x00090307, 0x0c01020a, 0x000e0d0b
+};
+static const uint32_t lj_navy12[8] = {
+    0x01030200, 0x01010101, 0x01010101, 1,
+    0x02010300, 0x07060504, 0x0b0a0908, 0x000e0d0c
+};
+static const uint32_t lj_navy10[8] = {
+    0x01010300, 0x01010101, 0x00010101, 3,
+    0x03020100, 0x07060504, 0x0d0a0908, 0x000e0c0b
+};
+
+static inline const uint32_t *lj_navy_table(int format)
+{
+    return format == LJ_NAVY12 ? lj_navy12 : format == LJ_NAVY10 ? lj_navy10 : 0;
+}
+
+static int lj_banks_match(const volatile uint32_t *banks, const uint32_t *table)
+{
+    for (int b = 0; b <= 16; b += 16)
+        for (int i = 0; i < 8; i++)
+            if (banks[b + i] != table[i])
+                return 0;
+    return 1;
+}
+
+static int lj_write_banks(volatile uint32_t *banks, const uint32_t *table)
+{
+    for (int b = 0; b <= 16; b += 16)
+        for (int i = 0; i < 8; i++)
+            banks[b + i] = table[i];
+    return lj_banks_match(banks, table);
+}
+
+/* Exact 5D4 SOI + combined DHT layout. Never patch a mismatched header:
+ * the encoder might also have used a different table for the scan. */
+static int lj_dht_matches(const volatile uint8_t *p, uint32_t size, const uint32_t *table)
+{
+    if (size < 70 || p[0] != 0xff || p[1] != 0xd8 || p[2] != 0xff ||
+        p[3] != 0xc4 || p[4] != 0 || p[5] != 66 || p[6] != 0 || p[38] != 1)
+        return 0;
+    for (int i = 0; i < 31; i++)
+    {
+        uint8_t byte = table[i / 4] >> (8 * (i % 4));
+        if (p[7 + i] != byte || p[39 + i] != byte)
+            return 0;
+    }
+    return 1;
+}
+
+#endif

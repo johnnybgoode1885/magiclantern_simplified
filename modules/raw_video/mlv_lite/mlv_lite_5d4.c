@@ -12,7 +12,7 @@
  * clip, by default to the card Canon is not recording to (RAW4K/), so the
  * RAW stream does not share a card interface with Canon's MJPEG.
  *
- * "Recording area" saves a centered crop of each frame (compacted in place
+ * "Resolution" saves a centered crop of each frame (compacted in place
  * before the write), and "Frame rate" can keep every other frame, so the
  * data rate can fit the card for long clips. Files over ~3.75 GB continue
  * in .M00, .M01, ... with the same GUID.
@@ -42,6 +42,8 @@ static void set_type(void *header, const char *type)
     memcpy(((mlv_hdr_t *)header)->blockType, type, 4);
 }
 
+#define SENSOR_WIDTH 6720
+#define FHD_SAMPLING_X 3
 #define WIDTH 4104
 #define HEIGHT 2166
 #define PITCH 6156
@@ -74,12 +76,20 @@ static int *raw4k_area_ptr, *raw4k_half_rate_ptr;
 
 /* Saved geometry, fixed for each session. Offsets are even so the crop
  * keeps the GBRG phase; x is a multiple of 4, a whole 6-byte RAW12 group. */
+/* Keep existing raw.5d4.area indices stable. Stripe matches the size of
+ * one Canon MJPEG stripe, but is centered on the RAW frame. */
 static const struct { int width, height; } areas[] = {
-    { WIDTH, HEIGHT }, { 2560, 1440 }, { 1920, 1080 }, { 1280, 720 },
+    { WIDTH, HEIGHT },
+    { 2560, 1440 },
+    { 1920, 1080 },
+    { 1280, 720 },
+    { 4096, 2160 },
+    { 2064, 2160 },
 };
 static int out_width = WIDTH, out_height = HEIGHT, out_x, out_y;
 /* Output sample format: 4K is RAW12 GBRG; 1080p is 16-bit (see fhd_*). */
 static int out_bpp = 12, out_black = 512, out_white = 4095;
+#define FHD_CFA_RGGB 0x02010100u
 static uint32_t out_cfa = 0x01000201;
 static int out_rawc_y;           /* nonzero: write RAWC with this vertical/3 sampling */
 static int out_lj92;             /* frames are LJ92 streams (MLVI video class flag) */
@@ -90,9 +100,14 @@ static int fps_nom = 25000;
 static uint64_t session_guid;
 static uint32_t copy_us_max, copy_us_total, copy_count;
 
+static int selected_area(void)
+{
+    return COERCE(raw4k_area, 0, (int)COUNT(areas) - 1);
+}
+
 static void set_geometry(void)
 {
-    int area = COERCE(raw4k_area, 0, (int)COUNT(areas) - 1);
+    int area = selected_area();
     out_width = areas[area].width;
     out_height = areas[area].height;
     out_x = ((WIDTH - out_width) / 2) & ~3;     /* whole 4-pixel/6-byte groups */
@@ -220,6 +235,10 @@ static void make_file_name(struct card_info *card, char *name, int size)
 
 static int mlv_stop_flags;             /* 8 = clip stopped on a write error */
 
+#ifdef USB_LJ_MIRROR
+extern void usbplus_lj_v1(unsigned event, const void *source, unsigned size, unsigned gap);
+#endif
+
 static int write_headers(FILE *file, uint32_t frames, int chunk)
 {
     mlv_file_hdr_t mlvi = {0};
@@ -258,8 +277,7 @@ static int write_headers(FILE *file, uint32_t frames, int chunk)
     rawi.raw_info.active_area.y2 = out_height;
     rawi.raw_info.active_area.x2 = out_width;
     rawi.raw_info.exposure_bias[1] = 1;
-    /* GBRG at the raster origin, from the saved camera frames; the crop
-     * offsets are even, so every saved area keeps it. */
+    /* 4K GBRG and FHD RGGB retain their phase through even crop offsets. */
     rawi.raw_info.cfa_pattern = out_cfa;
     rawi.raw_info.calibration_illuminant1 = raw_info.calibration_illuminant1;
     memcpy(rawi.raw_info.color_matrix1, raw_info.color_matrix1, sizeof(rawi.raw_info.color_matrix1));
@@ -275,11 +293,14 @@ static int write_headers(FILE *file, uint32_t frames, int chunk)
     mlv_rawc_hdr_t rawc = {0};
     set_type(&rawc, "RAWC");
     rawc.blockSize = sizeof(rawc);
-    rawc.sensor_res_x = 6720;
+    rawc.sensor_res_x = SENSOR_WIDTH;
     rawc.sensor_res_y = 4480;
     rawc.sensor_crop = 100;
-    rawc.binning_x = 3;
+    rawc.binning_x = FHD_SAMPLING_X;
     rawc.binning_y = out_rawc_y;
+    /* VIDF offsets are relative to the capture. The absolute sensor
+     * origin requested by RAWC has not been measured. */
+    rawc.offset_x = rawc.offset_y = -32768;
 
     mlv_wavi_hdr_t wavi = {0};
     set_type(&wavi, "WAVI");
@@ -291,6 +312,21 @@ static int write_headers(FILE *file, uint32_t frames, int chunk)
     wavi.blockAlign = 2 * out_audio_ch;
     wavi.bitsPerSample = 16;
 
+#ifdef USB_LJ_MIRROR
+    if (out_lj92 && !frames && !chunk)
+    {
+        static uint8_t header[sizeof(mlvi)+sizeof(rawi)+sizeof(idnt)+sizeof(rawc)+sizeof(wavi)];
+        unsigned used = 0;
+#define APPEND_MLV(h) do { memcpy(header+used, &(h), sizeof(h)); used += sizeof(h); } while (0)
+        APPEND_MLV(mlvi);
+        APPEND_MLV(rawi);
+        APPEND_MLV(idnt);
+        if (out_rawc_y) APPEND_MLV(rawc);
+        if (out_audio_ch) APPEND_MLV(wavi);
+#undef APPEND_MLV
+        usbplus_lj_v1(1, header, used, 0);
+    }
+#endif
     return FIO_WriteFile(file, &mlvi, sizeof(mlvi)) == sizeof(mlvi) &&
            FIO_WriteFile(file, &rawi, sizeof(rawi)) == sizeof(rawi) &&
            FIO_WriteFile(file, &idnt, sizeof(idnt)) == sizeof(idnt) &&
@@ -1153,7 +1189,7 @@ static void record_fhd_session(void)
     out_bpp = 16;
     out_black = 4088;           /* replaced by the measured value */
     out_white = 16383;          /* provisional: clipping level not yet measured */
-    out_cfa = 0x00010102;       /* BGGR, provisional (greens on the anti-diagonal) */
+    out_cfa = FHD_CFA_RGGB;
     out_rawc_y = 4;             /* 1824 x 774 shown as 16:9: 4/3 vertical stretch */
     fps_nom = raw4k_half_rate ? 12500 : 25000;
     session_guid = ((uint64_t)get_us_clock() << 32) ^ get_ms_clock();
@@ -1355,7 +1391,10 @@ static void raw4k_task(void)
             session_active = 1;
             ml_only = 1;
             if (raw_lossless)
+            {
                 record_lj_session();
+                set_recording_custom(CUSTOM_RECORDING_NOT_RECORDING);
+            }
             else
                 record_fhd_session();
             ml_only = 0;
@@ -1389,12 +1428,144 @@ static MENU_UPDATE_FUNC(buffers_update)
                   raw4k_buffers * (FRAME_BYTES >> 20));
 }
 
-static MENU_UPDATE_FUNC(area_update)
+static char area_labels[COUNT(areas)][12];
+static const char *area_choices[COUNT(areas)];
+
+static char lj_labels[LJ_WINDOW_COUNT][12];
+static const char *lj_choices[LJ_WINDOW_COUNT];
+
+static MENU_SELECT_FUNC(resolution_select)
 {
-    int area = COERCE(raw4k_area, 0, (int)COUNT(areas) - 1);
-    uint32_t bytes = areas[area].width * 3 / 2 * areas[area].height;
+    if (session_active || ml_rec_request || !delta)
+        return;
+    int lossless = movie_is_fhd25() && raw_lossless;
+    if (!lossless && !movie_is_4k25())
+        return;
+    int *setting = lossless ? lj_area_ptr : raw4k_area_ptr;
+    int count = lossless ? LJ_WINDOW_COUNT : (int)COUNT(areas);
+    int index = (unsigned)*setting < (unsigned)count ? *setting : 0;
+    set_config_var_ptr(setting, (index + (delta > 0 ? 1 : -1) + count) % count);
+}
+
+/* Preview the next MLV without touching live encoder state. Only
+ * LJ_GEOM_REC is accepted by lj_geom_ready for lossless recording. */
+static int menu_geometry(int *width, int *height)
+{
+    if (movie_is_4k25())
+    {
+        int i = selected_area();
+        *width = areas[i].width;
+        *height = areas[i].height;
+        return 1;
+    }
     if (movie_is_fhd25())
-        bytes = FHD_BYTES;      /* 1080p: full 1824x774 16-bit frame, area not used */
+    {
+        const struct lj_window *w = lj_window_for(*lj_area_ptr);
+        *width = raw_lossless ? w->width : FHD_WIDTH;
+        *height = raw_lossless ? w->height : FHD_HEIGHT;
+        return FHD_SAMPLING_X;
+    }
+    return 0;
+}
+
+static MENU_UPDATE_FUNC(resolution_update)
+{
+    int width, height;
+    int sampling = menu_geometry(&width, &height);
+    int lossless = sampling == FHD_SAMPLING_X && raw_lossless;
+    entry->priv = lossless ? lj_area_ptr : raw4k_area_ptr;
+    entry->choices = lossless ? lj_choices : area_choices;
+    entry->max = lossless ? LJ_WINDOW_COUNT - 1 : sampling == 1 ? COUNT(areas) - 1 : 0;
+    entry->icon_type = entry->max ? IT_DICE : IT_ALWAYS_ON;
+    if (!sampling)
+    {
+        MENU_SET_VALUE("N/A");
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Set Canon to Full HD 25p or 4K 25p.");
+        return;
+    }
+    MENU_SET_VALUE("%dx%d", width, height);
+    if (sampling == 1)
+        MENU_SET_HELP("4K 25p: full frame or centered crop. 2064x2160 is stripe-sized.");
+    else if (lossless)
+        MENU_SET_HELP("1080p lossless: full width or centered crop for lower data rates.");
+    else
+        MENU_SET_HELP("Fixed in 16-bit mode. Select lossless for other resolutions.");
+}
+
+static MENU_UPDATE_FUNC(crop_factor_update)
+{
+    int width, height;
+    int sampling = menu_geometry(&width, &height);
+    if (!sampling)
+    {
+        MENU_SET_VALUE("N/A");
+        return;
+    }
+    int span = width * sampling;
+    int factor = (SENSOR_WIDTH * 100 + span / 2) / span;
+    int estimate = sampling == FHD_SAMPLING_X && width == FHD_WIDTH;
+    MENU_SET_VALUE("%s%d.%02dx", estimate ? "~" : "", factor / 100, factor % 100);
+    MENU_SET_HELP("Horizontal crop vs full sensor width, based on RAW sampling.");
+}
+
+void mlv_lite_5d4_resolution(struct menu_entry *entry, struct menu_entry *crop,
+                             int *area, int *lj_area)
+{
+    *crop = (struct menu_entry) {
+        .name = "Crop factor",
+        .icon_type = IT_ALWAYS_ON,
+        .update = crop_factor_update,
+    };
+    lj_area_ptr = lj_area;
+    for (int i = 0; i < LJ_WINDOW_COUNT; i++)
+    {
+        snprintf(lj_labels[i], sizeof(lj_labels[i]), "%dx%d",
+                 lj_windows[i].width, lj_windows[i].height);
+        lj_choices[i] = lj_labels[i];
+    }
+    raw4k_area_ptr = area;
+    for (unsigned i = 0; i < COUNT(areas); i++)
+    {
+        snprintf(area_labels[i], sizeof(area_labels[i]), "%dx%d",
+                 areas[i].width, areas[i].height);
+        area_choices[i] = area_labels[i];
+    }
+    *entry = (struct menu_entry) {
+        .name = "Resolution",
+        .priv = area,
+        .max = COUNT(areas) - 1,
+        .choices = area_choices,
+        .select = resolution_select,
+        .update = resolution_update,
+    };
+}
+
+static MENU_SELECT_FUNC(rate_select)
+{
+    if (!session_active && !(movie_is_fhd25() && raw_lossless))
+        set_config_var_ptr(priv, !raw4k_half_rate);
+}
+
+static MENU_UPDATE_FUNC(rate_update)
+{
+    uint32_t bytes;
+    if (movie_is_4k25())
+    {
+        int i = selected_area();
+        bytes = areas[i].width * 3 / 2 * areas[i].height;
+    }
+    else if (movie_is_fhd25())
+    {
+        if (raw_lossless)
+        {
+            MENU_SET_VALUE("25 fps");
+            MENU_SET_HELP("1080p lossless records at 25 fps. Data rate varies.");
+            return;
+        }
+        bytes = FHD_BYTES;
+    }
+    else
+        return;
     MENU_SET_RINFO("%d MB/s", (int)(bytes / 1000 * (raw4k_half_rate ? 125 : 250) / 10000));
 }
 
@@ -1408,15 +1579,16 @@ static MENU_SELECT_FUNC(lossless_select)
     if (session_active)
         return;
     /* Use config setter so module .cfg actually persists across reboot. */
-    int next = raw_lossless ? 0 : 1;
+    int was = raw_lossless;
+    int next = (raw_lossless + 1) % LJ_FORMAT_COUNT;
     if (priv)
         set_config_var_ptr((int *)priv, next);
     else
         raw_lossless = next;
     if (lj_engine_dead)
         return;
-    if (raw_lossless && lv && movie_is_fhd25())
-        lj_arm();               /* PREWIN2; save_raw only after geom sticky */
+    if (raw_lossless && !was && lv && movie_is_fhd25())
+        lj_arm();               /* only when lossless turns on: 14 <-> 12 keeps the armed path */
     else if (!raw_lossless)
         lj_disarm();
 }
@@ -1446,20 +1618,12 @@ static struct menu_entry raw4k_menu[] = {
         .help2 = "Falls back to Canon's card (DCIM) if the other slot is empty or full.",
     },
     {
-        .name = "Recording area",
-        .priv = NULL,
-        .max = COUNT(areas) - 1,
-        .choices = CHOICES("4104x2166", "2560x1440", "1920x1080", "1280x720"),
-        .update = area_update,
-        .help = "Centered 1:1 crop of Canon's 4K sensor readout. Smaller = less data,",
-        .help2 = "so clips can run longer with Write while recording ON.",
-    },
-    {
         .name = "Frame rate",
         .priv = NULL,
         .max = 1,
         .choices = CHOICES("25 fps", "12.5 fps"),
-        .update = area_update,
+        .select = rate_select,
+        .update = rate_update,
         .help = "12.5 fps keeps every other Canon frame: half the data rate.",
     },
     {
@@ -1472,11 +1636,11 @@ static struct menu_entry raw4k_menu[] = {
     {
         .name = "1080p format",
         .priv = NULL,               /* set in init → CONFIG raw.5d4.lossless */
-        .max = 1,
-        .choices = CHOICES("16-bit", "14-bit lossless"),
+        .max = LJ_FORMAT_COUNT - 1,
+        .choices = CHOICES("16-bit", "14-bit lossless", "12-bit lossless", "12-bit Navy", "10-bit Navy"),
         .select = lossless_select,
-        .help = "14-bit lossless LJ92 of the 2304x1290 FIFO (2288x1286, PREWIN2).",
-        .help2 = "MENU twice after enabling, then Record. No 1808x770 path.",
+        .help = "Navy: experimental LJ92 tables, reduced precision.",
+        .help2 = "MENU twice after enabling, then Record.",
     },
     {
         .name = "Sound",
@@ -1533,19 +1697,20 @@ void mlv_lite_5d4_update(struct menu_entry *entry, struct menu_display_info *inf
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "RAW lossless: restart camera");
     else if (movie_is_fhd25() && raw_lossless)
     {
-            if (lj_geom_ready())
-            {
-                if (!lj_save_raw_on)
-                    lj_enable_save_raw();   /* MENU clears it; turn back on once geom sticks */
-                MENU_SET_WARNING(MENU_WARN_INFO, "1080p lossless LJ92 (2288x1286 ready). Last: %s",
-                                 last_file[0] ? last_file : "none");
-            }
+        if (lj_geom_ready())
+        {
+            if (!lj_save_raw_on)
+                lj_enable_save_raw();   /* MENU clears it; turn back on once geom sticks */
+            const struct lj_window *w = lj_window_for(*lj_area_ptr);
+            MENU_SET_WARNING(MENU_WARN_INFO, "1080p LJ92 (%dx%d ready). Last: %s",
+                             w->width, w->height, last_file[0] ? last_file : "none");
+        }
         else
             MENU_SET_WARNING(MENU_WARN_INFO, "1080p lossless LJ92 (press MENU twice). Last: %s",
                              last_file[0] ? last_file : "none");
     }
     else if (movie_is_fhd25())
-        MENU_SET_WARNING(MENU_WARN_INFO, "1080p 16-bit path unused for lossless. Last: %s",
+        MENU_SET_WARNING(MENU_WARN_INFO, "1080p 16-bit RAW. Last: %s",
                          last_file[0] ? last_file : "none");
     else
         MENU_SET_WARNING(MENU_WARN_INFO, "Press Canon's Record button. Last file: %s",
@@ -1558,16 +1723,17 @@ int mlv_lite_5d4_busy(void)
 }
 
 void mlv_lite_5d4_init(volatile int *raw_video_enabled, int *buffers, int *write_live,
-                       int *card_mode, int *area, int *half_rate, int *lossless)
+                       int *card_mode, int *half_rate, int *lossless)
 {
+#ifdef USB_LJ_MIRROR
+    usbplus_lj_v1(0, NULL, 0, 0);
+#endif
     raw4k_card_ptr = card_mode;
     raw4k_menu[2].priv = card_mode;
-    raw4k_area_ptr = area;
     raw4k_half_rate_ptr = half_rate;
-    raw4k_menu[3].priv = area;
-    raw4k_menu[4].priv = half_rate;
+    raw4k_menu[3].priv = half_rate;
     raw_lossless_ptr = lossless;
-    raw4k_menu[6].priv = lossless;  /* "1080p format" */
+    raw4k_menu[5].priv = lossless;  /* "1080p format" */
     raw_video_enabled_ptr = raw_video_enabled;
     raw4k_buffers_ptr = buffers;
     raw4k_write_live_ptr = write_live;
