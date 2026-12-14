@@ -52,6 +52,7 @@ ML_MODULES = \
     usbstor \
     usbmode \
     mfconf \
+    filmlook \
     selftest \
     adv_int \
     crop_rec \
