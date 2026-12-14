@@ -225,7 +225,11 @@ endif
 $(ZIP_DIR): | $(BUILD_DIR)
 	$(CP) $(TOP_DIR)/data/cropmks/*.bmp $(BUILD_DIR)/zip/ML/cropmks
 	$(CP) $(TOP_DIR)/data/vram/*.lut $(BUILD_DIR)/zip/ML/data
+ifeq ($(MODEL),5D4)
+	$(PYTHON3) make_help.py $(ZIP_DIR)/ML/doc
+else
 	-$(CP) -v $(TOP_DIR)/doc/cam/* $(BUILD_DIR)/zip/ML/doc
+endif
 	$(CP) $(TOP_DIR)/data/fonts/*.rbf $(BUILD_DIR)/zip/ML/fonts
 	$(CP) $(TOP_DIR)/scripts/*.lua $(BUILD_DIR)/zip/ML/scripts
 	$(CP) $(TOP_DIR)/scripts/lib/*.lua $(BUILD_DIR)/zip/ML/scripts/lib
@@ -271,7 +275,11 @@ else
 # installer FIR; but failure is allowed since some cams
 # don't have that, either.
 zip_contents:: | $(BUILD_DIR)
+ifeq ($(MODEL):$(wildcard $(INSTALLER_FIR)),5D4:)
+	@echo "No prebuilt $(INSTALLER_FIR) available for $(MODEL)"
+else
 	-$(CP) $(INSTALLER_FIR) $(ZIP_DIR)/
+endif
 endif
 
 

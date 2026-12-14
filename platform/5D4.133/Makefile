@@ -24,3 +24,30 @@ ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/usb_hold.o
 
 include ../Makefile
 .DEFAULT_GOAL := $(BUILD_DIR)/cam_complete
+
+# The generic EDMAC module links legacy DMA tests. Package only the
+# shadow viewer on this port, without changing other cameras' modules.
+.PHONY: $(ZIP_DIR)
+# Standalone builds must also check for changes in shared module sources.
+# Multi-camera builds coordinate that step in the parent Makefile.
+ifeq ($(MAKELEVEL),0)
+.PHONY: $(MODULES_DIR)/$(BUILD_DIR)/default_modules_complete
+endif
+# When the original capture workspace is present, verify the actual dumps.
+# Standalone source distributions still check the pinned stub inventory.
+RESEARCH_5D4 ?=
+VIEWER_DIR = $(MODULES_DIR)/dev_tools/edmac_5d4
+ENABLED_MODULES = adv_int arkanoid bench edmac file_man filmlook lua mfconf mlv_lite
+zip_contents:: | $(BUILD_DIR)
+	# Remove stale copies from incremental builds. Neither has a 5D4 backend.
+	rm -f $(ZIP_MODULES_DIR)/crop_rec.mo $(ZIP_MODULES_DIR)/dual_iso.mo
+	$(MAKE) -C $(VIEWER_DIR)
+	$(PYTHON3) check_analysis.py $(filter %.o,$(ML_OBJS) $(ML_REBOOT_OBJ))
+	$(CP) $(VIEWER_DIR)/build/edmac.mo $(CAM_MODULES_DIR)/
+	$(CP) $(VIEWER_DIR)/build/edmac.mo $(ZIP_MODULES_DIR)/
+	mkdir -p $(ZIP_DIR)/ML/SETTINGS
+	@for mod in $(ENABLED_MODULES); do \
+	    rm -f $(ZIP_MODULES_DIR)/$$mod.hid && \
+	    touch $(ZIP_DIR)/ML/SETTINGS/$$mod.en || exit 1; \
+	done
+	$(PYTHON3) check_foundation.py $(RESEARCH_5D4)
