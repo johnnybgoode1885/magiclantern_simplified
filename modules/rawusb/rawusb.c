@@ -13,6 +13,24 @@
 #include "arm-mcr.h"
 #include <string.h>
 #include "rawprobe.h"
+#ifdef USB_COMBINED
+#include "config.h"
+#include "lens.h"
+#include "bmp.h"
+#include "../usbplus/service.h"
+extern int display_is_on(void);
+extern void redraw(void);
+static int files_ready;
+static void usb_poll_ui(void);
+static void usb_service_tick(void);
+static int usb_stream_active(void);
+static void usb_stream_release(void);
+static void usb_scratch_release(void);
+static unsigned usb_scratch_size;
+static volatile int usb_disconnect_pending;
+static int usb_extended_busy(void);
+static int usb_debug_busy(void);
+#endif
 
 #define RAWUSB_OPCODE 0xa1e9
 #define RAWUSB_CAPABILITIES 0x5241570f
@@ -142,6 +160,9 @@ static int usb_boot_cable;
 static volatile uint32_t usb_physical_connect = UINT32_MAX;
 static volatile uint32_t usb_device_connect = UINT32_MAX;
 static uint32_t usb_boot_start_ms;
+#ifdef USB_COMBINED
+static volatile uint32_t usb_first_paint_ms;
+#endif
 
 static volatile uint32_t usb_pc_start_skips, usb_pc_notify_skips, usb_lock_skips;
 static int usb_lock_hook_installed;
@@ -208,6 +229,9 @@ PROP_HANDLER(CANON_PROP_PHYSICAL_CONNECT)
         uint32_t value = 0;
         memcpy(&value, buf, len);
         usb_physical_connect = value;
+#ifdef USB_COMBINED
+        if (!value) usb_disconnect_pending = 1;
+#endif
     }
 }
 
@@ -255,6 +279,9 @@ static unsigned int release_usb_ui_lock(unsigned int unused)
     if (rawusb_stopping)
         return 0;
 
+#ifdef USB_COMBINED
+    usb_poll_ui();
+#endif
     uint32_t generation = usb_icu_lock_generation;
     if (generation == usb_icu_handled_generation)
         return 0;
@@ -672,10 +699,18 @@ static int save_edmac8_poll_trace(unsigned int count)
 
 static void test_raw_buffer_rotation(void)
 {
-    if (raw_probe_running)
+    uint32_t irq = cli();
+    if (raw_probe_running || RECORDING
+#ifdef USB_COMBINED
+        || usb_debug_busy()
+#endif
+        )
+    {
+        sei(irq);
         return;
-
+    }
     raw_probe_running = 1;
+    sei(irq);
     NotifyBox(3000, "Close ML menu and return to RAW movie Live View");
     for (int i = 0; i < 100; i++)
     {
@@ -744,7 +779,7 @@ extern int hpcopy_reserve(int *channel);
 extern int hpcopy_release(int channel);
 extern int xdmac_copy_sync(int channel, void *dst, void *src, unsigned int size);
 
-static void test_raw_dma(unsigned int size)
+static void run_raw_dma(unsigned int size)
 {
     enum { guard = 64 };
     uint8_t *source_allocation = fio_malloc(size + 3 * guard);
@@ -795,6 +830,25 @@ static void test_raw_dma(unsigned int size)
         NotifyBox(7000, "RAW DMA data check failed");
     else
         NotifyBox(7000, "RAW DMA passed, %d MiB in %d us", (int)(size >> 20), elapsed);
+}
+
+static void test_raw_dma(unsigned int size)
+{
+    uint32_t irq = cli();
+    if (raw_probe_running || RECORDING
+#ifdef USB_COMBINED
+        || usb_debug_busy()
+#endif
+        )
+    {
+        sei(irq);
+        NotifyBox(2000, "Stop USB or RAW activity first");
+        return;
+    }
+    raw_probe_running = 1;
+    sei(irq);
+    run_raw_dma(size);
+    raw_probe_running = 0;
 }
 
 static void test_raw_dma_small(void)
@@ -953,6 +1007,19 @@ static void usb_boot_poll(void)
     uint32_t elapsed = get_ms_clock() - usb_boot_start_ms;
     int changed = 0;
 
+#ifdef USB_COMBINED
+    /* Keep log formatting in the existing logger, off the drawing path. */
+    static int paint_logged;
+    uint32_t paint = usb_first_paint_ms;
+    if (paint && !paint_logged && sizeof(usb_boot_log) - usb_boot_log_len >= 96)
+    {
+        usb_boot_log_len += snprintf(usb_boot_log + usb_boot_log_len,
+            sizeof(usb_boot_log) - usb_boot_log_len,
+            "%d ms USB picker first paint (%d ms after module start)\n",
+            (int)paint, (int)(paint - usb_boot_start_ms));
+        paint_logged = 1;
+    }
+#endif
     /* A cable seen this early was in at boot. */
     if (!usb_boot_cable && elapsed < 5000 &&
         (usb_cable_in() || usb_cable_screen() || (usb_icu_current & 0x5f) == 0x5f))
@@ -992,6 +1059,10 @@ static unsigned int sample_movie_live_view(unsigned int unused)
     if (rawusb_stopping)
         return 0;
     usb_boot_poll();
+#ifdef USB_COMBINED
+    usb_service_tick();
+    if (!files_ready) files_ready = usb_files_register();
+#endif
     register_rawusb();
     enable_usb_local_controls();
 
@@ -1020,7 +1091,11 @@ static void trace_usb_live_view(void)
 {
     uint32_t irq = cli();
     if (usb_transition_active || usb_trace_downloading || usb_trace_state == USB_TRACE_IN_RAM ||
-        raw_probe_running || RECORDING)
+        raw_probe_running || RECORDING
+#ifdef USB_COMBINED
+        || usb_debug_busy()
+#endif
+        )
     {
         sei(irq);
         NotifyBox(3000, "Stop recording or wait for the active USB/RAW test");
@@ -1144,6 +1219,9 @@ static int rawusb_send_log(struct ptp_context *context, struct ptp_msg *response
     response->param[0] = size;
     response->param[1] = rawusb_crc32(data, size);
     response->param_count = 2;
+#ifdef USB_COMBINED
+    return usb_send_buffer(context, data, size);
+#else
     for (unsigned int offset = 0; offset < size;)
     {
         unsigned int part = MIN(64 * 1024u, size - offset);
@@ -1153,6 +1231,7 @@ static int rawusb_send_log(struct ptp_context *context, struct ptp_msg *response
         offset += part;
     }
     return 1;
+#endif
 }
 
 static int rawusb_download(struct ptp_context *context, unsigned int id, struct ptp_msg *response)
@@ -1424,6 +1503,9 @@ static int rawusb_ch8_frame(struct ptp_context *context, struct ptp_msg *respons
     response->param[2] = geometry;
     response->param[3] = done;
     response->param_count = 4;
+#ifdef USB_COMBINED
+    return usb_send_buffer(context, data, size);
+#else
     for (uint32_t offset = 0; offset < size;)
     {
         unsigned int part = MIN(64 * 1024u, size - offset);
@@ -1433,6 +1515,7 @@ static int rawusb_ch8_frame(struct ptp_context *context, struct ptp_msg *respons
         offset += part;
     }
     return 1;
+#endif
 }
 
 enum { update_header_size = 13, update_max_files = 24 };
@@ -1672,6 +1755,20 @@ static int rawusb_reload_probe(const uint8_t *data, unsigned int size)
     return 1;
 }
 
+/* Consume rejected host uploads within the existing update limit. */
+static int rawusb_discard(struct ptp_context *ctx, int size)
+{
+    uint8_t buffer[512];
+    if (size > RAWUSB_UPDATE_LIMIT || !ctx->recv_data) return 0;
+    while (size > 0)
+    {
+        int part = MIN(size, (int)sizeof(buffer));
+        if (ctx->recv_data(ctx->handle, buffer, part, NULL, NULL)) break;
+        size -= part;
+    }
+    return 0;
+}
+
 static int rawusb_upload(struct ptp_context *context, uint32_t page)
 {
     int bundle = page == RAWUSB_UPDATE;
@@ -1679,10 +1776,10 @@ static int rawusb_upload(struct ptp_context *context, uint32_t page)
         return 0;
     int size = context->get_data_size(context->handle);
     if (size < 13 + 52 || size > (bundle ? RAWUSB_UPDATE_LIMIT : RAWUSB_FILE_LIMIT))
-        return 0;
+        return rawusb_discard(context, size);
     uint8_t *data = fio_malloc(size);
     if (!data)
-        return 0;
+        return rawusb_discard(context, size);
     int ok = 1;
     for (int offset = 0; ok && offset < size;)
     {
@@ -1694,6 +1791,9 @@ static int rawusb_upload(struct ptp_context *context, uint32_t page)
     int install = ok && !module_update_in_progress && !rawprobe_running && !rawusb_stopping &&
                   !RECORDING && !raw_probe_running && !usb_transition_active &&
                   usb_trace_state != USB_TRACE_IN_RAM;
+#ifdef USB_COMBINED
+    if (usb_extended_busy()) install = 0;
+#endif
     if (install)
         module_update_in_progress = 1;
     sei(irq);
@@ -1710,7 +1810,41 @@ static int rawusb_upload(struct ptp_context *context, uint32_t page)
     return ok;
 }
 
-static int rawusb_status(void *unused, struct ptp_context *context, uint32_t opcode,
+#ifdef USB_COMBINED
+#include "../usbplus/mirror.h"
+#include "../usbplus/stream.h"
+#include "../usbplus/ui.h"
+static unsigned int usb_raw_key(unsigned int opaque)
+{
+    return usb_raw_event((const struct event *)(uintptr_t)opaque);
+}
+#include "../usbplus/control.h"
+#include "../usbplus/webcam.h"
+static int usb_extended_busy(void)
+{
+    return usb_waiting() || usb_mounted || usb_stream_active() || usb_mirror_active() || usb_disconnect_pending;
+}
+
+static int usb_debug_busy(void)
+{
+    return usb_extended_busy() || usb_transaction || usb_blocked();
+}
+
+static void usb_service_tick(void)
+{
+    if ((usb_stream_expired() || usb_mirror_active()) && usb_enter())
+    {
+        usb_stream_poll();
+        usb_mirror_poll();
+        usb_files_leave();
+    }
+}
+#define RAWUSB_RAM_CAP USB_CONTROL_CAP
+#else
+#include "ram_bench.h"
+#endif
+
+static int rawusb_dispatch(void *unused, struct ptp_context *context, uint32_t opcode,
                          uint32_t session, uint32_t transaction, uint32_t page)
 {
     if (!context || !context->send_resp)
@@ -1732,9 +1866,59 @@ static int rawusb_status(void *unused, struct ptp_context *context, uint32_t opc
     {
         response.param_count = 2;
         response.param[0] = RAWUSB_CAPABILITIES;
-        response.param[1] = 1 | (usb_transition_active ? 2 : 0) | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512;
+        response.param[1] = 1 | (usb_transition_active ? 2 : 0) | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | RAWUSB_RAM_CAP;
         return context->send_resp(context->handle, &response);
     }
+#ifndef USB_COMBINED
+    if ((page & 0xffff0000u) == RAWUSB_RAM_PAGE)
+    {
+        response.param_count = 0;
+        if (!rawusb_ram_bench(context, page, &response))
+            response.id = PTP_RC_GeneralError;
+        return context->send_resp(context->handle, &response);
+    }
+#else
+    if (page >= MIRROR_BASE && page <= MIRROR_BASE + 2)
+    {
+        response.param_count = 0;
+        int ready = !usb_waiting() && usb_service == USB_DATA && !usb_mounted && !usb_stream_active() &&
+                    !usb_disconnect_pending && usb_cable_in() && !rawusb_stopping &&
+                    (page != MIRROR_BASE + 1 || !usb_blocked());
+        if (!mirror_request(context, page, &response, ready)) response.id = PTP_RC_GeneralError;
+        return context->send_resp(context->handle, &response);
+    }
+    if ((page & 0xffffff00u) == USB_CONTROL_BASE ||
+        (page & 0xffff0000u) == 0x53540000u || page == USB_WEBCAM_FRAME)
+    {
+        response.param_count = 0;
+        int ok;
+        if ((page & 0xffffff00u) == USB_CONTROL_BASE)
+            ok = usb_control_request(context, page, &response);
+        else
+        {
+            int ready = !usb_waiting() && !usb_blocked() && !usb_disconnect_pending && !usb_mounted &&
+                        usb_cable_in() && !gui_menu_shown();
+            if (page == USB_WEBCAM_FRAME)
+                ok = ready && usb_service == USB_WEBCAM && usb_webcam_frame(context, &response);
+            else
+                ok = usb_stream_request(context, page, &response, ready && usb_service == USB_DATA);
+        }
+        if (!ok)
+        {
+            response.id = PTP_RC_GeneralError;
+            response.param_count = 0;
+        }
+        return context->send_resp(context->handle, &response);
+    }
+    if ((page & 0xffff0000u) == 0x55420000u ||
+        (usb_extended_busy() && (page == RAWUSB_RAW_PROGRESS || page == RAWUSB_CH8_FRAME)) ||
+        (page == RAWUSB_CH8_FRAME && usb_service != USB_DATA))
+    {
+        response.id = PTP_RC_GeneralError;
+        response.param_count = 0;
+        return context->send_resp(context->handle, &response);
+    }
+#endif
     if (page == RAWUSB_USB_STATUS)
     {
         /* Report current state even when the main status page serves a saved snapshot. */
@@ -1833,6 +2017,27 @@ static int rawusb_status(void *unused, struct ptp_context *context, uint32_t opc
     return context->send_resp(context->handle, &response);
 }
 
+#ifdef USB_COMBINED
+static int rawusb_status(void *unused, struct ptp_context *context, uint32_t opcode,
+                         uint32_t session, uint32_t transaction, uint32_t page)
+{
+    if (!usb_enter())
+    {
+        if (context && context->get_data_size && (page == RAWUSB_UPLOAD ||
+            page == RAWUSB_UPDATE || page == RAWUSB_RELOAD_PROBE || page == USB_CONTROL_BASE + 1))
+            rawusb_discard(context, context->get_data_size(context->handle));
+        struct ptp_msg error = { .id = PTP_RC_GeneralError, .session = session,
+                                 .transaction = transaction };
+        return context && context->send_resp ? context->send_resp(context->handle, &error) : 1;
+    }
+    int rc = rawusb_dispatch(unused, context, opcode, session, transaction, page);
+    usb_files_leave();
+    return rc;
+}
+#else
+#define rawusb_status rawusb_dispatch
+#endif
+
 static int register_rawusb(void)
 {
     canon_ptp_handler handler = NULL;
@@ -1923,6 +2128,13 @@ static unsigned int rawusb_init(void)
 {
     if (!is_camera("5D4", "1.3.3"))
         return 1;
+#ifdef USB_COMBINED
+    usb_last_service = usb_valid_mode(usb_last_service);
+    usb_service = USB_PTP;
+    usb_select_poll(&popup, !!usb_cable_in(), 1, usb_last_service, get_ms_clock());
+    files_ready = usb_files_register();
+    menu_add("Prefs", usb_prefs, COUNT(usb_prefs));
+#endif
     menu_add("Debug", rawusb_menu, COUNT(rawusb_menu));
     usb_boot_start_ms = get_ms_clock();
     set_assert_hook(1);
@@ -1933,6 +2145,15 @@ static unsigned int rawusb_init(void)
 
 static unsigned int rawusb_deinit(void)
 {
+#ifdef USB_COMBINED
+    uint32_t irq = cli();
+    int active = usb_painted || usb_saved || usb_transaction || usb_mounted || usb_blocked() || usb_stream_active() ||
+                 usb_trace_downloading || usb_trace_state == USB_TRACE_IN_RAM ||
+                 snapshot_pending || edmac8_poll_active;
+    if (!active) rawusb_stopping = 1;
+    sei(irq);
+    if (active) return 1;
+#endif
     rawusb_stopping = 1;
     set_assert_hook(0);
     if (assert_hook_installed)
@@ -1955,11 +2176,18 @@ static unsigned int rawusb_deinit(void)
     if (registered)
     {
         canon_ptp_handler handler = NULL;
-        if (ptp_5d4_find_operation(RAWUSB_OPCODE, &handler) == 0 &&
-            handler == rawusb_status)
-            ptp_5d4_remove_operation(RAWUSB_OPCODE, 0);
+        if (ptp_5d4_find_operation(RAWUSB_OPCODE, &handler) != 0 ||
+            handler != rawusb_status || ptp_5d4_remove_operation(RAWUSB_OPCODE, 0) != 0)
+            return 1;
         registered = 0;
     }
+#ifdef USB_COMBINED
+    if (files_ready && !usb_files_remove()) return 1;
+    files_ready = 0;
+    usb_scratch_release();
+    menu_remove("Prefs", usb_prefs, COUNT(usb_prefs));
+#endif
+    menu_remove("Debug", rawusb_menu, COUNT(rawusb_menu));
     if (usb_trace_data)
     {
         fio_free(usb_trace_data);
@@ -1973,7 +2201,16 @@ MODULE_INFO_START()
     MODULE_DEINIT(rawusb_deinit)
 MODULE_INFO_END()
 
+#ifdef USB_COMBINED
+MODULE_CONFIGS_START()
+    MODULE_CONFIG(usb_last_service)
+MODULE_CONFIGS_END()
+#endif
+
 MODULE_CBRS_START()
+#ifdef USB_COMBINED
+    MODULE_CBR(CBR_KEYPRESS_RAW, usb_raw_key, 0)
+#endif
     MODULE_CBR(CBR_SECONDS_CLOCK, sample_movie_live_view, 0)
     MODULE_CBR(CBR_SHOOT_TASK, release_usb_ui_lock, 0)
     MODULE_CBR(CBR_VSYNC, sample_raw_frame, 0)
