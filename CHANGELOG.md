@@ -2,6 +2,42 @@
 
 ## Unreleased 5D4 1.3.3 work
 
+### 2026-12-13 to 2026-12-14
+
+#### Camera controls and packaging
+
+- Add seven indexed help pages and a read-only EDMAC channel viewer to
+  the 5D4 package. Include filmlook, Advanced Intervalometer, Arkanoid and
+  Lua. Omit crop_rec and dual_iso, which lack 5D4 backends.
+- Add filmlook for idle 1080p25 movie Live View. Browse presets and custom
+  cube files with the dial or joystick. Preview starts off and stops during
+  recording. The panel matrix approximates the selected look.
+- Drive intervalometer ramps from Quick Review and sample completed preview
+  frames for focus confirmation. Limit memory benchmarks to owned buffers.
+- Add optional storm pre-capture for six frames around a marked event.
+  Saving the burst to the card is a separate action. Lightning detection
+  remains experimental.
+
+#### Recording, USB and desktop tools
+
+- Keep lossless recording on the LTKIDS path, report missing stop events
+  in raw_vidx and include the 5D4 D65 matrix in Pepper MLV exports.
+- Add optional usbplus services for Files, RAW streaming and webcam output.
+  Confirm the service on the camera and unmount Files before switching.
+  Card writes require explicit opt-in in the combined module.
+- Add host tools for frame alignment, lossless MLV mirroring and ingest,
+  FAT image exchange, USB benchmarks and recovery of paired wide frames.
+  See the [Python tools guide](tools/5D4_TOOLS.md) for setup and examples.
+- Add an experimental RAW12 receiver for an existing Canon 4K25 recording.
+  Offline replay does not establish sustained capture on hardware.
+
+#### Build and diagnostics
+
+- Run GCC analysis before compiling 5D4 objects and check the reports
+  during packaging. Add offline tests for USB services and media handling.
+- Add optional probes for preview state, 4K timing and USB transfers.
+  Keep experimental capture modes out of the standard package.
+
 ### 2026-12-12
 
 - Add 25 fps lossless RAW recording with camera audio in MLV. Check Live View
