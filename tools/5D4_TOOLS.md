@@ -149,3 +149,98 @@ The repository contains source and documentation, not raw firmware dumps,
 camera captures or EEPROM contents. Captured files can contain identifiers,
 filenames, timestamps and image data. Review those separately before sharing;
 the source audit does not certify the privacy of future captures.
+
+## Combined USB services on 5D4 1.3.3
+
+Build the optional combined variant with `make -C modules/usbplus`. Its
+output is `modules/usbplus/build/rawusb.mo`. It replaces the normal rawusb
+binary. Disable standalone usbstor, usbbnch and usbmode for that build. Back up the
+prior module and settings before installation. Changing binaries requires
+a restart. Changing services within this build does not.
+
+The list highlights the saved choice until you press SET or unplug.
+Turn a dial or move the joystick to navigate. While selector_waiting is true,
+host mode changes are refused. After confirmation use **Prefs → USB mode**. For Files, install fusepy and libfuse, select Files
+first and run the first command. Run the second in another terminal before
+changing modes. If only DCIM/MISC appears, the fallback is active. Unmount
+and check the camera selection. Keep recording off and use one client.
+
+```sh
+python3 tools/5d4_storage.py --mount mnt/camera --devices
+python3 tools/5d4_storage.py --mount mnt/camera --unmount
+```
+
+Files starts read-only in the combined build. Enable **USB card writes**
+before mounting only when needed. Standalone usbstor v2 remains writable.
+For RAW snapshot, enter idle movie Live View and run
+`python3 tools/5d4_ptp_fetch.py --ch8-frame frame.raw`. A snapshot can tear.
+
+### Combined services · 13 December 2026
+
+Use a trusted host and one program at a time. Unmount Files and stop any
+capture before changing modes. The legacy bridge retains privileged module
+and probe upload support. Files read-only mode applies to the card service.
+
+```sh
+python3 tools/5d4_control.py inspect
+python3 tools/5d4_control.py mode raw
+python3 tools/5d4_stream.py --frames 25 check.raw
+python3 tools/5d4_stream.py --verify check.raw
+python3 tools/5d4_control.py mode webcam
+python3 tools/5d4_webcam.py --check --frames 50
+python3 tools/5d4_control.py mode ptp
+```
+
+Inspect is read-only and adds the optional C provider flag and storage IDs
+to the 56-word cached state report. State fields can be stale. For RAW
+and webcam start stock 1080p25 movie LV with recording and LTKIDS off.
+The older single snapshot remains available in RAW video mode.
+Use `state` for state only. The `put FILE`, `get NEWFILE` and `clear`
+subcommands operate on 1–65536 bytes of private diagnostic RAM with CRC
+and write readback. A disconnect clears it. No arbitrary address interface.
+
+- Direct MLDISK.IMG relay runs SCSI on the camera over PTP without FUSE.
+- Files, a FAT snapshot, and an SBC flash drive are separate card views.
+- The RAW recorder and finalized lossless takes use the stream tools above.
+- Preview, loopback, and the SBC webcam use the webcam tool above.
+
+Run the offline suite from a built 5D4.133 checkout with Python 3.11+,
+PyUSB, NumPy, FFmpeg, mtools, dosfstools, libusb development files, Clang,
+the ARM toolchain and qemu-arm. The optional guest tests also require a
+matching kernel and modules. Omit --reference without
+the private archive, and --guests without matching kernel files.
+
+```sh
+python3 modules/usbplus/tests/run.py --reference "$RESEARCH_5D4" --guests
+```
+
+### PTP interleave diagnostic
+
+Requires the separate usbbnch v2 module, Linux libusb development files,
+one exclusive 5D4 and no recording. These commands read synthetic data and
+Canon storage IDs. Stop at the first error. Keep the output of each run.
+
+```sh
+cc -O3 -Wall -Wextra -Werror tools/5d4_usb_async.c -pthread -lusb-1.0 -o ./usb5d
+./usb5d --test
+./usb5d --interleave
+./usb5d --interleave-long
+```
+
+
+## Optional paired lossless recorder
+
+Requires paired modules, PyUSB and a hard-link capable output filesystem. Recording still uses the card.
+
+    python3 tools/5d4_lj_mirror.py take.MLV --strict
+    python3 tools/5d4_lj_mirror.py take.MLV --compare card/ORIGINAL.MLV
+
+
+### V10 Files and POSIX views
+
+For writable SD or CF access, enable **USB card writes** in Prefs after
+choosing Files and before opening the mount. Release clears this setting.
+The optional device views live under the mount. Read dev/sensor or dev/state for one JSON snapshot.
+dev/sda and dev/sdb link to the corresponding mounted card roots. The mem
+and rom views require explicit local dump paths. Native USB disk still
+serves only the protected RAM test image.
