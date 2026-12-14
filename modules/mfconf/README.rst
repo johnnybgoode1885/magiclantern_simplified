@@ -16,4 +16,4 @@ length or aperture is needed. Not available in the optical viewfinder.
 
 5D4 1.3.3: the Live View buffer address is traced from firmware but not
 yet confirmed on camera. Check "Image source" in the submenu.
-See VALIDATION.md for details.
+See `the focus study <../../doc/research/manual-focus.md>`_ for details.

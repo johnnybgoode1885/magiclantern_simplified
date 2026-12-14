@@ -1,9 +1,9 @@
-"""Reproduce the FHD phase and clipping checks on the archived camera captures."""
+"""Check FHD phase and clipping with synthetic or caller-supplied inputs."""
+import argparse
 import ctypes as c
 from pathlib import Path
 import struct
 import subprocess
-import sys
 import tempfile
 
 import numpy as np
@@ -44,40 +44,82 @@ def decode(lib, payload):
         lib.lj92_close(handle)
 
 
-def phase(image):
-    # Coordinates in Bayer cells on the recorded desktop, before demosaicing.
+def phase(image, patches):
+    # Coordinates in Bayer cells in a calibration target, before demosaicing.
     def ratio(x, y):
         patch = image[2*y-12:2*y+14, 2*x-12:2*x+14].astype(float) - 2048
         return patch[::2, ::2].mean() / patch[1::2, 1::2].mean()
 
-    blue, neutral, warm = ratio(137, 242), ratio(139, 286), ratio(236, 286)
+    blue, neutral, warm = [ratio(x, y) for x, y in patches]
     print('Top-left / bottom-right for blue, neutral and warm patches', blue, neutral, warm)
     assert blue < neutral < warm
 
 
-def check(data, lib):
+def check(data, lib, patches, expected):
     counts = np.zeros(65536, dtype=np.int64)
+    sampled = 0
     for i, payload in enumerate(frames(data / 'calibration.MLV')):
         if i in (0, 30):
             image = decode(lib, payload)
+            sampled += 1
             if i == 0:
-                phase(image)
+                phase(image, patches)
             counts += np.bincount(image[10:-10, 25:-25].ravel(), minlength=65536)
     print('14-bit counts at 16382 and 16383', counts[16382:16384])
-    assert counts[16383] == 645922 and not counts[16384:].any()
+    if sampled != 2 or counts[16384:].any():
+        raise ValueError('Expected 14-bit samples in frames 0 and 30')
+    clipped = int(counts[16383])
 
     path = data / 'unpacked.MLV'
     counts.fill(0)
     for payload in frames(path):
         image = np.frombuffer(payload, '<u2').reshape(774, 1824)
         counts += np.bincount(image[10:-10, 25:-25].ravel(), minlength=65536)
+    if not counts.any():
+        raise ValueError('Missing unpacked samples')
     peak = np.flatnonzero(counts)[-1]
     print('16-bit maximum and occurrences', peak, counts[peak])
-    assert peak == 15272 and counts[peak] == 1
+    if expected and [clipped, peak, counts[peak]] != expected:
+        raise ValueError('Counts differ from the supplied reference')
+
+
+def synthetic():
+    image = np.full((1080, 1920), 4096, dtype='<u2')
+    patches = [(32, 32), (64, 32), (96, 32)]
+    for (x, y), value in zip(patches, (3072, 4096, 6144)):
+        image[2*y-12:2*y+14:2, 2*x-12:2*x+14:2] = value
+    phase(image, patches)
+    try:
+        phase(image, patches[::-1])
+    except AssertionError:
+        print('Synthetic reversed phase rejected')
+    else:
+        raise RuntimeError('Reversed phase accepted')
 
 
 if __name__ == '__main__':
-    with tempfile.TemporaryDirectory() as tmp:
-        library = Path(tmp) / 'lj92.so'
-        subprocess.run(['cc', '-O3', '-shared', '-fPIC', sys.argv[2], '-lm', '-o', library], check=True)
-        check(Path(sys.argv[1]) / 'data', c.CDLL(str(library)))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('fixtures', nargs='?', type=Path)
+    parser.add_argument('decoder', nargs='?', type=Path,
+                        default=Path(__file__).resolve().parents[2] / 'modules/raw_video/mlv_rec/lj92.c')
+    parser.add_argument('--patches', type=int, nargs=6, metavar='N',
+                        help='blue, neutral and warm Bayer-cell x y pairs')
+    parser.add_argument('--expected', type=int, nargs=3, metavar='N',
+                        help='clipped sample count, unpacked peak and peak count')
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error('Enable assertions for validation')
+    if args.fixtures is None:
+        if args.patches or args.expected:
+            parser.error('Supply a fixture directory for capture checks')
+        synthetic()
+    else:
+        if not args.patches:
+            parser.error('Supply calibration coordinates with --patches')
+        points = list(zip(args.patches[::2], args.patches[1::2]))
+        if any(not (6 <= x <= 953 and 6 <= y <= 533) for x, y in points):
+            parser.error('Calibration patch outside the FHD image')
+        with tempfile.TemporaryDirectory() as tmp:
+            library = Path(tmp) / 'lj92.so'
+            subprocess.run(['cc', '-O3', '-shared', '-fPIC', args.decoder, '-lm', '-o', library], check=True)
+            check(args.fixtures / 'data', c.CDLL(str(library)), points, args.expected)

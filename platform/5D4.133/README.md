@@ -129,7 +129,7 @@ Load `mfconf.mo` and enable Focus / MF Confirm in Live View. Turn the focus
 ring through best focus so the tracker can learn a contrast peak. This
 works from image sharpness rather than a measured focus distance or phase
 error. A chipless lens cannot gain viewfinder AF confirmation from this
-module. See [validation notes](../../modules/mfconf/VALIDATION.md) for the
+module. See [validation notes](../../doc/research/manual-focus.md) for the
 provisional image source and host tests.
 
 ## Diagnostics
@@ -194,25 +194,9 @@ presets can change which modules load.
 
 ### RAW color calibration
 
-The core and the FHD USB and 4K Pepper exporters use the 5D4 D65 matrix
-from model 0x80000349 in `modules/raw_video/mlv_rec/dng/camera_id.h`.
-RAWI carries one matrix, so its first slot holds the DNG database's second
-matrix with illuminant 21. The offline checker compares the linked
-`raw_info` and both exported headers with that entry and checks VIDF bytes
-against the saved camera frames. Existing recordings are unchanged.
-
-For 14-bit Photo Live View, calibration checks the top border for dark
-samples across all four Bayer phases. If that fails, calibration retries.
-An isolated highlight peak with matching same-color neighbors on multiple
-rows supplies the preview white level. Otherwise the default is 16200.
-The estimator has synthetic tests only. The border location and clipping
-behavior need a real Photo Live View capture. This does not predict CR2
-exposure or assume the 7D2 gain register has the same meaning here.
-
-FHD RAWI uses RGGB. The 1824 × 774 format uses the same phase
-provisionally. The 4K format uses GBRG. The 14-bit and 12-bit ceilings
-are 16383 and 4095. USB export accepts --white for calibration.
-To reproduce the measurements, supply the firmware capture directory and the MLV-App LJ92 decoder source to `check_fhd.py`. The check requires NumPy.
+See [RAW color calibration](../../doc/research/raw-color-calibration.md)
+for the D65 matrix, Bayer phase and white-level assumptions.
+Run `python3 platform/5D4.133/check_fhd.py` with NumPy from the repository root for a synthetic phase check.
 
 ### Live buffers and Canon movie statistics
 
