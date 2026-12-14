@@ -177,7 +177,7 @@ static void send_stop_command(void)
         event = get_empty_event();
         tries++;
     }
-    if (tries == max_tries)
+    if (!event)
     {
         SEND_LOG_DATA_STR("ERROR: could not get event for stop command\n");
         return;
@@ -195,8 +195,9 @@ static void send_stop_command(void)
         err = msg_queue_post(event_q, (uint32_t)event);
         tries++;
     }
-    if (tries == max_tries)
+    if (err)
     {
+        release_event(event);
         SEND_LOG_DATA_STR("ERROR: could not post stop command event\n");
     }
 }
