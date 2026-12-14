@@ -48,55 +48,13 @@ static int drawn_box_size = -1;
 /* Box size as a fraction of the image: 1/8, 1/5, 1/3 */
 static int box_div(int size) { return size == 0 ? 8 : size == 1 ? 5 : 3; }
 
-/*
- * 5D4 1.3.3: the ML core has no Live View display buffer address for this
- * camera (YUV422_LV_BUFFER_DISPLAY_ADDR is 0, so get_yuv422_vram() returns
- * NULL). Canon's VRAMCTRL object is reached through the pointer at 0x6CA8
- * (literal at ROM FE110E30, getter FE110A40, dumped by DebugDisp_Stat
- * FE0EB20C). In that object +0x78 is PanelImgVramAddr.pActive and
- * +0x94/+0x98 are LocalDispImgInfo.WholeVramWidth/Height. 0x01000000 means
- * "no image" (seen in QEMU outside Live View). Same layout as 80D.
- */
-#define VRAMCTRL_PTR_5D4      0x6CA8
-#define VRAM_PANEL_ACTIVE     0x78
-#define VRAM_WHOLE_WIDTH      0x94
-#define VRAM_WHOLE_HEIGHT     0x98
-
 static int is_5d4;
-static struct vram_info src_5d4;
 static const char *src_name = "none";
-
-static int valid_ram_ptr(uint32_t p)
-{
-    p &= ~0x40000000;
-    return p >= 0x00100000 && p < 0x40000000 && p != 0x01000000;
-}
 
 static struct vram_info *get_lv_image(void)
 {
-    if (is_5d4)
-    {
-        uint32_t ctrl = MEM(VRAMCTRL_PTR_5D4);
-        if (valid_ram_ptr(ctrl))
-        {
-            uint32_t addr = MEM(ctrl + VRAM_PANEL_ACTIVE);
-            int w = MEM(ctrl + VRAM_WHOLE_WIDTH);
-            int h = MEM(ctrl + VRAM_WHOLE_HEIGHT);
-            if (valid_ram_ptr(addr) && w >= 320 && w <= 2048 && h >= 200 && h <= 1400)
-            {
-                /* uncached view: the frame is written by DMA */
-                src_5d4.vram = UNCACHEABLE(addr);
-                src_5d4.width = w;
-                src_5d4.height = h;
-                src_5d4.pitch = w * 2;
-                src_name = "5D4 panel";
-                return &src_5d4;
-            }
-        }
-    }
-
     struct vram_info *vr = get_yuv422_vram();
-    src_name = vr && vr->vram ? "ML core" : "none";
+    src_name = vr && vr->vram ? (is_5d4 ? "Imac1" : "ML core") : "none";
     return vr;
 }
 
@@ -250,17 +208,17 @@ static MENU_UPDATE_FUNC(mf_debug_update)
 
 static MENU_UPDATE_FUNC(mf_source_update)
 {
+    if (is_5d4)
+    {
+        /* Imac sampling pauses while the menu is open. */
+        MENU_SET_VALUE("%s", src_name);
+        MENU_SET_HELP("Last source. Close menu in idle FHD25 or 4K25 movie LV.");
+        return;
+    }
     struct vram_info *vr = get_lv_image();
     MENU_SET_VALUE("%s", src_name);
     if (vr && vr->vram)
         MENU_SET_RINFO("%x %dx%d", (uint32_t) vr->vram, vr->width, vr->height);
-    if (is_5d4)
-    {
-        uint32_t ctrl = MEM(VRAMCTRL_PTR_5D4);
-        if (valid_ram_ptr(ctrl))
-            MENU_SET_HELP("VRAMCTRL %x: active %x, %dx%d", ctrl,
-                MEM(ctrl + VRAM_PANEL_ACTIVE), MEM(ctrl + VRAM_WHOLE_WIDTH), MEM(ctrl + VRAM_WHOLE_HEIGHT));
-    }
 }
 
 static struct menu_entry mf_menu[] = {{
