@@ -9,7 +9,7 @@
  * Live View YUV buffer that ML's own overlays use.
  *
  * Viewfinder (phase-detect) confirmation is not possible this way; see
- * VALIDATION.md.
+ * doc/research/manual-focus.md.
  */
 
 #include "dryos.h"
