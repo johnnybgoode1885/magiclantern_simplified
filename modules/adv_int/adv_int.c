@@ -393,6 +393,7 @@ static MENU_SELECT_FUNC(adv_int_clear)
 {
     delete_keyframe(keyframes);
     keyframes = NULL;
+    if (adv_int_external) adv_int_external_pic_count = 1;
     NotifyBox(2000, "All Keyframes Cleared");
 }
 
@@ -636,6 +637,7 @@ static void focus_to(int offset)
 
 static int compute_ramp(int start_val, int end_val, int start_time, int end_time, int time)
 {
+    if (start_time == end_time) return end_val; /* first keyframe */
     return (time - start_time) * (end_val - start_val) / (end_time - start_time) + start_val;
 }
 
@@ -738,7 +740,7 @@ PROP_HANDLER(PROP_GUI_STATE)
     int* data = (int*)buf;
     if (data[0] == GUISTATE_QR)
     {
-        if (adv_int_external && !running)
+        if (adv_int && keyframes && adv_int_external && !running)
         {
             running = 1;
             task_create("adv_int_task", 0x1c, 0x1000, adv_int_task, (void*)0);
@@ -961,7 +963,15 @@ static struct menu_entry adv_int_menu[] =
 static unsigned int adv_int_init()
 {
     adv_int_load();
-    menu_add("Intervalometer", adv_int_menu, COUNT(adv_int_menu));
+    /* 5D4 has no internal release backend. External triggers use Quick Review. */
+    if (is_camera("5D4", "1.3.3"))
+    {
+        adv_int_external = 1;
+        adv_int_external_pic_count = 1;
+        menu_add("Shoot", adv_int_menu, COUNT(adv_int_menu));
+    }
+    else
+        menu_add("Intervalometer", adv_int_menu, COUNT(adv_int_menu));
     return 0;
 }
 
