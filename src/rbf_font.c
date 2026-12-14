@@ -144,7 +144,7 @@ static void alloc_cTable(font *f) {
 // Return address of 'character' data for specified font & char
 static inline char* FAST rbf_font_char(font* f, int ch)
 {
-    if (f && (ch >= f->hdr.charFirst) && (ch <= f->hdr.charLast))
+    if (f && f->cTable && (ch >= f->hdr.charFirst) && (ch <= f->hdr.charLast))
     {
         return &f->cTable[(ch-f->hdr.charFirst)*f->hdr.charSize];
     }
@@ -352,8 +352,9 @@ static void FAST font_draw_char_shadow(font *rbf_font, int x, int y, char *cdata
 
 //-------------------------------------------------------------------
 static int FAST rbf_draw_char(font *rbf_font, int x, int y, int ch, int fontspec) {
-    // Get char data pointer
+    if (!rbf_font || (unsigned)ch >= 256) return 0;
     char* cdata = rbf_font_char(rbf_font, ch);
+    if (rbf_font->cTable && !cdata) return 0;
     
     if (!rbf_font->cTable)
         bfnt_draw_char(ch, x, y, FG_COLOR(fontspec), BG_COLOR(fontspec));

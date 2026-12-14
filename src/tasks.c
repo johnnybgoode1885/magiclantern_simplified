@@ -209,7 +209,7 @@ MENU_UPDATE_FUNC(tasks_print)
 
     int task_id;
     unsigned int r;
-    struct task_attr_str task_attr;
+    struct task_attr_str task_attr = {0};
     char *name;
     extern unsigned int task_max;
 
@@ -290,7 +290,8 @@ MENU_UPDATE_FUNC(tasks_print)
                 task_id, short_name, task_attr.pri, task_attr.wait_id, mem_percent, 0, task_attr.state);
             }
             #else
-                int mem_percent = task_attr.used * 100 / task_attr.size;
+                int mem_percent = task_attr.size && task_attr.used <= task_attr.size
+                                ? (int)((uint64_t)task_attr.used * 100 / task_attr.size) : -1;
                 bmp_printf(SHADOW_FONT(FONT(FONT_SMALL, task_id >= 99 ? COLOR_RED : COLOR_WHITE, 38)), x, y, 
                 "%3d %s: p=%2x w=%2x m=%2d%% %d\n", 
                 task_id, short_name, task_attr.pri, task_attr.wait_id, mem_percent, 0, task_attr.state);

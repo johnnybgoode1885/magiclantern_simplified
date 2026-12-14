@@ -68,7 +68,12 @@ void wait_till_next_second();
 
 /* low-level interface */
 
+/* FE24D3A4 reads C0242000 + 20 and extracts bits 0..19 on 5D4. */
+#ifdef CONFIG_5D4
+#define GET_DIGIC_TIMER() (*(volatile uint32_t*)0xC0242014 & 0xfffffu)
+#else
 #define GET_DIGIC_TIMER() *(volatile uint32_t*)0xC0242014   /* 20-bit microsecond timer */
+#endif
 #define DIGIC_TIMER_MAX 1048576
 
 

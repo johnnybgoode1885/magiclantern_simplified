@@ -18,6 +18,7 @@
 
 #include "dryos.h"
 #include "property.h"
+#include "boot-hack.h"
 #include "bmp.h"
 
 #ifdef CONFIG_DIGIC_678X
@@ -285,6 +286,16 @@ static uint32_t prop_get_ack(uint32_t property)
 
     return 0;
 }
+
+#ifdef CONFIG_5D4
+/* A zero shooting mode is valid. Test delivery, not the property value. */
+int boot_properties_ready(void)
+{
+    return prop_get_ack(PROP_SHOOTING_MODE) &&
+           prop_get_ack(PROP_SHOOTING_MODE_2) &&
+           prop_get_ack(PROP_CARD_SELECT);
+}
+#endif
 
 /* reset the acknowledge flag (will be set when the handler will get executed again) */
 static void prop_reset_ack(uint32_t property)

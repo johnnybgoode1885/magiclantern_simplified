@@ -153,19 +153,25 @@ void digic_iso_or_gain_toggle(int* priv, int delta)
 {
     int mv = (priv == (int*)&digic_iso_gain_movie);
     
-    if (*priv == 0) *priv = 1024;
-    
+    int gain = *priv ? *priv : 1024;
+
     int i;
     for (i = 0; i < COUNT(digic_iso_presets); i++)
-        if (digic_iso_presets[i] >= *priv) break;
+        if (digic_iso_presets[i] >= gain) break;
     
-    do {
-        i = MOD(i + delta, COUNT(digic_iso_presets));
-    } while ((!mv && digic_iso_presets[i] < 1024) ||
-             (!mv && digic_iso_presets[i] > 65536));
-    
-    *priv = digic_iso_presets[i];
-    if (*priv == 1024) *priv = 0;
+    /* Stop after one complete cycle even when the step skips all
+     * allowed photo gains. A zero step leaves the setting alone. */
+    const int count = COUNT(digic_iso_presets);
+    delta %= count;
+    if (!delta) return;
+    for (int n = 0; n < count; n++)
+    {
+        i = MOD(i + delta, count);
+        int preset = digic_iso_presets[i];
+        if (!mv && (preset < 1024 || preset > 65536)) continue;
+        *priv = preset == 1024 ? 0 : preset;
+        return;
+    }
 }
 
 void digic_iso_toggle(void* priv, int delta)
@@ -443,6 +449,8 @@ void digic_dump_h264()
 
 #endif // CONFIG_DIGIC_POKE
 
+/* Legacy vignetting tables and C0F writes have no 5D4 mapping. */
+#ifndef CONFIG_5D4
 #ifdef CONFIG_FULLFRAME
 #define VIGNETTING_MAX_INDEX 155 // 5D2
 #else
@@ -695,6 +703,8 @@ static MENU_UPDATE_FUNC(vignetting_graphs_update)
         
     }
 }
+
+#endif /* !CONFIG_5D4 */
 
 #ifdef FEATURE_SHUTTER_FINE_TUNING
     #ifndef CONFIG_FRAME_SHUTTER_OVERRIDE
@@ -1143,11 +1153,14 @@ static void lv_img_init()
 
 }
 
+INIT_FUNC("lv_img", lv_img_init);
+
+#ifndef CONFIG_5D4
 static void vignetting_init (void * parm)
 {
     vignetting_correction_set_coeffs(vignetting_correction_a, vignetting_correction_b, vignetting_correction_c);
     vignetting_correction_initialized = 1;
 }
 
-INIT_FUNC("lv_img", lv_img_init);
 TASK_CREATE( "vignetting_init", vignetting_init, 0, 0x1e, 0x2000 );
+#endif

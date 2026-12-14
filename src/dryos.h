@@ -347,7 +347,11 @@ void EngDrvOut(uint32_t reg, uint32_t value);     /* ML wrapper */
 void EngDrvOutLV(uint32_t reg, uint32_t value);   /* ML wrapper for LiveView-only calls */
 
 /* set multiple ENGIO registers in a single call */
+#ifdef CONFIG_5D4
+int _engio_write(uint32_t *reg_list);     /* FE4E65C4 returns the pair count */
+#else
 void _engio_write(uint32_t* reg_list);    /* Canon stub */
+#endif
 void engio_write(uint32_t* reg_list);     /* ML wrapper */
 
 #ifdef CONFIG_550D

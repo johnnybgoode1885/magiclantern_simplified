@@ -23,7 +23,7 @@ void util_atomic_inc(uint32_t *value);
   extern const unsigned char _binary_ ## NAME ## _start[]; \
   extern const unsigned char _binary_ ## NAME ## _end[]
 #define LDVAR(NAME) _binary_ ## NAME ## _start
-#define LDLEN(NAME) ((_binary_ ## NAME ## _end) - (_binary_ ## NAME ## _start))
+#define LDLEN(NAME) ((uintptr_t)_binary_ ## NAME ## _end - (uintptr_t)_binary_ ## NAME ## _start)
 
 
 /* simple binary search */

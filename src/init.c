@@ -28,6 +28,7 @@
 #include "dryos.h"
 #ifdef CONFIG_5D4
 #include "usb_hold.h"
+#include "timer.h"
 #endif
 #include "dryos_rpc.h"
 #include "config.h"
@@ -265,7 +266,9 @@ call_init_funcs()
             (uint32_t) init_func->entry
         );
         thunk entry = (thunk) init_func->entry;
+        boot_mark("init begin", init_func->name);
         entry();
+        boot_mark("init end", init_func->name);
     }
 }
 
@@ -314,6 +317,94 @@ static struct {
 } boot_evt[128];
 static volatile int boot_evt_count;
 static volatile int boot_evt_dropped;
+
+/* GUI bursts must not displace timing records. */
+static struct boot_stamp {
+    int ms;
+    const char *stage;
+    const char *name;
+} stamps[192];
+static int stamp_count;
+static struct semaphore *menu_start;
+static int fast_boot;
+volatile int boot_gui_ready;
+static volatile int set_window_closed;
+
+static int fast_boot_enabled(void)
+{
+    return config_flag_file_setting_load("ML/SETTINGS/FASTBOOT");
+}
+static volatile int loader_done;
+
+void boot_modules_done(void)
+{
+    boot_mark("module task finished startup", "");
+    loader_done = 1;
+}
+
+/* Module callbacks can be visible before their init functions return.
+ * Keep the original deadline if loading stalls or depends on ml_started. */
+static void settle_startup(void)
+{
+    if (!fast_boot)
+    {
+        msleep(500);
+        return;
+    }
+
+#ifdef CONFIG_MODULES
+    int start = get_ms_clock();
+#endif
+    msleep(100);
+#ifdef CONFIG_MODULES
+    while (!loader_done && get_ms_clock() - start < 500)
+        msleep(10);
+    if (!loader_done)
+        boot_mark("module wait timeout", "");
+#endif
+}
+
+void boot_mark(const char *stage, const char *name)
+{
+    int ms = get_ms_clock();
+    uint32_t irq = cli();
+    int i = stamp_count++;
+    if (i < (int) COUNT(stamps))
+        stamps[i] = (struct boot_stamp){ ms, stage, name };
+    sei(irq);
+}
+
+void boot_wait_menu(void)
+{
+    if (menu_start && take_semaphore(menu_start, 2000) == 0)
+        return;
+    while (!ml_started)
+        msleep(100);
+}
+
+/* Reuse the GUI log buffer after writing it. Modules may still be
+ * loading, so read only the immutable prefix captured at save time. */
+static void save_boot_times(FILE *file, char *buf, int size)
+{
+    uint32_t irq = cli();
+    int total = stamp_count;
+    sei(irq);
+    int n = MIN(total, (int) COUNT(stamps));
+    int len = snprintf(buf, size, "\nBoot timing (ms) FASTBOOT=%d dropped=%d\n",
+                       fast_boot, total - n);
+    for (int i = 0; i < n; i++)
+    {
+        if (size - len < 128)
+        {
+            FIO_WriteFile(file, buf, len);
+            len = 0;
+        }
+        struct boot_stamp *st = &stamps[i];
+        len += snprintf(buf + len, size - len, "%d %s %s\n",
+                        st->ms, st->stage, st->name);
+    }
+    FIO_WriteFile(file, buf, len);
+}
 
 void boot_event_record(int kind, int type, int param, void *obj, int arg)
 {
@@ -388,6 +479,8 @@ static void boot_event_save(const char *filename, const char *outcome)
     if (file)
     {
         FIO_WriteFile(file, buf, len);
+        if (ml_started)
+            save_boot_times(file, buf, sizeof(buf));
         FIO_CloseFile(file);
     }
 }
@@ -647,16 +740,68 @@ static void clear_startup_message(void)
 }
 #endif
 
+#ifdef CONFIG_5D4
+/* The GUI task has returned from EndGuiInit, but button events can
+ * still be queued. Only prepare read-only assets on an unambiguous SD
+ * boot. Leave card warnings and all hooks until after the normal gate. */
+static void prepare_boot_assets(void)
+{
+    if (get_ml_card()->drive_letter[0] != 'B' ||
+        !is_file("B:/autoexec.bin") || !is_dir("B:/ML") || is_dir("A:/ML") ||
+        !fast_boot_enabled() || magic_off_request ||
+        config_flag_file_setting_load("ML/SETTINGS/REQUIRE.SET"))
+        return;
+
+    boot_mark("prefetch fonts", "");
+    _load_fonts(); /* idempotent */
+    boot_mark("prefetch done", "");
+}
+
+#ifdef CONFIG_MODULES
+static void prepare_during_property_wait(void)
+{
+    int start = get_ms_clock();
+    module_prepare_startup();
+    /* Leave the entire startup key/preset selection window intact. */
+    int preset = config_flag_file_setting_load("ML/SETTINGS/CURRENT.SET");
+    while (1)
+    {
+        int elapsed = get_ms_clock() - start;
+        if (elapsed >= 200)
+        {
+            boot_mark("property window elapsed", preset ? "preset" : "full");
+            return;
+        }
+        if (!preset && elapsed >= 100 && boot_properties_ready())
+        {
+            boot_mark("mode and card ready", "");
+            return;
+        }
+        msleep(10);
+    }
+}
+#endif
+#endif
+
 /* This runs ML initialization routines and starts user tasks.
  * Unlike init_task, from here we can do file I/O and others.
  */
 static void my_big_init_task()
 {
 #ifdef CONFIG_5D4
+    _mem_init();
+    if (!set_window_closed && boot_gui_ready)
+        prepare_boot_assets();
+    while (!set_window_closed)
+        msleep(10);
     boot_event_record(BOOT_EVT_INIT_START, 0, 0, 0, 0);
 #endif
+    boot_mark("ml_init", "");
+#ifndef CONFIG_5D4
     _mem_init();
+#endif
     _find_ml_card();
+    boot_mark("card ready", "");
 
     /* should we require SET for loading ML, or not? */
     extern int _set_at_startup;
@@ -704,7 +849,18 @@ static void my_big_init_task()
         qprintf("Error from apply_normal_patches: %d\n", err);
 #endif
 
+#ifdef CONFIG_5D4
+    fast_boot = fast_boot_enabled();
+    if (fast_boot)
+    {
+        menu_start = create_named_semaphore("ml_menu_start", SEM_CREATE_LOCKED);
+        if ((uintptr_t) menu_start & 1)
+            menu_start = NULL;
+    }
+#endif
+    boot_mark("fonts begin", "");
     _load_fonts();
+    boot_mark("fonts ready", "");
 
     // SJE not sure on best place to do this.  Before HELLO_WORLD is nice
     // if possible, needs to be after DryOS inits task scheduler.  I assume
@@ -740,9 +896,16 @@ static void my_big_init_task()
     call("DisablePowerSave");
     _ml_cbr_init();
     menu_init();
+    boot_mark("menu initialized", "");
     debug_init();
     call_init_funcs(); // among other things, this initialises modules
-    msleep(200); // leave some time for property handlers to run
+    boot_mark("init functions done", "");
+#if defined(CONFIG_5D4) && defined(CONFIG_MODULES)
+    if (fast_boot)
+        prepare_during_property_wait();
+    else
+#endif
+        msleep(200);
 
 #ifdef CONFIG_XF605
     uart_printf("hello from ML, after early tasks");
@@ -755,7 +918,9 @@ static void my_big_init_task()
     #endif
 
     /* Read ML config. if feature disabled, nothing happens */
+    boot_mark("config begin", "");
     config_load();
+    boot_mark("config loaded", "");
     
     debug_init_stuff();
 
@@ -788,7 +953,13 @@ static void my_big_init_task()
         ml_tasks++;
     }
     
+    boot_mark("tasks created", "");
+#ifdef CONFIG_5D4
+    settle_startup();
+#else
     msleep(500);
+#endif
+    boot_mark("settle done", "");
 #ifdef CONFIG_XF605
     uart_printf("hello from ML, after late tasks");
 #endif
@@ -798,7 +969,10 @@ static void my_big_init_task()
         clear_startup_message();
 #endif
     ml_started = 1;
+    boot_mark("ml_started", "");
 #ifdef CONFIG_5D4
+    if (menu_start)
+        give_semaphore(menu_start);
     boot_event_record(BOOT_EVT_ML_STARTED, 0, 0, 0, 0);
     task_create("boot_evt_save", 0x1f, 0x1000, boot_event_save_task, 0);
 #endif
@@ -925,6 +1099,7 @@ void boot_post_init_task(void)
     task_create("mpu_boot_save", 0x1e, 0x1000, mpu_boot_save_task, 0);
 #endif
 #ifdef CONFIG_5D4
+    boot_mark("post init", "");
     task_create("usb_hold", 0x1e, 0x1000, usb_hold_task, 0);
 #endif
 #if defined(CONFIG_PLATFORM_POST_INIT)
@@ -991,14 +1166,31 @@ void boot_post_init_task(void)
     #endif
     
     // wait for overriden gui_main_task (but use a timeout so it doesn't break if you disable that for debugging)
+#ifdef CONFIG_5D4
+    int launched = 0;
+#endif
+    boot_mark("GUI wait", "");
     for (int i = 0; i < 50; i++)
     {
+#ifdef CONFIG_5D4
+        if (!launched && boot_gui_ready)
+        {
+            task_create("ml_init", 0x1e, 0x4000, my_big_init_task, 0);
+            launched = 1;
+        }
+#endif
         if (ml_gui_initialized)
             break;
         msleep(50);
     }
+    boot_mark("GUI wait end", ml_gui_initialized ? "ready" : "timeout");
     msleep(50);
 
+#ifdef CONFIG_5D4
+    set_window_closed = 1;
+    if (launched)
+        return;
+#endif
     task_create("ml_init", 0x1e, 0x4000, my_big_init_task, 0 );
 
     return;

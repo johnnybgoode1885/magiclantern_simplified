@@ -178,7 +178,11 @@ static CONFIG_INT( "transparent.overlay.autoupd", transparent_overlay_auto_updat
 static int transparent_overlay_hidden = 0;
 #endif
 
+#ifdef CONFIG_5D4
+static CONFIG_INT("5d4.scopes", global_draw, 0);
+#else
 static CONFIG_INT( "global.draw",   global_draw, 3 );
+#endif
 
 #define ZEBRAS_IN_QUICKREVIEW (global_draw > 1)
 #define ZEBRAS_IN_LIVEVIEW (global_draw & 1)
@@ -426,6 +430,11 @@ int get_global_draw() // menu setting, or off if
     extern int ml_started;
     if (!ml_started) return 0;
     if (!global_draw) return 0;
+#ifdef CONFIG_5D4
+    /* Only the internal FHD25 preview has a confirmed UYVY layout.
+     * get_lcd_422_buf checks movie mode, Imac ownership and recording. */
+    if (video_mode_resolution != 0 || !get_lcd_422_buf()) return 0;
+#endif
     
     if (PLAY_MODE) return 1; // exception, always draw stuff in play mode
     
@@ -533,6 +542,9 @@ hist_build()
     struct vram_info * lv = get_yuv422_vram();
     uint32_t* buf = (uint32_t*)lv->vram;
     if (!buf) return;
+#ifdef CONFIG_5D4
+    if (lv->width != 900 || lv->height != 506 || lv->pitch != 1856) return;
+#endif
 
     int x,y;
 
@@ -567,7 +579,11 @@ hist_build()
           hist_type == 2) &&   /* Fall back to YUV RGB if we can't use the RAW RGB histogram */
          !EXT_MONITOR_RCA);    /* However, we cannot use YUV RGB histogram on RCA monitors, because they use YUV411 instead of YUV422 */
     
-    if (!waveform_draw && !vectorscope_draw && (!hist_draw || histogram.is_raw))
+    if (!waveform_draw &&
+#ifdef FEATURE_VECTORSCOPE
+        !vectorscope_draw &&
+#endif
+        (!hist_draw || histogram.is_raw))
     {
         /* optimization: no YUV-based histogram/waveform/scope enabled
          * => no need to scan the entire image */
@@ -580,7 +596,13 @@ hist_build()
     {
         for( x = os.x0 ; x < os.x_max ; x += 2 )
         {
+#ifdef CONFIG_5D4
+            unsigned col = BM2LV_X(x), row = BM2LV_Y(y);
+            if (col >= 900 || row >= 506) continue;
+            uint32_t pixel = buf[row * (YUV422_LV_PITCH / 4) + col / 2];
+#else
             uint32_t pixel = buf[BM2LV(x,y) >> 2];
+#endif
 
             // ignore magic zoom borders
             if (mz && (pixel == MZ_WHITE || pixel == MZ_BLACK || pixel == MZ_GREEN))
@@ -1037,7 +1059,7 @@ static void waveform_init()
 #ifdef FEATURE_WAVEFORM
     if (!waveform)
         waveform = malloc(WAVEFORM_WIDTH * WAVEFORM_HEIGHT);
-    bzero32(waveform, WAVEFORM_WIDTH * WAVEFORM_HEIGHT);
+    if (waveform) bzero32(waveform, WAVEFORM_WIDTH * WAVEFORM_HEIGHT);
 #endif
 }
 
@@ -2691,7 +2713,11 @@ struct menu_entry zebra_menus[] = {
         .update    = global_draw_display,
         .icon_type = IT_DICE_OFF,
         .choices = (const char *[]) {"OFF", "LiveView", "QuickReview", "ON, all modes"},
+        #ifdef CONFIG_5D4
+        .help = "Histogram and waveform in idle FHD25 movie LV on the LCD.",
+        #else
         .help = "Enable/disable ML overlay graphics (zebra, cropmarks...)",
+        #endif
         //.essential = FOR_LIVEVIEW,
     },
     #endif
@@ -3017,8 +3043,8 @@ struct menu_entry zebra_menus[] = {
             {
                 .name = "Histogram type",
                 .priv = &hist_type,
-                .update = raw_histo_update,
                 #ifdef FEATURE_RAW_HISTOGRAM
+                .update = raw_histo_update,
                 .max = 3,
                 #else
                 .max = 1,
@@ -3793,6 +3819,9 @@ void draw_histogram_and_waveform(int allow_play)
 #ifdef FEATURE_VECTORSCOPE
     vectorscope_redraw();
 #endif
+#ifdef CONFIG_5D4
+    if (hist_draw || waveform_draw) ml_refresh_display_needed = 1;
+#endif
 }
 
 
@@ -4317,7 +4346,9 @@ livev_lopriority_task( void* unused )
 
 #define HIPRIORITY_TASK_PRIO 0x18
 
+#ifndef CONFIG_5D4
 TASK_CREATE( "livev_hiprio_task", livev_hipriority_task, 0, HIPRIORITY_TASK_PRIO, 0x4000 );
+#endif
 TASK_CREATE( "livev_loprio_task", livev_lopriority_task, 0, 0x1f, 0x8000 );
 
 // these may be out of order for config compatibility

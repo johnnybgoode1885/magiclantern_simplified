@@ -949,6 +949,9 @@ int mlu_lock_mirror_if_needed() // called by lens_take_picture; returns 0 if suc
     return 0;
 }
 
+#ifdef CONFIG_5D4
+extern void restore_af_button_assignment(void);
+#else
 #define AF_BUTTON_NOT_MODIFIED 100
 static int orig_af_button_assignment = AF_BUTTON_NOT_MODIFIED;
 
@@ -1005,13 +1008,15 @@ void restore_af_button_assignment_at_shutdown()
     }
 }
 
+#endif
+
 /* also used in bulb_take_pic */
 volatile int ml_taking_pic = 0;
 
+#ifndef CONFIG_5D4
 int lens_setup_af(int should_af)
 {
     ASSERT(should_af != AF_DONT_CHANGE);
-    
     if (!is_manual_focus())
     {
         if (should_af == AF_ENABLE) assign_af_button_to_halfshutter();
@@ -1022,6 +1027,7 @@ int lens_setup_af(int should_af)
     }
     return 0;
 }
+#endif
 void lens_cleanup_af()
 {
     restore_af_button_assignment();
@@ -1052,7 +1058,12 @@ lens_take_picture(
 
     if (should_af != AF_DONT_CHANGE)
     {
-        lens_setup_af(should_af);
+        if (lens_setup_af(should_af) < 0)
+        {
+            restore_af_button_assignment();
+            ml_taking_pic = 0;
+            return -1;
+        }
     }
     
     //~ take_semaphore(lens_sem, 0);

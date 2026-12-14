@@ -8,24 +8,19 @@ GENERIC_GET_HTP
 GENERIC_GET_MLU
 //GENERIC_SET_MLU
 
-// SJE FIXME need to fill in more stuff here
+#include "platform/live_buffers.h"
+#include "platform/port_helpers.h"
+#include "propvalues.h"
+#include "tasks.h"
+#include "lens.h"
 
-static int8_t some_cfn[0x2f];
-/*
-PROP_HANDLER(0x80010007)
+int focus_confirmed_5d4(void)
 {
-    ASSERT(len == 0x2f);
-    memcpy(some_cfn, buf, 0x2f);
-}
-*/
-
-int cfn_get_af_button_assignment() { return some_cfn[9]; }
-void cfn_set_af_button(int value)
-{
-    some_cfn[9] = COERCE(value, 0, 2);
-//    prop_request_change(0x80010007, some_cfn, 0x2f);
+    return !lv && !ml_shutdown_requested && HALFSHUTTER_PRESSED && focus_5d4_locked();
 }
 
+#include "focus.h"
+#include "af_button.inc"
 
 /*
  * SHOOT03-R093-BULB-OBSERVER-READONLY

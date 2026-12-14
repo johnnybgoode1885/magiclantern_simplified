@@ -270,8 +270,8 @@ void ml_notify_cbr(const char * event, void * data) {
             if (call->cbr(event, data) == ML_CBR_STOP) {
                 break;
             }
-            call = call->next;
         }
+        call = call->next;
     }
 
     UNLOCK(ml_cbr_lock);
@@ -282,7 +282,7 @@ void debug_cbr_tree(const char * event) {
     ASSERT(event != NULL);
     LOCK(ml_cbr_lock);
     struct cbr_record * record = find_record(event, 0);
-    struct cbr_node * node = record->first;
+    struct cbr_node * node = record ? record->first : NULL;
     while (node != NULL) {
         dbg_printf("P:%d\tCBR@0x%x\n", node->priority, (void*)node->cbr);
         node = node->next;

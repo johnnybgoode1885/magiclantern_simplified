@@ -18,6 +18,15 @@ enum boot_event_kind {
     BOOT_EVT_ML_STARTED,
 };
 void boot_event_record(int kind, int type, int param, void *obj, int arg);
+/* Both strings must remain valid until the delayed boot log write. */
+void boot_mark(const char *stage, const char *name);
+extern volatile int boot_gui_ready;
+int boot_properties_ready(void);
+void boot_wait_menu(void);
+void boot_modules_done(void);
+void module_prepare_startup(void);
+#else
+#define boot_mark(stage, name) ((void)0)
 #endif
 
 /* Blocks execution until config is read */

@@ -5,6 +5,7 @@
 #define FPS_REGISTER_B 0xd0006014
 #define FPS_REGISTER_CONFIRM_CHANGES 0xd0006000
 
+int fps_5d4_timing(unsigned *clocks, unsigned *lines);
 int get_fps_register_a(void);
 int get_fps_register_a_default(void);
 int get_fps_register_b(void);

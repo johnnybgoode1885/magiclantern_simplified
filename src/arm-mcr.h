@@ -524,7 +524,8 @@ blob_memcpy(
 {
     uint32_t *    dest = dest_v;
     const uint32_t * src = src_v;
-    const uint32_t len = ((const uint32_t*) end) - src;
+    /* The endpoints are separate linker symbols, not elements of a C array. */
+    const uint32_t len = ((uintptr_t)end - (uintptr_t)src) / sizeof(*src);
     uint32_t i;
 
     for( i=0 ; i<len ; i++ )

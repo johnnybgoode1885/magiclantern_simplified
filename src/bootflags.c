@@ -4,6 +4,14 @@
 #include "dryos.h"
 #include "bmp.h"
 
+#ifdef CONFIG_5D4
+/* RAM4[0x9448] is FE3E0315 (code), not a second device.
+ * Do not issue sector writes through the generic dual-slot layout. */
+int bootflag_write_bootblock(void)
+{
+    return 0;
+}
+#else
 /* CF/SD device structure. we have two types which have different parameter order and little differences in behavior */
 #if !defined(CONFIG_500D) && !defined(CONFIG_50D) && !defined(CONFIG_5D2) && !defined(CONFIG_40D)
 struct cf_device
@@ -264,3 +272,4 @@ bootflag_write_bootblock( void )
     return 1;
 }
 #endif
+#endif /* !CONFIG_5D4 */

@@ -166,7 +166,8 @@ unsigned int exmem_clear(struct memSuite *hSuite, char fill)
 static struct memSuite *shoot_malloc_suite_int(size_t size)
 {
     alloc_msg_t *suite_info = _malloc(sizeof(alloc_msg_t));
-    
+    if (!suite_info) return NULL;
+
     suite_info->ret = NULL;
     suite_info->timed_out = 0;
     suite_info->size = size;
@@ -185,6 +186,7 @@ static struct memSuite *shoot_malloc_suite_int(size_t size)
     struct memSuite *hSuite = suite_info->ret;
     _free(suite_info);
     
+    if (!hSuite) return NULL;
     ASSERT((int)size <= hSuite->size);
     
     return hSuite;
@@ -327,7 +329,8 @@ struct memSuite * _shoot_malloc_suite_contig(size_t size)
     //qprintf("_shoot_malloc_suite_contig(trying %x)\n", size);
 
     alloc_msg_t *suite_info = _malloc(sizeof(alloc_msg_t));
-    
+    if (!suite_info) return NULL;
+
     suite_info->ret = NULL;
     suite_info->timed_out = 0;
     suite_info->size = size;
@@ -345,6 +348,7 @@ struct memSuite * _shoot_malloc_suite_contig(size_t size)
     struct memSuite * hSuite = suite_info->ret;
     _free(suite_info);
     
+    if (!hSuite) return NULL;
     ASSERT((int)size <= hSuite->size);
     return hSuite;
 }

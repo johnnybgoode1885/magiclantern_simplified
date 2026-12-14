@@ -11,6 +11,16 @@
 #include "shoot.h"
 #include "zebra.h"
 #include "raw.h"
+#ifdef CONFIG_5D4
+#include "platform/live_buffers.h"
+static uint32_t imac_preview(void)
+{
+    if (!lv || lv_paused || RECORDING || !is_movie_mode() || video_mode_fps != 25 ||
+        EXT_MONITOR_CONNECTED || gui_state != 0 || gui_menu_shown())
+        return 0;
+    return imac_5d4_completed(video_mode_resolution);
+}
+#endif
 
 //~ #define CONFIG_DEBUGMSG 1
 
@@ -268,7 +278,11 @@ void _update_vram_params()
     // LV buffer (used for display)
     // these buffer sizes include any black bars
 
-#if defined(CONFIG_5DC)
+#if defined(CONFIG_5D4)
+    vram_lv.width = 900;
+    vram_lv.height = video_mode_resolution == 3 ? 475 : 506;
+    vram_lv.pitch = YUV422_LV_PITCH;
+#elif defined(CONFIG_5DC)
     vram_lv.width = 540;
     vram_lv.height = 426;
     vram_lv.pitch = vram_lv.width * 2;
@@ -428,7 +442,11 @@ void _update_vram_params()
 #endif
 
 
-#ifdef CONFIG_5DC
+#ifdef CONFIG_5D4
+    bm2lv.sx = 1024 * vram_lv.width / 720;
+    bm2lv.sy = 1024 * vram_lv.height / 480;
+    bm2lv.tx = bm2lv.ty = 0;
+#elif defined(CONFIG_5DC)
     bm2lv.sx = 1024 * vram_lv.width / 720;
     bm2lv.sy = 1024 * vram_lv.height / (480-52);
     bm2lv.tx = 0;
@@ -545,7 +563,11 @@ void _update_vram_params()
 
 void yuv422_buffer_check()
 {
+#ifdef CONFIG_5D4
+    if (!imac_preview())
+#else
     if (!YUV422_LV_BUFFER_DISPLAY_ADDR)
+#endif
     {
         /* YUV buffer might be unitialized - e.g. when you start the camera in photo mode */
         /* Going to PLAY mode will fix it only if you have some image there */
@@ -572,7 +594,9 @@ static inline void * get_yuv422buffer(int offset)
     // logic more general.  Maybe mod arithmetic, not a switch.
 
     /* 5D3 1.2.3 has quad-buffered LV, so the old switch can't work */
-    #if defined(CONFIG_1100D) || defined(CONFIG_6D) || defined(CONFIG_5D3_123)
+    #if defined(CONFIG_5D4)
+    return (void *)(uintptr_t)imac_preview();
+    #elif defined(CONFIG_1100D) || defined(CONFIG_6D) || defined(CONFIG_5D3_123)
     return (void*)CACHEABLE(YUV422_LV_BUFFER_DISPLAY_ADDR); // Good enough
     #else
     
@@ -654,6 +678,16 @@ struct vram_info * get_yuv422_vram()
 {
     vram_params_update_if_dirty();
     
+#ifdef CONFIG_5D4
+    /* A completed Imac frame is borrowed, uncached and read-only. */
+    vram_lv.vram = (void *)(uintptr_t)imac_preview();
+    if (vram_lv.height != (video_mode_resolution == 3 ? 475 : 506))
+    {
+        vram_lv.vram = NULL;
+        vram_params_set_dirty();
+    }
+    return &vram_lv;
+#endif
     if (digic_zoom_overlay_enabled()) // compute histograms and such on full-screen image
     {
         vram_lv.vram = (void*)CACHEABLE(YUV422_LV_BUFFER_1);
@@ -706,6 +740,9 @@ struct vram_info * get_yuv422_hd_vram()
 
 void vram_clear_lv()
 {
+#ifdef CONFIG_5D4
+    return; /* No writable playback buffer on this port. */
+#endif
     struct vram_info * lv_vram = get_yuv422_vram();
     if (!lv_vram->vram) return;
     memset(lv_vram->vram, 0, lv_vram->height * lv_vram->pitch);

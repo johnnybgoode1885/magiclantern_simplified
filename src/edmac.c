@@ -403,33 +403,32 @@ uint32_t edmac_get_connection(uint32_t channel, uint32_t direction)
 
 int edmac_fix_off1(int32_t off)
 {
-    /* The DIGIC VI bit width is unverified and currently uses the DIGIC 4 value. */
-    /* the value is signed, but the number of bits is model-dependent */
-#ifdef CONFIG_DIGIC_V
+    /* FE14736C uses a 19-bit off1 mask and a full word for off2. */
+#if defined(CONFIG_DIGIC_V) || defined(CONFIG_5D4)
     const int off1_bits = 19;
 #else
     const int off1_bits = 17; /* checked on DIGIC 3 and 4 */
 #endif
 
-    return off << (32-off1_bits) >> (32-off1_bits);
+    return (int32_t)((uint32_t)off << (32-off1_bits)) >> (32-off1_bits);
 }
 
 int edmac_fix_off2(int32_t off)
 {
-    /* The DIGIC VI bit width is unverified and currently uses the DIGIC 4 value. */
-    /* the value is signed, but the number of bits is model-dependent */
-#ifdef CONFIG_DIGIC_V
+    /* FE14736C uses a 19-bit off1 mask and a full word for off2. */
+#if defined(CONFIG_DIGIC_V) || defined(CONFIG_5D4)
     const int off2_bits = 32;
 #else
     const int off2_bits = 28; /* checked on DIGIC 3 and 4 */
 #endif
 
-    return off << (32-off2_bits) >> (32-off2_bits);
+    return (int32_t)((uint32_t)off << (32-off2_bits)) >> (32-off2_bits);
 }
 
 struct edmac_info edmac_get_info(uint32_t channel)
 {
     uint32_t base = edmac_get_base(channel);
+    if (base == (uint32_t)-1) return (struct edmac_info){0};
     struct edmac_info info = {
         .xa    = shamem_read(base + 0x14) & 0xFFFF,
         .xb    = shamem_read(base + 0x10) & 0xFFFF,
@@ -450,11 +449,12 @@ struct edmac_info edmac_get_info(uint32_t channel)
 // FIXME: split this into two different top-level functions.
 uint32_t edmac_get_total_size(struct edmac_info *info, int include_offsets)
 {
-    int xa = info->xa; int xb = info->xb; int xn = info->xn;
-    int ya = info->ya; int yb = info->yb; int yn = info->yn;
-    int off1a = info->off1a; int off1b = info->off1b;
-    int off2a = info->off2a; int off2b = info->off2b;
-    int off3  = info->off3;
+    /* Compute modulo 2^32 even for large tiles and negative skips. */
+    uint32_t xa = info->xa; uint32_t xb = info->xb; uint32_t xn = info->xn;
+    uint32_t ya = info->ya; uint32_t yb = info->yb; uint32_t yn = info->yn;
+    uint32_t off1a = info->off1a; uint32_t off1b = info->off1b;
+    uint32_t off2a = info->off2a; uint32_t off2b = info->off2b;
+    uint32_t off3  = info->off3;
     
     /* actual amount of data transferred */
     uint32_t transfer_data_size =
@@ -473,7 +473,10 @@ uint32_t edmac_get_total_size(struct edmac_info *info, int include_offsets)
         : transfer_data_size;
 }
 
-#ifdef CONFIG_DIGIC_V
+#ifdef CONFIG_5D4
+/* FE1478F2 preserves all other mode bits. */
+#define EDMAC_BYTES_PER_TRANSFER_MASK 0x40001000u
+#elif defined(CONFIG_DIGIC_V)
 #define EDMAC_BYTES_PER_TRANSFER_MASK EDMAC_BYTES_PER_TRANSFER_MASK_D5
 #else
 #define EDMAC_BYTES_PER_TRANSFER_MASK EDMAC_BYTES_PER_TRANSFER_MASK_D4
@@ -481,7 +484,6 @@ uint32_t edmac_get_total_size(struct edmac_info *info, int include_offsets)
 
 uint32_t edmac_bytes_per_transfer(uint32_t flags)
 {
-    /* The DIGIC VI mask is unverified and currently uses the DIGIC 4 value. */
     switch (flags & EDMAC_BYTES_PER_TRANSFER_MASK)
     {
         case EDMAC_16_BYTES_PER_TRANSFER:

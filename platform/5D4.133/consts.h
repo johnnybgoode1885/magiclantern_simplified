@@ -2,9 +2,10 @@
  *  5D Mark IV 1.3.3 consts
  */
 
+/* FE26A1BC and FE26A1D6 store these exact values via FE26A5A4..AC. */
 #define CARD_LED_ADDRESS            0xD20B0224
-#define LEDON                       0x4D0002
-#define LEDOFF                      0x4C0003
+#define LEDON                       0x0D0002
+#define LEDOFF                      0x0C0003
 
 #define BR_PRE_CSTART    0xfe0a00a4 // call to function just before cstart
 #define BR_CSTART        0xfe0a00fe // b.w to cstart, end of firmware_entry
@@ -24,17 +25,17 @@
 #define SRM_MAX_BUF_COUNT_VIDEO_MODE 1
 #define SRM_BUFFER_SIZE 0x3458000 // SRM first-job grant size
 
-#define RAW_LV_EDMAC_CHANNEL_ADDR 0xd0004200
+/* Canon EDMAC table FEB82484, channels 2 (Mem1) and 8 (Bayer). */
+#define MEM1_WR2_EDMAC_CHANNEL_ADDR 0xd0004200
+#define RAW_LV_EDMAC_CHANNEL_ADDR 0xd0026400
 #define EDMAC_CONN_TABLE_ADDR 0x9E7C // per-channel EDMAC connection table (FE1489CC/FE148A1A); static trace 2026-12-12
-#define SHAD_GAIN_REGISTER 0xd0008030 // copied from 7D2, safe while _EngDrvOut is a nop
-/* shamem_read indexes only the low 20 bits (0x08030 here). USB observations
- * on 2026-11-21: zero with LV off and in movie LV at user-selected ISO
- * 100/800/125 (32 reads each, RAW disabled). Gain semantics remain unverified;
- * do not advertise this as measured per-frame gain. */
+/* Leave SHAD_GAIN_REGISTER undefined. The 7D2 candidate 0xD0008030
+ * returned zero in movie LV (ISO 100/800/125, RAW off). Its photo LV
+ * scaling is unknown. Use a validated clipping peak in photo LV. */
 
 #define DRYOS_ASSERT_HANDLER 0x4ab0 // from debug_assert function, hard to miss
 
-#define CURRENT_GUI_MODE (*(int*)0x6fc0) // from SetGUIRequestMode
+#define CURRENT_GUI_MODE (*(volatile int*)0x6fc0) // FE4A8A04 reads [FE4A8D60] + 0x58
 
 /*
  * 5D4.133: values from the original working 2023 port.
@@ -49,37 +50,34 @@
 // Use the original port's menu backing mode while Live View support is under test.
 #define GUIMODE_ML_MENU GUIMODE_PLAY
 
-// I can't find any official data. Unofficial say 100k
-#define CANON_SHUTTER_RATING 100000
+// Mechanical shutter durability estimate, for the debug menu only.
+#define CANON_SHUTTER_RATING 150000
 
 #define GMT_FUNCTABLE 0xfe850ba8 // from gui_main_task
 #define GMT_NFUNCS    0x7        // size of table above
 
+/* Pointers at FE553AA0 and FE554228. FE553E94 uses STR for movie
+ * manual control. FE553E7C, FE553A64..6E and FE5538E0 use STRH. */
 #define LVAE_STRUCT 0x385a8
-#define CONTROL_BV (*(uint16_t*)(LVAE_STRUCT+0x28)) // via "lvae_sentcontrolbv"
-#define CONTROL_BV_TV   (*(uint16_t*)(LVAE_STRUCT+0x2a)) // via "lvae_setcontrolaeparam"
-#define CONTROL_BV_AV   (*(uint16_t*)(LVAE_STRUCT+0x2c)) // via "lvae_setcontrolaeparam"
-#define CONTROL_BV_ISO  (*(uint16_t*)(LVAE_STRUCT+0x2e)) // via "lvae_setcontrolaeparam"
-#define CONTROL_BV_ZERO (*(uint16_t*)(LVAE_STRUCT+0x30)) // via "lvae_setcontrolaccumh"
-#define LVAE_DISP_GAIN  (*(uint16_t*)(LVAE_STRUCT+0x44)) // via "lvae_setdispgain"
-#define LVAE_MOV_M_CTRL (*(uint8_t* )(LVAE_STRUCT+0x24)) // via "lvae_setmoviemanualcontrol"
+#define LVAE_MOV_M_CTRL (*(volatile uint32_t *)(LVAE_STRUCT+0x24))
+#define CONTROL_BV      (*(volatile uint16_t *)(LVAE_STRUCT+0x28))
+#define CONTROL_BV_TV   (*(volatile uint16_t *)(LVAE_STRUCT+0x2a))
+#define CONTROL_BV_AV   (*(volatile uint16_t *)(LVAE_STRUCT+0x2c))
+#define CONTROL_BV_ISO  (*(volatile uint16_t *)(LVAE_STRUCT+0x2e))
+#define CONTROL_BV_ZERO (*(volatile uint16_t *)(LVAE_STRUCT+0x30))
+#define LVAE_DISP_GAIN  (*(volatile uint16_t *)(LVAE_STRUCT+0x44))
 
-//#define LVAE_ISO_STRUCT 0x71f28
-//#define LVAE_ISO_MIN    (*(uint8_t* )LVAE_ISO_STRUCT + 0x0E ) // via string: ISOMin:%d
-//#define LVAE_ISO_HIS    (*(uint8_t* )(LVAE_STRUCT+0xXX)) // no idea, not referenced in ./src?!
-//#define LVAE_ISO_SPEED  (*(uint8_t* )(LVAE_STRUCT+0xXX))  //WRONG, not sure how to follow
+/* Imac1 pool. Canon owns the completed buffer. Never expose it as a
+ * writable playback destination or guess the next buffer by rotation. */
+#define YUV422_LV_BUFFER_1 0x41678800
+#define YUV422_LV_BUFFER_2 0x417a4800
+#define YUV422_LV_BUFFER_3 0x418d0800
+#define YUV422_LV_PITCH 1856
+#define YUV422_LV_BUFFER_DISPLAY_ADDR 0
+#define YUV422_HD_BUFFER_DMA_ADDR 0
 
-// FIXME these are wrong, copied from 750d
-#define YUV422_LV_BUFFER_1 0x5F422800 // IMG_VRAM1?
-#define YUV422_LV_BUFFER_2 0x5F817000 // IMG_VRAM2?
-#define YUV422_LV_BUFFER_3 0x5FC0B800 // IMG_VRAM3?
-#define YUV422_LV_PITCH    1024
-
-#define YUV422_LV_BUFFER_DISPLAY_ADDR 0x0 // it expects this to be pointer to address
-#define YUV422_HD_BUFFER_DMA_ADDR 0x0 // it expects this to be shamem_read(some_DMA_ADDR)
-
-#define DISPLAY_IS_ON (*(int *)0x58f4)
-#define HALFSHUTTER_PRESSED (*(int *)0x58d8)
+#define DISPLAY_IS_ON (*(volatile int *)0x58f4)
+#define HALFSHUTTER_PRESSED (*(volatile int *)0x58d8)
 
 #define NUM_PICSTYLES 11 // 5D4: Auto + Fine Detail, 3 sharpness controls
 
@@ -91,45 +89,26 @@
 #define PLAY_MODE (gui_state == GUISTATE_PLAYMENU && CURRENT_GUI_MODE == GUIMODE_PLAY)
 #define MENU_MODE (gui_state == GUISTATE_PLAYMENU && CURRENT_GUI_MODE == GUIMODE_MENU)
 
-/* WRONG: copied straight from 200d/50d */
-// Definitely wrong / hacks / no testing at all:
-extern int winsys_bmp_dirty_bit_neg;
-#define WINSYS_BMP_DIRTY_BIT_NEG MEM(&winsys_bmp_dirty_bit_neg) // faked via function_overrides.c
-#define FOCUS_CONFIRMATION 0 // wrong, but safe, no focus lock
-
-#define LV_BOTTOM_BAR_DISPLAYED 0x0 // wrong, fake bool
-// this block all copied from 50D, and probably wrong, though likely safe
+extern int focus_confirmed_5d4(void);
+#define FOCUS_CONFIRMATION focus_confirmed_5d4()
+// Canon 5D IV specifications. Live View and movie compensation stop at 3 EV.
 #define FASTEST_SHUTTER_SPEED_RAW 160
-#define MAX_AE_EV 2
+#define MAX_AE_EV ((lv || is_movie_mode()) ? 3 : 5)
 #define FLASH_MAX_EV 3
-#define FLASH_MIN_EV -10
+#define FLASH_MIN_EV -3
 #define COLOR_FG_NONLV 80
 #define AF_BTN_HALFSHUTTER 0
 #define AF_BTN_STAR 2
-// another block copied from 50D
-#define GUIMODE_WB 5
-#define GUIMODE_FOCUS_MODE 9
-#define GUIMODE_DRIVE_MODE 8
-#define GUIMODE_PICTURE_STYLE 4
-#define GUIMODE_Q_UNAVI 0x18
-#define GUIMODE_FLASH_AE 0x22
-#define GUIMODE_PICQ 6
+/* Canon MOV/MP4 writer only. ML's MLV writer keeps separate counts. */
+extern int movie_5d4_frames(void);
+extern unsigned int movie_5d4_bytes_low(void);
+extern int movie_5d4_usage(void);
+#define MVR_FRAME_NUMBER movie_5d4_frames()
+#define MVR_BYTES_WRITTEN movie_5d4_bytes_low()
+#define MVR_BUFFER_USAGE movie_5d4_usage()
 
-// all these MVR ones are junk, don't try and record video and they probably don't get used?
-#define MVR_190_STRUCT (*(void**)0x1ed8) // look in MVR_Initialize for AllocateMemory call;
-                                         // decompile it and see where ret_AllocateMemory is stored.
-#define div_maybe(a,b) ((a)/(b))
-// see mvrGetBufferUsage, which is not really safe to call => err70
-// macros copied from arm-console
-#define MVR_BUFFER_USAGE 70 /* obviously wrong, don't try and record video
-       // div_maybe(-100*MEM(236 + MVR_190_STRUCT) - \
-       // 100*MEM(244 + MVR_190_STRUCT) - 100*MEM(384 + MVR_190_STRUCT) - \
-       // 100*MEM(392 + MVR_190_STRUCT) + 100*MEM(240 + MVR_190_STRUCT) + \
-       // 100*MEM(248 + MVR_190_STRUCT), \
-       // - MEM(236 + MVR_190_STRUCT) - MEM(244 + MVR_190_STRUCT) + \
-       // MEM(240 + MVR_190_STRUCT) +  MEM(248 + MVR_190_STRUCT)) */
-#define MVR_FRAME_NUMBER (*(int*)(220 + MVR_190_STRUCT))
-//#define MVR_LAST_FRAME_SIZE (*(int*)(512 + MVR_752_STRUCT))
-#define MVR_BYTES_WRITTEN MEM((212 + MVR_190_STRUCT))
-
-#define IMGPLAY_ZOOM_LEVEL_ADDR (0x2CBC) //wrong, code looks different
+/* Generic void module APIs cannot return an error. Save rejected
+ * requests for the read-only RAW video status report. */
+extern volatile unsigned int rejected_5d4_reg, rejected_5d4_writes;
+extern volatile int rejected_5d4_bpp, rejected_5d4_gain;
+extern volatile unsigned int rejected_5d4_dma;

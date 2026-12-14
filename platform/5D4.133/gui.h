@@ -27,16 +27,11 @@
 
 
 #define BGMT_PRESS_ZOOM_IN 0x12
-//~ #define BGMT_UNPRESS_ZOOM_IN 0x13
-//~ #define BGMT_PRESS_ZOOM_OUT 0x1234 // no zoom out button in play mode?!
-//~ #define BGMT_UNPRESS_ZOOM_OUT 0x5678
 
 #define BGMT_LV 0x1E
 #define BGMT_Q 0x1d
 
-//~ #define BGMT_FUNC 0x12
 #define BGMT_PICSTYLE 0x13
-//~ #define BGMT_JOY_CENTER (lv ? 0x1e : 0x3b)
 #define BGMT_JOY_CENTER 0x37
 
 /*
@@ -56,13 +51,7 @@
 #define BGMT_UNPRESS_UDLR 0x2e
 #define BGMT_PRESS_HALFSHUTTER 0x4e
 
-#define BGMT_FLASH_MOVIE 0
-#define BGMT_PRESS_FLASH_MOVIE 0
-#define BGMT_UNPRESS_FLASH_MOVIE 0
-#define BGMT_ISO_MOVIE 0
-#define BGMT_PRESS_ISO_MOVIE 0
-#define BGMT_UNPRESS_ISO_MOVIE 0
-
+/* Zero is wheel-up. Leave unknown flash/ISO movie keys undefined. */
 #define GMT_GUICMD_PRESS_BUTTON_SOMETHING 0x52 // unhandled buttons?
 
 #define BGMT_LIGHT 0x20 // the little button for top screen backlight
@@ -76,7 +65,5 @@
 
 #define BTN_ZEBRAS_FOR_PLAYBACK BGMT_LIGHT // what button to use for zebras in Play mode
 #define BTN_ZEBRAS_FOR_PLAYBACK_NAME "LIGHT"
-
-#define GMT_LOCAL_DIALOG_REFRESH_LV 0x36 // event type = 2, gui code = 0x100000BC in 5d3
 
 #endif

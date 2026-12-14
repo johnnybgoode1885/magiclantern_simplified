@@ -257,12 +257,11 @@ static int get_default_white_level()
 
 
 #ifdef CONFIG_5D4
-    //~ { "Canon EOS 5D Mark IV", 0, 0x3c80,
-    //~ { 6446,-366,-864,-4436,12204,2513,-952,2496,6348 } },
+    /* D65, model 0x80000349, ColorMatrix2 in mlv_rec/dng/camera_id.h. */
     #define CAM_COLORMATRIX1                       \
-     6722, 10000,     -635, 10000,    -963, 10000, \
-    -4287, 10000,    12460, 10000,    2028, 10000, \
-     -908, 10000,     2162, 10000,    5668, 10000
+     6446, 10000,     -366, 10000,    -864, 10000, \
+    -4436, 10000,    12204, 10000,    2513, 10000, \
+     -952, 10000,     2496, 10000,    6348, 10000
 #endif
 
 #ifdef CONFIG_550D
@@ -506,7 +505,11 @@ struct raw_info GUARDED_BY(raw_sem) raw_info = {
     .black_level = 1024,
     .white_level = 13000,
     .cfa_pattern = 0x02010100,          // Red  Green  Green  Blue
+#ifdef CONFIG_5D4
+    .calibration_illuminant1 = 21,      // D65
+#else
     .calibration_illuminant1 = 1,       // Daylight
+#endif
     .color_matrix1 = {CAM_COLORMATRIX1},// camera-specific, from dcraw.c
     .dynamic_range = 1100,              // not correct; use numbers from DxO instead
 };
@@ -695,6 +698,7 @@ extern void reverse_bytes_order(char* buf, int count);
 #ifdef CONFIG_RAW_LIVEVIEW
 
 #ifdef CONFIG_5D4
+#include "platform/photo_white.h"
 extern void *lv_raw_get_buffer(void);
 extern int lv_raw_get_width(void), lv_raw_get_height(void), lv_raw_get_bits_per_pixel(void);
 #endif
@@ -1074,9 +1078,9 @@ int raw_update_params_work()
         #endif
 
         #ifdef CONFIG_5D4
-        /* Candidate optical-black rows in the measured packed DCI 4K tap.
+        /* Probe the packed DCI 4K black rows in photo LV as well.
          * Calibration below validates the samples before permitting capture. */
-        if (mv && video_mode_resolution == 3 && !zoom)
+        if (!mv || (video_mode_resolution == 3 && !zoom))
             skip_top = 16;
         #endif
 
@@ -1410,6 +1414,9 @@ int raw_update_params_work()
 #ifdef CONFIG_RAW_LIVEVIEW
     else if (!is_movie_mode())
     {
+#ifdef CONFIG_5D4
+        raw_info.white_level = photo_white_5d4(width, height, raw_info.white_level, raw_get_pixel);
+#elif defined(SHAD_GAIN_REGISTER)
         /* in photo mode, LV iso is not equal to photo ISO because of ExpSim *
          * the digital ISO will not change the raw histogram
          * but we want the histogram to mimic the CR2 one as close as possible
@@ -1417,10 +1424,12 @@ int raw_update_params_work()
          * warning: this may exceed 16383!
          */
         int shad_gain = shamem_read(SHAD_GAIN_REGISTER);
-
-        raw_info.white_level -= raw_info.black_level;
-        raw_info.white_level = raw_info.white_level * 3444 / shad_gain; /* 0.25 EV correction, so LiveView matches CR2 exposure */
-        raw_info.white_level += raw_info.black_level;
+        if (shad_gain > 0)
+        {
+            int range = raw_info.white_level - raw_info.black_level;
+            raw_info.white_level = raw_info.black_level + range * 3444 / shad_gain;
+        }
+#endif
 
         /* in photo LiveView, ISO is not the one selected from Canon menu,
          * so the computed dynamic range has nothing to do with the one from CR2 pics
@@ -2026,7 +2035,7 @@ static int autodetect_black_level(int* black_mean, int* black_stdev_x100)
         y2 -= 4;
 
 #ifdef CONFIG_5D4
-        if (lv && is_movie_mode() && video_mode_resolution == 3)
+        if (lv && (!is_movie_mode() || video_mode_resolution == 3))
         {
             /* Test all four Bayer phases across the frame. Reject empty or
              * illuminated rows instead of writing guessed black metadata. */
@@ -2499,6 +2508,7 @@ void FAST raw_preview_fast_ex(void* raw_buffer, void* lv_buffer, int y1, int y2,
 
     if (lv_buffer == (void*)-1)
         lv_buffer = (void*)YUV422_LV_BUFFER_DISPLAY_ADDR;
+    if (!lv_buffer) return;
 
     if (y1 == -1)
         y1 = BM2LV_Y(os.y0);
@@ -2691,6 +2701,11 @@ void raw_lv_release()
 
 void raw_lv_request_bpp(int bpp)
 {
+#ifdef CONFIG_5D4
+    /* The dedicated recorder owns packing. A generic request must
+     * never change RAW geometry without a completed mode transition. */
+    if (bpp != raw_info.bits_per_pixel) rejected_5d4_bpp = bpp;
+#else
     take_semaphore(raw_sem, 0);
 
     /* raw bit depth setup is done from PACK32_MODE register (mask 0x131) */
@@ -2706,7 +2721,7 @@ void raw_lv_request_bpp(int bpp)
             MODE_12BIT = 0x010,
             MODE_10BIT = 0x000,
         };
-    #elif defined(CONFIG_200D) | defined(CONFIG_6D2) | defined(CONFIG_7D2) | defined(CONFIG_5D4)
+    #elif defined(CONFIG_200D) | defined(CONFIG_6D2) | defined(CONFIG_7D2)
     // FIXME currently doesn't do anything for 6D2 or 7D2 since
     // EngDrvOut() is a nop there.  Some definition of the enum is required to build.
     // See 200D for a safe filtered EngDrvOut() - which probably should be more
@@ -2747,10 +2762,14 @@ void raw_lv_request_bpp(int bpp)
     }
 
     give_semaphore(raw_sem);
+#endif
 }
 
 void raw_lv_request_digital_gain(int gain)
 {
+#ifdef CONFIG_5D4
+    if (gain) rejected_5d4_gain = gain;
+#else
     take_semaphore(raw_sem, 0);
 
     ASSERT(lv_raw_enabled);
@@ -2774,6 +2793,7 @@ void raw_lv_request_digital_gain(int gain)
     }
     
     give_semaphore(raw_sem);
+#endif
 }
 
 #endif // CONFIG_RAW_LIVEVIEW

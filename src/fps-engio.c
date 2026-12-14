@@ -256,7 +256,8 @@ static void fps_read_current_timer_values();
     #undef FPS_TIMER_B_MIN
     #define FPS_TIMER_B_MIN (fps_timer_b_orig - (ZOOM ? 44 : MV720 ? 0 : 70)) /* you can push LiveView until 68fps (timer_b_orig - 50), but good luck recording that */
 #elif defined(CONFIG_5D4)
-    #define TG_FREQ_BASE 32000000 //copy from 700D
+    /* 1.3.3 TG tables FEE2DF10..FEE2E110 and measured VSize dither. */
+    #define TG_FREQ_BASE 50000000
     #define FPS_TIMER_A_MIN (fps_timer_a_orig)
 #elif defined(CONFIG_7D2)
     #define TG_FREQ_BASE 32000000 //copy from 5D4 - probably wrong, see forums
@@ -919,15 +920,22 @@ int fps_get_current_x1000()
 {
     if (!lv)
         return 0;
-    int fps_timer = (get_fps_register_b() & 0xFFFF) + 1;
-    int fps_x1000 = TIMER_TO_FPS_x1000(fps_timer);
 #ifdef CONFIG_5D4
-    /* The movie property provides an exact nominal rate when SHAMEM has no timer. */
     extern volatile int video_mode_fps_x1000;
-    if (!fps_x1000 && is_movie_mode())
-        return video_mode_fps_x1000;
+    int nominal = is_movie_mode() ? video_mode_fps_x1000 : 0;
+    unsigned clocks, lines;
+    if (!fps_5d4_timing(&clocks, &lines)) return nominal;
+    /* Report a stable nominal rate when Canon dithers by one scan line.
+     * Standby and recording can have genuinely different frame rates. */
+    int line_rate = calc_tg_freq(clocks);
+    if (nominal > 0 && nominal >= line_rate / (int)(lines + 1) &&
+        nominal <= line_rate / (int)(lines - 1))
+        return nominal;
+    return line_rate / (int)lines;
+#else
+    int fps_timer = (get_fps_register_b() & 0xFFFF) + 1;
+    return TIMER_TO_FPS_x1000(fps_timer);
 #endif
-    return fps_x1000;
 }
 
 static void calc_rolling_shutter(int * line_ns, int * frame_us, int * frame_percent, int * xres, int * yres);

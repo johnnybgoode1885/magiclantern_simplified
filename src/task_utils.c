@@ -41,14 +41,21 @@ const char *get_task_name_from_id(int id)
 #if defined(CONFIG_VXWORKS)
 return "?";
 #endif
+#ifndef CONFIG_5D4
     if(id < 0) {
         return "?";
     }
 
+#endif
     char *name = "?";
     struct task_attr_str task_attr = {0};
 
+#ifdef CONFIG_5D4
+    /* Keep the slot and generation, including IDs with the top bit set. */
+    int r = get_task_info_by_id(1, id, &task_attr);
+#else
     int r = get_task_info_by_id(1, id & 0xff, &task_attr);
+#endif
     if (r == 0) {
         if (task_attr.name != NULL) {
             name = task_attr.name;
