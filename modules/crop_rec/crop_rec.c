@@ -631,19 +631,6 @@ static uint32_t nrzi_decode( uint32_t in_val )
     return val;
 }
 
-static int FAST adtg_lookup(uint32_t* data_buf, int reg_needle)
-{
-    while(*data_buf != 0xFFFFFFFF)
-    {
-        int reg = (*data_buf) >> 16;
-        if (reg == reg_needle)
-        {
-            return *(uint16_t*)data_buf;
-        }
-    }
-    return -1;
-}
-
 /* from SENSOR_TIMING_TABLE (fps-engio.c) */
 /* hardcoded for 5D3 */
 const int default_timerA[] = { 0x1B8, 0x1E0, 0x1B8, 0x1E0, 0x1B8, 0x206 };
