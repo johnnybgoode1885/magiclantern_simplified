@@ -35,8 +35,8 @@ struct lua_prop
 struct lua_prop_msg
 {
     unsigned property;
-    void * value;
     unsigned len;
+    char value[];
 };
 
 int lua_prop_task_running = 0;
@@ -64,7 +64,7 @@ static void lua_prop_task(int unused)
             }
         }
         
-        if(found && msg->value)
+        if(found)
         {
             lua_State * L = lua_prop->L;
             struct semaphore * sem = NULL;
@@ -77,12 +77,16 @@ static void lua_prop_task(int unused)
                     if(msg->len > 4)
                     {
                         //long, probably a string
-                        ((char*)(msg->value))[msg->len] = 0x0;
-                        lua_pushstring(L, (char*)(msg->value));
+                        lua_pushstring(L, msg->value);
                     }
-                    else if(msg->len == 4) lua_pushinteger(L, *((uint32_t*)(msg->value)));
-                    else if(msg->len >= 2) lua_pushinteger(L, *((uint16_t*)(msg->value)));
-                    else lua_pushinteger(L, *((uint8_t*)(msg->value)));
+                    else
+                    {
+                        uint32_t value = 0;
+                        /* Preserve the existing 1/2/4-byte integer interpretation. */
+                        unsigned width = msg->len == 4 ? 4 : msg->len >= 2 ? 2 : msg->len;
+                        memcpy(&value, msg->value, width);
+                        lua_pushinteger(L, value);
+                    }
                     if(docall(L, 2, 0))
                     {
                         fprintf(stderr, "[Lua] prop handler failed:\n %s\n", lua_tostring(L, -1));
@@ -96,27 +100,25 @@ static void lua_prop_task(int unused)
                 printf("[Lua] semaphore timeout: prop handler %d (%dms)\n", lua_prop->prop_id, 1000);
             }
         }
-        free(msg->value);
         free(msg);
     }
 }
 
 static void lua_prophandler(unsigned property, void * priv, void * addr, unsigned len)
 {
-    if (!lua_prop_queue) return;
-    struct lua_prop_msg * msg = malloc(sizeof(struct lua_prop_msg));
+    if (!lua_prop_queue || (len && !addr)) return;
+    len = MIN(len, 255);
+    struct lua_prop_msg * msg = malloc(sizeof(*msg) + len + 1);
+    if (!msg) return;
+
     msg->property = property;
-    msg->len = MIN(len,255);
-    msg->value = malloc(msg->len + 1);
-    if(msg->value)
-    {
-        memcpy(msg->value, addr, MIN(len,255));
-        msg_queue_post(lua_prop_queue, (uint32_t)msg);
-    }
-    else
-    {
-        fprintf(stderr, "[Lua] lua_prophandler: malloc error");
-    }
+    msg->len = len;
+    if (len) memcpy(msg->value, addr, len);
+    msg->value[len] = 0;
+
+    /* Only a successful post transfers ownership to lua_prop_task. */
+    if (msg_queue_post(lua_prop_queue, (uint32_t)msg))
+        free(msg);
 }
 
 static void lua_register_prop_handler(unsigned prop_id)
