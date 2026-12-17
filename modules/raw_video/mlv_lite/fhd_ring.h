@@ -16,6 +16,32 @@
 
 #include <stdint.h>
 
+enum { FHD_PERIOD_US = 40000 };
+
+/* Reject repeated polls of one boundary. Use subtraction on wrapping
+ * timestamps. At half rate only missing odd-numbered frames count. */
+static inline unsigned fhd_periods(uint32_t last, uint32_t done, uint32_t elapsed)
+{
+    if (!last) return 1;
+    /* A/B buffers alternate. Round to the nearest odd distance for
+     * different buffers and the nearest even distance for the same one. */
+    unsigned pairs = elapsed / (2 * FHD_PERIOD_US);
+    if (last != done) return pairs * 2 + 1;
+    if (elapsed < FHD_PERIOD_US + FHD_PERIOD_US/2) return 0;
+    return 2 * (pairs + (elapsed % (2 * FHD_PERIOD_US) >= FHD_PERIOD_US));
+}
+
+static inline unsigned fhd_missed(unsigned previous, unsigned periods, int half)
+{
+    return half ? (periods - (previous & 1)) / 2 : periods - 1;
+}
+
+static inline int fhd_copy_valid(uint32_t base, uint32_t other, uint32_t cursor, uint32_t bytes, uint32_t elapsed)
+{
+    if (!cursor || elapsed >= FHD_PERIOD_US || cursor - base < bytes) return 0;
+    return cursor == base + bytes || (other && cursor - other <= bytes);
+}
+
 #define FHD_RING_MAX 96
 #define FHD_SLOT_PAD 64
 
@@ -132,6 +158,21 @@ static inline int fhd_ring_group_busy(const struct fhd_ring *r, int group)
         if (r->group[i] == group && r->busy[i])
             n++;
     return n;
+}
+
+/* Consumer only. Reserve half the available slots for writer stalls.
+ * Never keep an invalidated SRM frame or pop an in-flight capture. */
+static inline int fhd_history(struct fhd_ring *r, int requested)
+{
+    int available=0;
+    for (int i=0;i<r->count;i++) available+=!!r->usable[i];
+    int keep=requested<available/2 ? requested : available/2;
+    int n=fhd_ring_queued(r);
+    int trim=n>keep ? n-keep : 0;
+    for (int i=trim;i<n;i++)
+        if (!r->usable[fhd_ring_peek(r,i)]) trim=i+1;
+    fhd_ring_pop(r,trim);
+    return n-trim;
 }
 
 #endif

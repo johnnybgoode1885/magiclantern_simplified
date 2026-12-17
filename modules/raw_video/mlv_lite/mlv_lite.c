@@ -75,6 +75,7 @@
 #include "timer.h"
 #include "ml-cbr.h"
 #include "mlv_lite_5d4.h"
+#include "../../usbplus/remote.h"
 #include "../../silent/lossless.h"
 #include "ml-cbr.h"
 
@@ -136,6 +137,9 @@ static CONFIG_INT("raw.5d4.card", raw_5d4_card, 0);
 static CONFIG_INT("raw.5d4.area", raw_5d4_area, 0);
 static CONFIG_INT("raw.5d4.lj_area", raw_5d4_lj_area, 0);
 static CONFIG_INT("raw.5d4.half_rate", raw_5d4_half_rate, 0);
+/* Independent of the once-per-boot card warm-up. */
+static CONFIG_INT("raw.5d4.prewrite2", raw_5d4_prewrite, 1);
+CONFIG_INT("raw.5d4.shoot_mode", raw_5d4_shoot_mode, 4); /* 384 MiB */
 static CONFIG_INT("raw.5d4.lossless", raw_5d4_lossless, 0);
 
 #define CARD_COUNT 2
@@ -3415,7 +3419,7 @@ int write_frames(FILE **pf, void *ptr, int group_size, int num_frames, int card_
     return 1;
 }
 
-extern thunk ErrCardForLVApp_handler;
+extern canon_dialog_fn ErrCardForLVApp_handler;
 
 /* note: called from raw_video_rec_task */
 /* vsync does not run at this time, so we can take its role momentarily */
@@ -4708,12 +4712,26 @@ static unsigned int raw_rec_init()
         raw_video_menu->children[2].max = 0;
         output_format = 0;
         raw_video_menu->children[3].shidden = 1;
+
+        /* Only the compressed history is used on 5D4. The 5D4 warm-up
+         * submenu also owns the generic startup setting. Compact after
+         * the indexed setup and before menu_add links any entries.
+         * Merely hiding a row still leaves it in named lookups. */
+        struct menu_entry *dst = raw_video_menu->children;
+        struct menu_entry *src = dst;
+        for (; !MENU_IS_EOL(src); src++)
+        {
+            if (src->priv == &pre_record || src->priv == &warm_up)
+                continue;
+            *dst++ = *src;
+        }
+        *dst = *src;
     }
 
     menu_add("Movie", raw_video_menu, COUNT(raw_video_menu));
     if (cam_5d4)
         mlv_lite_5d4_init((volatile int *)&raw_video_enabled, &raw_5d4_buffers, &raw_5d4_write_live,
-                          &raw_5d4_card, &raw_5d4_half_rate, &raw_5d4_lossless);
+                          &raw_5d4_card, &raw_5d4_half_rate, &raw_5d4_lossless, &raw_5d4_prewrite, &warm_up);
 
     /* hack: force proper alignment in menu */
     raw_video_menu->children->parent_menu->split_pos = 15;
@@ -4782,6 +4800,8 @@ MODULE_CBRS_START()
     MODULE_CBR(CBR_KEYPRESS_RAW, raw_rec_keypress_cbr_raw, 0)
     MODULE_CBR(CBR_SHOOT_TASK, raw_rec_polling_cbr, 0)
     MODULE_CBR(CBR_DISPLAY_FILTER, raw_rec_update_preview, 0)
+    MODULE_NAMED_CBR(REMOTE_RAW_EVENT, mlv_lite_5d4_remote)
+    MODULE_NAMED_CBR(RAW_RESTART_EVENT, mlv_lite_5d4_restart)
     MODULE_NAMED_CBR("snd_rec_enabled", h264_proxy_snd_rec_cbr)
 MODULE_CBRS_END()
 
@@ -4794,6 +4814,8 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(raw_5d4_lj_area)
     MODULE_CONFIG(raw_5d4_half_rate)
     MODULE_CONFIG(raw_5d4_lossless)
+    MODULE_CONFIG(raw_5d4_prewrite)
+    MODULE_CONFIG(raw_5d4_shoot_mode)
     MODULE_CONFIG(resolution_index_x)
     MODULE_CONFIG(res_x_fine)
     MODULE_CONFIG(aspect_ratio_index)

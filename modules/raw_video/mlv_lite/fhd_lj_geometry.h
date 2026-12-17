@@ -7,7 +7,11 @@
 enum {
     LJ_CAPTURE_W = 2248, LJ_CAPTURE_H = 1265,
     LJ_CAPTURE_PITCH = LJ_CAPTURE_W * 14 / 8,
-    LJ_CAPTURE_BYTES = LJ_CAPTURE_H * LJ_CAPTURE_PITCH
+    LJ_CAPTURE_BYTES = LJ_CAPTURE_H * LJ_CAPTURE_PITCH,
+    /* Allow the other known LV layout to finish without touching the
+     * next slot even if the polling task is preempted. Never encode it. */
+    LJ_WIDE_BYTES = (2304 * 14 / 8) * 1290,
+    LJ_INPUT_STRIDE = (LJ_WIDE_BYTES + 65536 + 4095) & ~4095
 };
 
 /* FE48CD38 indexes the 1 MiB shadow by the low 20 register bits.
@@ -21,7 +25,7 @@ static inline uint32_t lj_shared_table(uint32_t canon, uint32_t omar)
 static inline int lj_capture_address(uint32_t physical)
 {
     return !(physical & 3) && physical >= 0x10000 &&
-           physical <= 0x40000000u - LJ_CAPTURE_BYTES;
+           physical <= 0x40000000u - LJ_INPUT_STRIDE;
 }
 
 struct lj_window {
@@ -35,6 +39,9 @@ static const struct lj_window lj_windows[] = {
     {2232, 1261,   0,   0},
     {1920, 1080, 160,  92},
     {1280,  720, 480, 268},
+    /* Scope framing from eos-m10-raw 94e2eff module/m10_cine.c (2592x1088).
+     * Use the 5D4 pitch and aligned vertical crop only. */
+    {2232,  936,   0, 160},
 };
 enum { LJ_WINDOW_COUNT = sizeof(lj_windows) / sizeof(lj_windows[0]) };
 

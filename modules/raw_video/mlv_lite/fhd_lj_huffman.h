@@ -4,11 +4,43 @@
 #include <stdint.h>
 
 /* Persisted raw.5d4.lossless values. Keep the original three indices. */
-enum { LJ_PLAIN, LJ_CANON14, LJ_CANON12, LJ_NAVY12, LJ_NAVY10, LJ_FORMAT_COUNT };
+enum { LJ_PLAIN, LJ_CANON14, LJ_CANON12, LJ_NAVY12, LJ_NAVY10, LJ_FIT14, LJ_CANON10, LJ_FORMAT_COUNT };
+
+/* Preserve precision for saved experimental formats without touching encoder
+ * registers. Never reuse an old custom-table ID for new recordings. */
+static inline int lj_record_format(int format)
+{
+    switch (format)
+    {
+        case LJ_PLAIN: return LJ_PLAIN;
+        case LJ_CANON12: case LJ_NAVY12: return LJ_CANON12;
+        case LJ_CANON10: case LJ_NAVY10: return LJ_CANON10;
+        default: return LJ_CANON14;
+    }
+}
+
+static inline int lj_next_format(int format, int delta)
+{
+    const int modes[] = {LJ_PLAIN, LJ_CANON14, LJ_CANON12, LJ_CANON10};
+    int current = lj_record_format(format);
+    int i = current == LJ_CANON10 ? 3 : current;
+    return modes[(i + (delta > 0 ? 1 : 3)) % 4];
+}
+
+/* Keep one persisted format key. A table change must never change levels. */
+static inline int lj_other_table(int format)
+{
+    switch (format)
+    {
+        case LJ_CANON12: return LJ_NAVY12;
+        case LJ_NAVY12:  return LJ_CANON12;
+        default: return format;
+    }
+}
 
 static inline unsigned lj_depth(int format)
 {
-    return format == LJ_NAVY10 ? 10 :
+    return format == LJ_NAVY10 || format == LJ_CANON10 ? 10 :
            format == LJ_NAVY12 || format == LJ_CANON12 ? 12 : 14;
 }
 
@@ -28,11 +60,13 @@ static const uint32_t lj_navy10[8] = {
     0x03020100, 0x07060504, 0x0d0a0908, 0x000e0c0b
 };
 
-static inline const uint32_t *lj_navy_table(int format)
+static inline const uint32_t *lj_custom_table(int format)
 {
     return format == LJ_NAVY12 ? lj_navy12 : format == LJ_NAVY10 ? lj_navy10 : 0;
 }
 
+/* Guest RAM fixtures only. Canon owns the live banks. */
+#ifndef CONFIG_MAGICLANTERN
 static int lj_banks_match(const volatile uint32_t *banks, const uint32_t *table)
 {
     for (int b = 0; b <= 16; b += 16)
@@ -49,6 +83,8 @@ static int lj_write_banks(volatile uint32_t *banks, const uint32_t *table)
             banks[b + i] = table[i];
     return lj_banks_match(banks, table);
 }
+
+#endif
 
 /* Exact 5D4 SOI + combined DHT layout. Never patch a mismatched header:
  * the encoder might also have used a different table for the scan. */

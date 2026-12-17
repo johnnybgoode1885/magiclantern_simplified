@@ -1,7 +1,40 @@
 /* cc -std=c99 -Wall -Wextra -Werror tests/lj_huffman.c -o ./lj_huffman && ./lj_huffman */
 #include <assert.h>
 #include <string.h>
-#include "../fhd_lj_huffman.h"
+#include "../lj_select.h"
+#include "../lj_budget.h"
+
+static uint16_t frame[LJ_CAPTURE_H * (LJ_CAPTURE_PITCH/2)];
+
+static void sampling(void)
+{
+    unsigned stock,alt;
+    assert(lj_sample_level(2001,2)==500 && lj_sample_level(2002,2)==501);
+    assert(lj_sample_level(2002,0)==2002);
+    assert(lj_select_table(NULL,lj_windows,LJ_FIT14,&stock,&alt)==LJ_CANON14);
+    assert(!stock && !alt);
+    assert(lj_select_table(frame,lj_windows,LJ_NAVY10,&stock,&alt)==LJ_CANON10);
+    assert(lj_select_table(frame,lj_windows,LJ_CANON14,&stock,&alt)==LJ_CANON14);
+    assert(lj_select_table(frame,lj_windows,LJ_CANON12,&stock,&alt)==LJ_NAVY12);
+    /* Both deltas 4, then both 32. Exercise all four packed samples
+     * across nonzero word boundaries and every supported crop. */
+    for (int shift=2;shift<=5;shift+=3) {
+        for (unsigned i=0;i<sizeof(frame)/sizeof(frame[0]);i+=7) {
+            uint64_t packed=(((uint64_t)129<<42)|((uint64_t)259<<28)|
+                             ((uint64_t)(129+(1<<shift))<<14)|(259+(1<<shift)))<<8;
+            for (int k=0;k<4;k++) frame[i+k]=packed>>(48-16*k);
+        }
+        unsigned hist[15]={0};
+        hist[shift-1]=2048;
+        for (unsigned i=0;i<LJ_WINDOW_COUNT;i++) {
+            int choice=lj_select_table(frame,&lj_windows[i],LJ_CANON12,&stock,&alt);
+            assert(stock==lj_table_bits(hist,lj_canon) && alt==lj_table_bits(hist,lj_navy12));
+            assert(choice==(alt * 100 < stock * 97 ? LJ_NAVY12 : LJ_CANON12));
+        }
+    }
+    assert(budget_pressure(12,5,6)==1 && budget_pressure(12,6,6)==1);
+    assert(budget_pressure(2,0,6)==2 && budget_pressure(12,2,6)==4);
+}
 
 static uint32_t bank_crc(const uint32_t *words)
 {
@@ -18,19 +51,44 @@ static uint32_t bank_crc(const uint32_t *words)
 
 int main(void)
 {
+    sampling();
     assert(bank_crc(lj_canon) == 0x13e2a277);
     assert(bank_crc(lj_navy12) == 0x32bddfa8);
     assert(bank_crc(lj_navy10) == 0x2fc5550c);
-    assert(!lj_navy_table(0) && !lj_navy_table(1) && !lj_navy_table(2));
+    assert(!lj_custom_table(0) && !lj_custom_table(1) && !lj_custom_table(2));
     assert(lj_depth(1) == 14 && lj_depth(2) == 12);
-    assert(lj_depth(3) == 12 && lj_navy_table(3) == lj_navy12);
-    assert(lj_depth(4) == 10 && lj_navy_table(4) == lj_navy10);
+    assert(lj_depth(3) == 12 && lj_custom_table(3) == lj_navy12);
+    assert(lj_depth(4) == 10 && lj_custom_table(4) == lj_navy10);
+    assert(lj_depth(5) == 14 && !lj_custom_table(5));
+    for (int mode=0; mode<LJ_FORMAT_COUNT; ++mode)
+    {
+        int other = lj_other_table(mode);
+        assert(lj_depth(other) == lj_depth(mode));
+        assert(lj_other_table(other) == mode);
+        assert((other == mode) == (mode != LJ_CANON12 && mode != LJ_NAVY12));
+        if (mode != other) assert(!!lj_custom_table(mode) != !!lj_custom_table(other));
+    }
+    assert(lj_depth(LJ_CANON10)==10);
+    int current=LJ_PLAIN;
+    const int cycle[]={LJ_CANON14,LJ_CANON12,LJ_CANON10,LJ_PLAIN};
+    for (unsigned i=0;i<4;i++) {
+        int next=lj_next_format(current,1);
+        assert(next==cycle[i] && lj_next_format(next,-1)==current);
+        current=next;
+    }
+    struct lj_budget b={.frames=100};
+    for (int mode=0;mode<LJ_FORMAT_COUNT;mode++) {
+        int live=lj_record_format(mode);
+        assert(lj_depth(live)==lj_depth(mode) && !lj_custom_table(live));
+        assert(!lj_custom_table(budget_format(&b,mode,4500000,0)));
+        assert(!lj_custom_table(budget_format(&b,mode,2500000,0)));
+    }
     uint32_t banks[32];
     memset(banks, 0xa5, sizeof(banks));
     assert(lj_write_banks(banks, lj_canon));
-    for (int mode = 3; mode <= 4; mode++)
+    for (int mode = 3; mode <= LJ_NAVY10; mode++)
     {
-        const uint32_t *t = lj_navy_table(mode);
+        const uint32_t *t = lj_custom_table(mode);
         assert(lj_banks_match(banks, lj_canon));
         assert(lj_write_banks(banks, t));
         uint8_t p[70] = { 255, 216, 255, 196, 0, 66, 0, [38] = 1 };
