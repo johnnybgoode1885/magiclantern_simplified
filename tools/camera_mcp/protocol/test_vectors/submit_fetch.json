@@ -1,0 +1,9 @@
+{
+  "submit": {"subcommand": 1, "params": ["request_id", "nbytes", "flags", 0], "direction": "out"},
+  "fetch_header": {
+    "magic": "MLMP",
+    "bytes": 24,
+    "fields": ["major", "minor", "state", "total_len", "offset", "payload_len"]
+  },
+  "ack": {"subcommand": 3, "direction": "none"}
+}

@@ -1,0 +1,361 @@
+#ifndef MCP_PRIV_H
+#define MCP_PRIV_H
+
+#include "mcp.h"
+#include "schema_gen.h"
+
+#ifdef MCP_HOST
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#else
+#include <string.h>
+#endif
+
+enum {
+    JV_NULL = 0,
+    JV_BOOL,
+    JV_INT,
+    JV_STR,
+    JV_OBJ,
+    JV_ARR,
+    JV_NUM
+};
+
+typedef struct {
+    char key[48];
+    int type;
+    int b;
+    int64_t i;
+    char *s;
+    int slen;
+    const char *raw;
+    int rawlen;
+} jfield;
+
+typedef struct {
+    jfield f[48];
+    int n;
+    char pool[3072];
+    int used;
+    int tokens;
+} jobject;
+
+typedef struct {
+    char *buf;
+    int cap;
+    int len;
+    int err;
+} mcp_out;
+
+typedef struct {
+    char code[32];
+    char message[160];
+    int retryable;
+    char outcome[24];
+    char details[1024];
+} mcp_err;
+
+typedef struct {
+    int used;
+    uint32_t id;
+    uint32_t generation;
+    uint32_t size;
+    uint32_t align;
+    char label[24];
+    uint8_t *data;
+    uint8_t *raw;
+    int handles;
+} mcp_ram;
+
+typedef struct {
+    int used;
+    uint32_t id;
+    uint32_t generation;
+    int kind; /* 1 file read, 2 upload, 3 ram upload, 4 artifact */
+    char volume[4];
+    char path[160];
+    char stage_path[160];
+    char expected_etag[129];
+    uint32_t range_off[16];
+    uint32_t range_len[16];
+    int range_n;
+    uint32_t size;
+    uint32_t received;
+    uint32_t offset;
+    uint32_t ram_id;
+    uint32_t ram_gen;
+    char mode[12];
+    char sha256[65];
+    uint8_t stage[MCP_STAGE_MAX];
+    int closed;
+} mcp_handle;
+
+typedef struct {
+    int used;
+    char id[MCP_ID_MAX];
+    char state[20];
+    int progress;
+    char result[1024];
+    char error[256];
+    int created_ms;
+    int cancel;
+} mcp_job;
+
+typedef struct {
+    int used;
+    uint32_t request_id;
+    int state;
+    int acked;
+    int cancelled;
+    char payload[MCP_JSON_MAX + 1];
+    int payload_len;
+    char method[32];
+    int is_notification;
+} mcp_slot;
+
+typedef struct {
+    int kind;
+    int ms;
+    uint32_t seq;
+    char text[80];
+} mcp_event;
+
+typedef struct {
+    char op_id[48];
+    char tool[64];
+    char digest[65];
+    char result[MCP_JSON_MAX];
+    int used;
+} mcp_nonce;
+
+void mcp_out_init(mcp_out *o, char *buf, int cap);
+void mcp_putc(mcp_out *o, char c);
+void mcp_puts(mcp_out *o, const char *s);
+void mcp_putn(mcp_out *o, const char *s, int n);
+void mcp_put_u32(mcp_out *o, uint32_t v);
+void mcp_put_i32(mcp_out *o, int32_t v);
+void mcp_put_u64s(mcp_out *o, uint64_t v);
+void mcp_put_json_str(mcp_out *o, const char *s);
+void mcp_put_job_id(mcp_out *o, const char *job);
+void mcp_put_hex(mcp_out *o, const uint8_t *p, int n);
+
+int json_parse_object(const char *s, int n, jobject *o, mcp_err *err);
+const jfield *json_get(const jobject *o, const char *key);
+int json_get_str(const jobject *o, const char *key, char *dst, int cap, int required, mcp_err *err);
+int json_get_i32(const jobject *o, const char *key, int32_t *dst, int required, mcp_err *err);
+int json_get_u32(const jobject *o, const char *key, uint32_t *dst, int required, mcp_err *err);
+int json_get_bool(const jobject *o, const char *key, int *dst, int required, int defv, mcp_err *err);
+int json_reject_unknown(const jobject *o, const char **allowed, int nallowed, mcp_err *err);
+int json_utf8_ok(const char *s, int n);
+
+typedef struct {
+    uint32_t h[8];
+    uint8_t block[64];
+    uint32_t used;
+    uint64_t total;
+} sha256_ctx;
+void sha256_init(sha256_ctx *c);
+void sha256_update(sha256_ctx *c, const uint8_t *data, uint32_t len);
+void sha256_final(sha256_ctx *c, uint8_t out[32]);
+void sha256(const uint8_t *data, uint32_t len, uint8_t out[32]);
+int hmac_sha256(const uint8_t *key, uint32_t key_len, const uint8_t *data, uint32_t len, uint8_t out[32]);
+int nonce_reserve(const char *op_id, mcp_err *err);
+void nonce_commit(const char *op_id, const char *tool, const char *digest, const char *result);
+extern volatile int mcp_core_lock;
+extern volatile int mcp_unloading;
+extern uint32_t mcp_used_ids[64];
+extern int mcp_used_n;
+extern uint32_t mcp_last_req;
+extern int mcp_menu_profile;
+extern int mcp_priv_confirm;
+extern int mcp_recording_owned;
+extern int mcp_video_stop_unknown;
+extern int mcp_watch_until_ms;
+char plat_drive_letter(const char *volume);
+void mcp_fs_recover(void);
+#ifdef MCP_HOST
+extern int mcp_host_failpoint;
+extern int mcp_host_fail_skip;
+#endif
+extern int mcp_expired_lock;
+extern uint32_t mcp_event_seq;
+extern int mcp_capture_busy;
+extern uint32_t mcp_video_max_s;
+extern int mcp_video_start_ms;
+void sha256_hex(const uint8_t *data, uint32_t len, char out[65]);
+int ct_equal(const uint8_t *a, const uint8_t *b, int n);
+
+void mcp_err_set(mcp_err *e, const char *code, const char *msg, int retryable, const char *outcome);
+void mcp_write_error(mcp_out *o, const mcp_err *e);
+void mcp_write_ok_prefix(mcp_out *o);
+void mcp_write_ok_suffix(mcp_out *o);
+
+int mcp_path_normalize(const char *volume, const char *path, char *out, int cap, mcp_err *err);
+int mcp_path_protected(const char *path);
+int mcp_path_to_native(const char *volume, const char *logical, char *out, int cap, mcp_err *err);
+
+void mcp_event_push(int kind, const char *text);
+int mcp_event_first(uint32_t after_seq, int *gap);
+int mcp_job_create(const char *state, const char *result, char *id_out);
+mcp_job *mcp_job_find(const char *id);
+mcp_handle *mcp_handle_alloc(int kind);
+mcp_handle *mcp_handle_find_id(uint32_t id);
+mcp_handle *mcp_handle_find_str(const char *id);
+void mcp_handle_release(mcp_handle *h);
+void mcp_id_from_u32(char *dst, const char *prefix, uint32_t id, uint32_t gen);
+int mcp_id_parse(const char *s, const char *prefix, uint32_t *id, uint32_t *gen);
+int mcp_cursor_u32(const char *cursor, uint32_t max_ok, uint32_t *out, mcp_err *err);
+int mcp_parse_i32(const char *s, int32_t *out);
+
+int mcp_policy_check(const struct mcp_tool_desc *tool, const jobject *args, const jobject *env, const char *digest, mcp_err *err);
+int mcp_reject_unknown_schema(const struct mcp_tool_desc *tool, const jobject *args, mcp_err *err);
+int mcp_grant_ok(const char *grant, const char *op_id, const char *tool, const char *digest);
+void mcp_grant_reset(void);
+void mcp_digest_args(const char *raw, int n, char out[65]);
+
+int mcp_dispatch_tool(const char *name, const jobject *args, const char *raw_args, int raw_len,
+                      mcp_out *result, mcp_err *err);
+const struct mcp_tool_desc *mcp_find_tool(const char *name);
+void mcp_refresh_identity(void);
+extern int atoi(const char *s);
+
+int mcp_svc_device(const char *name, const jobject *args, mcp_out *r, mcp_err *err);
+int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err);
+int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *err);
+int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *err);
+int mcp_svc_liveview(const char *name, const jobject *args, mcp_out *r, mcp_err *err);
+int mcp_svc_ram(const char *name, const jobject *args, mcp_out *r, mcp_err *err);
+int mcp_svc_sensors(const char *name, const jobject *args, mcp_out *r, mcp_err *err);
+int mcp_svc_ml_config(const char *name, const jobject *args, mcp_out *r, mcp_err *err);
+int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *err);
+int mcp_svc_power(const char *name, const jobject *args, mcp_out *r, mcp_err *err);
+int mcp_svc_diag(const char *name, const jobject *args, mcp_out *r, mcp_err *err);
+
+/* Platform adapter */
+int plat_now_ms(void);
+uint32_t plat_unix_time(void);
+int plat_task_max(void);
+int plat_task_at(int id, char *name, int ncap, uint32_t *pri, uint32_t *state, uint32_t *wait_id);
+void mcp_media_bump(void);
+void plat_identity(char *model, int mcap, char *serial, int scap, char *fw, int fcap,
+                   char *mlver, int mlcap, char *build, int bcap, char *boot, int bootcap);
+void plat_state(char *conn, char *mode, char *lv, char *activity, char *power,
+                int *revision, int *sample_ms);
+int plat_is_recording(void);
+int plat_lv_on(void);
+int plat_lv_geometry(int *w, int *h, int *pitch, char *fmt, int fcap);
+int plat_battery_bars(int *bars);
+int plat_battery_percent(int *pct);
+int plat_efic_temp(int *raw);
+int plat_lens_focal_mm(int *mm);
+int plat_lens_focus_cm(int *cm);
+int plat_shutter_count(int *count);
+int plat_shutter_count_lv(int *count);
+int plat_remaining_shots(int *count);
+int plat_shooting_free(uint64_t *bytes);
+int plat_free_mem(void);
+int plat_writes_unlocked(void);
+void plat_set_writes_unlocked(int on);
+int plat_profile(void);
+void plat_set_profile(int p);
+const uint8_t *plat_session_key(void);
+
+int plat_fs_present(const char *volume);
+int plat_fs_space(const char *volume, uint64_t *free_bytes, uint64_t *total_bytes, int *writable, uint32_t *generation);
+void plat_test_set_free(uint64_t bytes);
+int plat_fs_stat(const char *native, int *is_dir, uint32_t *size, uint32_t *mtime, uint32_t *attr);
+int plat_fs_list(const char *native, int index, char *name, int ncap, int *is_dir, uint32_t *size, uint32_t *mtime);
+int plat_fs_mkdir(const char *native);
+int plat_fs_create(const char *native, int exclusive);
+int plat_fs_read(const char *native, uint32_t offset, uint8_t *buf, uint32_t len, uint32_t *got);
+int plat_fs_write_all(const char *native, const uint8_t *buf, uint32_t len);
+int plat_fs_write_chunk(const char *native, uint32_t offset, const uint8_t *buf, uint32_t len);
+int plat_fs_remove(const char *native);
+int plat_fs_rename(const char *src, const char *dst);
+int plat_fs_copy(const char *src, const char *dst);
+int plat_fs_exists(const char *native);
+
+void *plat_alloc(uint32_t n);
+void plat_free(void *p);
+
+int plat_setting_count(void);
+int plat_setting_desc(int i, char *key, int kcap, char *group, int gcap, char *type, int tcap, int *writable);
+int plat_setting_get(const char *key, char *value, int vcap);
+int plat_setting_set(const char *key, const char *value);
+int plat_mode_get(char *photo_video, int pvc, char *exposure, int exc, char *selector, int sc);
+int plat_mode_set(const char *mode);
+int plat_exposure_set(const char *mode);
+int plat_photo_capture(int autofocus, char *file_out, int fcap);
+void plat_delay_ms(int ms);
+int plat_video_start(void);
+int plat_video_stop(void);
+void plat_last_clip(char *out, int cap);
+int plat_lv_enable(void);
+int plat_lv_disable(void);
+int plat_lv_frame(uint8_t *buf, int cap, int *len, int *w, int *h, char *fmt, int fcap, int *truncated, int *pitch);
+int plat_display_set(int enabled);
+int plat_display_observed(void);
+int plat_autosleep_timeout(int *seconds);
+int plat_movie_observed(int *movie, int *resolution, int *fps);
+int plat_focus_af(int timeout_ms, int *confirmed, int *waited_ms, int *applied_ms);
+int plat_focus_drive(int near, int steps);
+int plat_powersave(int prohibit);
+int plat_standby(void);
+int plat_wake(void);
+int plat_raw_copy(uint8_t *buf, int cap, int *len, int *w, int *h, int *pitch, int *bpp, int *truncated);
+int plat_raw_meta(int *black, int *white, uint32_t *cfa, int area[4]);
+int plat_ml_setting_count(void);
+int plat_ml_setting_desc(int i, char *key, int kcap, int *value, int *defv);
+int plat_ml_setting_get(const char *key, int *value);
+int plat_ml_setting_set(const char *key, int value);
+int plat_ml_setting_save(void);
+int plat_module_count(void);
+int plat_module_desc(int i, char *name, int ncap, int *enabled, int *loaded);
+int plat_module_set_enabled(const char *name, int enabled);
+int plat_is_fake(void);
+const char *plat_backend_name(void);
+const char *plat_unavailable_reason(const char *tool);
+
+extern int mcp_state_revision;
+extern char mcp_device_id[32];
+extern char mcp_boot_id[32];
+extern char mcp_lease_id[32];
+extern uint32_t mcp_lease_challenge;
+extern int mcp_lease_active;
+extern mcp_ram mcp_rams[MCP_RAM_OBJS];
+extern mcp_handle mcp_handles[MCP_HANDLES];
+extern mcp_job mcp_jobs[MCP_JOBS];
+extern mcp_slot mcp_slots[MCP_SLOTS];
+extern mcp_event mcp_events[MCP_EVENTS];
+extern int mcp_event_head;
+extern int mcp_event_count;
+extern int mcp_event_overflow;
+extern uint32_t mcp_next_id;
+extern mcp_nonce mcp_nonces[MCP_NONCE];
+extern int mcp_keepawake_until;
+extern char mcp_keepawake_id[MCP_ID_MAX];
+extern int mcp_watch_interval;
+extern int mcp_watch_last_ms;
+extern int mcp_watch_active;
+extern char mcp_watch_id[MCP_ID_MAX];
+extern char mcp_watch_ids[8][32];
+extern int mcp_watch_n;
+extern int mcp_stream_active;
+extern char mcp_stream_id[MCP_ID_MAX];
+extern uint32_t mcp_stream_seq;
+extern int mcp_update_used;
+extern char mcp_update_id[MCP_ID_MAX];
+extern char mcp_update_state[32];
+extern char mcp_update_plan[65];
+extern uint32_t mcp_update_bytes;
+extern char mcp_logs[MCP_LOGS][96];
+extern int mcp_log_head;
+extern int mcp_log_count;
+extern int mcp_log_dropped;
+
+void mcp_log(const char *msg);
+void mcp_bump_revision(void);
+uint32_t mcp_alloc_id(void);
+
+#endif

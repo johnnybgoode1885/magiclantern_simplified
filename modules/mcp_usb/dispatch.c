@@ -1,0 +1,371 @@
+#include "mcp_priv.h"
+
+static void jsonrpc_error(char *out, int cap, int *out_len, const char *id_raw, int id_len, int code, const char *msg)
+{
+    mcp_out o;
+    mcp_out_init(&o, out, cap);
+    mcp_puts(&o, "{\"jsonrpc\":\"2.0\",\"id\":");
+    if (id_raw && id_len > 0) mcp_putn(&o, id_raw, id_len);
+    else mcp_puts(&o, "null");
+    mcp_puts(&o, ",\"error\":{\"code\":");
+    mcp_put_i32(&o, code);
+    mcp_puts(&o, ",\"message\":");
+    mcp_put_json_str(&o, msg);
+    mcp_puts(&o, "}}");
+    *out_len = o.len;
+}
+
+static void jsonrpc_result(char *out, int cap, int *out_len, const char *id_raw, int id_len, const char *result)
+{
+    mcp_out o;
+    mcp_out_init(&o, out, cap);
+    mcp_puts(&o, "{\"jsonrpc\":\"2.0\",\"id\":");
+    if (id_raw && id_len > 0) mcp_putn(&o, id_raw, id_len);
+    else mcp_puts(&o, "null");
+    mcp_puts(&o, ",\"result\":");
+    mcp_puts(&o, result);
+    mcp_putc(&o, '}');
+    *out_len = o.len;
+}
+
+static int tools_list(const jobject *params, char *buf, int cap, mcp_err *err)
+{
+    mcp_out o;
+    char cursor[32];
+    int start = 0, i, emitted = 0, limit = 16, last = 0;
+    int32_t want = 16;
+    mcp_out_init(&o, buf, cap);
+    cursor[0] = 0;
+    if (params) {
+        json_get_str(params, "cursor", cursor, sizeof(cursor), 0, err);
+        {
+            uint32_t start_u = 0;
+            if (mcp_cursor_u32(cursor, (uint32_t)mcp_tool_count, &start_u, err) < 0) return -1;
+            start = (int)start_u;
+        }
+        if (json_get_i32(params, "limit", &want, 0, err) > 0 && want > 0 && want <= 32) limit = want;
+    }
+    last = start;
+    mcp_puts(&o, "{\"tools\":[");
+    for (i = start; i < mcp_tool_count && emitted < limit; i++) {
+        const struct mcp_tool_desc *t = &mcp_tools[i];
+        last = i + 1;
+        if (t->host_only && !plat_is_fake()) continue;
+        if (emitted) mcp_putc(&o, ',');
+        mcp_puts(&o, "{\"name\":");
+        mcp_put_json_str(&o, t->name);
+        mcp_puts(&o, ",\"description\":");
+        mcp_put_json_str(&o, t->description);
+        mcp_puts(&o, ",\"inputSchema\":");
+        mcp_puts(&o, t->schema);
+        mcp_puts(&o, ",\"annotations\":{\"readOnlyHint\":");
+        mcp_puts(&o, t->read_only ? "true" : "false");
+        mcp_puts(&o, ",\"destructiveHint\":");
+        mcp_puts(&o, t->destructive ? "true" : "false");
+        mcp_puts(&o, ",\"idempotentHint\":");
+        mcp_puts(&o, t->idempotent ? "true" : "false");
+        mcp_puts(&o, ",\"openWorldHint\":false}}");
+        emitted++;
+        if (o.err) {
+            mcp_err_set(err, "INTERNAL", "tools/list exceeded output limit", 0, "not_applied");
+            return -1;
+        }
+    }
+    mcp_puts(&o, "]");
+    if (last < mcp_tool_count) {
+        mcp_puts(&o, ",\"nextCursor\":\"");
+        mcp_put_i32(&o, last);
+        mcp_putc(&o, '"');
+    }
+    mcp_putc(&o, '}');
+    if (o.err) {
+        mcp_err_set(err, "INTERNAL", "tools/list exceeded output limit", 0, "not_applied");
+        return -1;
+    }
+    return 0;
+}
+
+static int nonce_lookup(const char *op_id, const char *tool, const char *digest, char *cached, int cap, mcp_err *err)
+{
+    int i;
+    if (!op_id || !op_id[0]) return 0;
+    for (i = 0; i < MCP_NONCE; i++) {
+        if (mcp_nonces[i].used && strcmp(mcp_nonces[i].op_id, op_id) == 0) {
+            if (strcmp(mcp_nonces[i].tool, "pending") == 0 && !mcp_nonces[i].digest[0]) return 0;
+            if (strcmp(mcp_nonces[i].tool, tool) != 0 || strcmp(mcp_nonces[i].digest, digest) != 0) {
+                mcp_err_set(err, "CONFLICT", "op_id reused with different input", 0, "not_applied");
+                return -1;
+            }
+            strncpy(cached, mcp_nonces[i].result, (size_t)cap - 1);
+            cached[cap - 1] = 0;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int nonce_reserve(const char *op_id, mcp_err *err)
+{
+    int i;
+    if (!op_id || !op_id[0]) return 0;
+    for (i = 0; i < MCP_NONCE; i++) {
+        if (mcp_nonces[i].used && strcmp(mcp_nonces[i].op_id, op_id) == 0) return 0;
+    }
+    for (i = 0; i < MCP_NONCE; i++) {
+        if (!mcp_nonces[i].used) {
+            memset(&mcp_nonces[i], 0, sizeof(mcp_nonces[i]));
+            mcp_nonces[i].used = 1;
+            strncpy(mcp_nonces[i].op_id, op_id, sizeof(mcp_nonces[i].op_id) - 1);
+            strncpy(mcp_nonces[i].tool, "pending", sizeof(mcp_nonces[i].tool) - 1);
+            return 0;
+        }
+    }
+    mcp_err_set(err, "BUSY", "idempotency cache is full for this lease", 1, "not_applied");
+    return -1;
+}
+
+void nonce_commit(const char *op_id, const char *tool, const char *digest, const char *result)
+{
+    int i;
+    if (!op_id || !op_id[0]) return;
+    for (i = 0; i < MCP_NONCE; i++) {
+        if (mcp_nonces[i].used && strcmp(mcp_nonces[i].op_id, op_id) == 0) {
+            strncpy(mcp_nonces[i].tool, tool, sizeof(mcp_nonces[i].tool) - 1);
+            strncpy(mcp_nonces[i].digest, digest, 64);
+            strncpy(mcp_nonces[i].result, result, sizeof(mcp_nonces[i].result) - 1);
+            return;
+        }
+    }
+}
+
+int mcp_jsonrpc(const char *in, int in_len, char *out, int out_cap, int *out_len)
+{
+    static jobject req, params, args, env;
+    mcp_err err;
+    const jfield *id, *method, *p, *a;
+    char method_name[40];
+    static char result[MCP_JSON_MAX];
+    char id_raw[96];
+    int id_len = 0;
+    memset(&err, 0, sizeof(err));
+    *out_len = 0;
+    if (json_parse_object(in, in_len, &req, &err) < 0) {
+        jsonrpc_error(out, out_cap, out_len, NULL, 0, -32700, err.message[0] ? err.message : "parse error");
+        return 0;
+    }
+    {
+        const jfield *ver = json_get(&req, "jsonrpc");
+        if (!ver || ver->type != JV_STR || strcmp(ver->s, "2.0") != 0) {
+            jsonrpc_error(out, out_cap, out_len, NULL, 0, -32600, "invalid request");
+            return 0;
+        }
+    }
+    id = json_get(&req, "id");
+    if (id) {
+        mcp_out io;
+        mcp_out_init(&io, id_raw, sizeof(id_raw));
+        if (id->type == JV_INT) {
+            if (id->raw && id->rawlen > 0 && id->rawlen < (int)sizeof(id_raw) - 1)
+                mcp_putn(&io, id->raw, id->rawlen);
+            else mcp_put_i32(&io, (int32_t)id->i);
+        }
+        else if (id->type == JV_STR) mcp_put_json_str(&io, id->s);
+        else mcp_puts(&io, "null");
+        id_len = io.len;
+    }
+    method = json_get(&req, "method");
+    if (!method || method->type != JV_STR) {
+        jsonrpc_error(out, out_cap, out_len, id_raw, id_len, -32600, "missing method");
+        return 0;
+    }
+    strncpy(method_name, method->s, sizeof(method_name) - 1);
+    method_name[sizeof(method_name) - 1] = 0;
+    p = json_get(&req, "params");
+    memset(&params, 0, sizeof(params));
+    if (p && p->type == JV_OBJ) {
+        if (json_parse_object(p->raw, p->rawlen, &params, &err) < 0) {
+            jsonrpc_error(out, out_cap, out_len, id_raw, id_len, -32602, err.message);
+            return 0;
+        }
+    }
+    if (strcmp(method_name, "ping") == 0) {
+        jsonrpc_result(out, out_cap, out_len, id_raw, id_len, "{}");
+        return 0;
+    }
+    if (strcmp(method_name, "tools/list") == 0) {
+        if (tools_list(p && p->type == JV_OBJ ? &params : NULL, result, sizeof(result), &err) < 0) {
+            jsonrpc_error(out, out_cap, out_len, id_raw, id_len, -32602, err.message);
+            return 0;
+        }
+        jsonrpc_result(out, out_cap, out_len, id_raw, id_len, result);
+        return 0;
+    }
+    if (strcmp(method_name, "tools/call") == 0) {
+        char name[64];
+        const struct mcp_tool_desc *tool;
+        mcp_out body, wrap;
+        static char payload[MCP_JSON_MAX];
+        char digest[65];
+        static char cached[MCP_JSON_MAX];
+        char op_id[48];
+        int rc, hit;
+        if (json_get_str(&params, "name", name, sizeof(name), 1, &err) < 0) {
+            jsonrpc_error(out, out_cap, out_len, id_raw, id_len, -32602, "missing tool name");
+            return 0;
+        }
+        tool = mcp_find_tool(name);
+        if (!tool) {
+            jsonrpc_error(out, out_cap, out_len, id_raw, id_len, -32602, "unknown tool");
+            return 0;
+        }
+        a = json_get(&params, "arguments");
+        memset(&args, 0, sizeof(args));
+        memset(&env, 0, sizeof(env));
+        if (a && a->type != JV_OBJ) {
+            jsonrpc_error(out, out_cap, out_len, id_raw, id_len, -32602, "arguments must be an object");
+            return 0;
+        }
+        if (!id) {
+            *out_len = 0;
+            return 0;
+        }
+        if (a && a->type == JV_OBJ) {
+            if (json_parse_object(a->raw, a->rawlen, &args, &err) < 0) {
+                jsonrpc_error(out, out_cap, out_len, id_raw, id_len, -32602, err.message);
+                return 0;
+            }
+            env = args;
+        }
+        /* Transport envelope may also sit beside arguments. */
+        {
+            const jfield *envf = json_get(&params, "_mcp");
+            if (envf && envf->type == JV_OBJ)
+                json_parse_object(envf->raw, envf->rawlen, &env, &err);
+            {
+                int32_t want = -1;
+                mcp_host_signed_profile = -1;
+                if (json_get_i32(&env, "profile", &want, 0, &err) > 0) {
+                    mcp_host_signed_profile = want;
+                    if (want < 0) want = 0;
+                    if (want > plat_profile()) want = plat_profile();
+                    mcp_host_profile = want;
+                }
+            }
+        }
+        if (!tool->read_only) mcp_log(name);
+        mcp_digest_args(a && a->raw ? a->raw : "{}", a ? a->rawlen : 2, digest);
+        json_get_str(&env, "op_id", op_id, sizeof(op_id), 0, &err);
+        if (!tool->read_only) {
+            hit = nonce_lookup(op_id, name, digest, cached, sizeof(cached), &err);
+            if (hit > 0) {
+                jsonrpc_result(out, out_cap, out_len, id_raw, id_len, cached);
+                return 0;
+            }
+            if (hit < 0) {
+                mcp_out_init(&body, payload, sizeof(payload));
+                mcp_write_error(&body, &err);
+                mcp_out_init(&wrap, result, sizeof(result));
+                mcp_puts(&wrap, "{\"content\":[{\"type\":\"text\",\"text\":");
+                mcp_put_json_str(&wrap, payload);
+                mcp_puts(&wrap, "}],\"structuredContent\":");
+                mcp_puts(&wrap, payload);
+                mcp_puts(&wrap, ",\"isError\":true}");
+                jsonrpc_result(out, out_cap, out_len, id_raw, id_len, result);
+                return 0;
+            }
+        }
+        {
+            static int rate_window_ms;
+            static int rate_count;
+            int now = plat_now_ms();
+            if (now - rate_window_ms > 1000 || now < rate_window_ms) {
+                rate_window_ms = now;
+                rate_count = 0;
+            }
+            rate_count++;
+            if (rate_count > 40) {
+                jsonrpc_error(out, out_cap, out_len, id_raw, id_len, -32000, "rate limited");
+                return 0;
+            }
+        }
+        if (mcp_reject_unknown_schema(tool, &args, &err) < 0 ||
+            mcp_policy_check(tool, &args, &env, digest, &err) < 0) {
+            mcp_out_init(&body, payload, sizeof(payload));
+            mcp_write_error(&body, &err);
+            mcp_out_init(&wrap, result, sizeof(result));
+            mcp_puts(&wrap, "{\"content\":[{\"type\":\"text\",\"text\":");
+            mcp_put_json_str(&wrap, payload);
+            mcp_puts(&wrap, "}],\"structuredContent\":");
+            mcp_puts(&wrap, payload);
+            mcp_puts(&wrap, ",\"isError\":true}");
+            jsonrpc_result(out, out_cap, out_len, id_raw, id_len, result);
+            return 0;
+        }
+        if (!tool->read_only && nonce_reserve(op_id, &err) < 0) {
+            mcp_out_init(&body, payload, sizeof(payload));
+            mcp_write_error(&body, &err);
+            mcp_out_init(&wrap, result, sizeof(result));
+            mcp_puts(&wrap, "{\"content\":[{\"type\":\"text\",\"text\":");
+            mcp_put_json_str(&wrap, payload);
+            mcp_puts(&wrap, "}],\"structuredContent\":");
+            mcp_puts(&wrap, payload);
+            mcp_puts(&wrap, ",\"isError\":true}");
+            jsonrpc_result(out, out_cap, out_len, id_raw, id_len, result);
+            return 0;
+        }
+        hit = nonce_lookup(op_id, name, digest, cached, sizeof(cached), &err);
+        if (hit < 0) {
+            mcp_out_init(&body, payload, sizeof(payload));
+            mcp_write_error(&body, &err);
+            mcp_out_init(&wrap, result, sizeof(result));
+            mcp_puts(&wrap, "{\"content\":[{\"type\":\"text\",\"text\":");
+            mcp_put_json_str(&wrap, payload);
+            mcp_puts(&wrap, "}],\"structuredContent\":");
+            mcp_puts(&wrap, payload);
+            mcp_puts(&wrap, ",\"isError\":true}");
+            jsonrpc_result(out, out_cap, out_len, id_raw, id_len, result);
+            return 0;
+        }
+        if (hit > 0) {
+            jsonrpc_result(out, out_cap, out_len, id_raw, id_len, cached);
+            return 0;
+        }
+        mcp_out_init(&body, payload, sizeof(payload));
+        rc = mcp_dispatch_tool(name, &args, a && a->raw ? a->raw : "{}", a ? a->rawlen : 2, &body, &err);
+        if (rc < 0) {
+            mcp_out_init(&body, payload, sizeof(payload));
+            mcp_write_error(&body, &err);
+        }
+        mcp_out_init(&wrap, result, sizeof(result));
+        mcp_puts(&wrap, "{\"content\":[{\"type\":\"text\",\"text\":");
+        mcp_put_json_str(&wrap, payload);
+        mcp_puts(&wrap, "}],\"structuredContent\":");
+        mcp_puts(&wrap, payload);
+        if (wrap.err || body.err) {
+            mcp_err_set(&err, "INTERNAL", "result exceeded output limit", 0, "unknown");
+            mcp_out_init(&body, payload, sizeof(payload));
+            mcp_write_error(&body, &err);
+            mcp_out_init(&wrap, result, sizeof(result));
+            mcp_puts(&wrap, "{\"content\":[{\"type\":\"text\",\"text\":");
+            mcp_put_json_str(&wrap, payload);
+            mcp_puts(&wrap, "}],\"structuredContent\":");
+            mcp_puts(&wrap, payload);
+            mcp_puts(&wrap, ",\"isError\":true}");
+        } else {
+            mcp_puts(&wrap, rc < 0 ? ",\"isError\":true}" : ",\"isError\":false}");
+        }
+        if (!tool->read_only) nonce_commit(op_id, name, digest, result);
+        if (!id) {
+            *out_len = 0;
+            return 0;
+        }
+        jsonrpc_result(out, out_cap, out_len, id_raw, id_len, result);
+        return 0;
+    }
+    if (!id) {
+        *out_len = 0;
+        return 0;
+    }
+    jsonrpc_error(out, out_cap, out_len, id_raw, id_len, -32601, "method not found");
+    return 0;
+}

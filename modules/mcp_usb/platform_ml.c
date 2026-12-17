@@ -1,0 +1,990 @@
+#ifndef MCP_HOST
+#include "mcp_priv.h"
+#include "dryos.h"
+#include "module.h"
+#include "menu.h"
+#include "ptp.h"
+#include "propvalues.h"
+#include "property.h"
+#include "shoot.h"
+#include "lens.h"
+#include "config.h"
+#include "fio-ml.h"
+#include "mem.h"
+#include "timer.h"
+#include "version.h"
+#include "focus.h"
+#include "powersave.h"
+#include "vram.h"
+#include "raw.h"
+#include "picstyle.h"
+
+extern int lv_paused;
+
+static int writes_unlocked;
+static int profile;
+static uint8_t session_key[32] = {
+    '5','d','4','-','m','c','p','-','d','e','v','-','s','e','s','s',
+    'i','o','n','-','k','e','y','-','0','0','0','1','x','x','x','x'
+};
+static int display_enabled = 1;
+
+int plat_now_ms(void) { return get_ms_clock(); }
+
+/* Matches CONFIG_TASK_ATTR_STRUCT_V4 in platform/5D4.133/internals.h. */
+struct mcp_task_attr {
+    uint32_t state;
+    uint32_t pri;
+    uint32_t unknown_0b;
+    uint32_t entry;
+    uint32_t args;
+    uint32_t wait_id;
+    uint32_t flags;
+    uint32_t stack;
+    uint32_t size;
+    uint32_t used;
+    uint32_t unknown_01;
+    uint32_t unknown_02;
+    void *context;
+    char *name;
+};
+extern int get_task_info_by_id(int, int, void *);
+extern unsigned int task_max;
+
+int plat_task_max(void)
+{
+    if (task_max < 1 || task_max > 512) return -1;
+    return (int)task_max;
+}
+
+int plat_task_at(int id, char *name, int ncap, uint32_t *pri, uint32_t *state, uint32_t *wait_id)
+{
+    struct mcp_task_attr attr;
+    int i, n = 0;
+    if (id < 1 || plat_task_max() < id) return -1;
+    memset(&attr, 0, sizeof(attr));
+    if (get_task_info_by_id(1, id, &attr) != 0 || !name || ncap < 2) return -1;
+    name[0] = 0;
+    if (attr.name) {
+        for (i = 0; n + 1 < ncap && i < 31; i++) {
+            unsigned char c = (unsigned char)attr.name[i];
+            if (c == 0) break;
+            if (c < 32 || c > 126) break;
+            name[n++] = (char)c;
+        }
+    }
+    name[n] = 0;
+    if (!name[0]) {
+        name[0] = '?';
+        name[1] = 0;
+    }
+    if (pri) *pri = attr.pri;
+    if (state) *state = attr.state;
+    if (wait_id) *wait_id = attr.wait_id;
+    return 0;
+}
+
+static uint32_t media_bump;
+
+void mcp_media_bump(void) { media_bump++; }
+
+uint32_t plat_unix_time(void)
+{
+    struct tm now;
+    int year, month, day, y, m;
+    uint32_t days = 0;
+    static const int mdays[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    LoadCalendarFromRTC(&now);
+    year = now.tm_year + 1900;
+    month = now.tm_mon;
+    day = now.tm_mday;
+    if (year < 2020 || month < 0 || month > 11 || day < 1) return 0;
+    for (y = 1970; y < year; y++) {
+        days += 365;
+        if ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0) days++;
+    }
+    for (m = 0; m < month; m++) {
+        days += (uint32_t)mdays[m];
+        if (m == 1 && ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0)) days++;
+    }
+    days += (uint32_t)(day - 1);
+    return days * 86400u + (uint32_t)now.tm_hour * 3600u + (uint32_t)now.tm_min * 60u + (uint32_t)now.tm_sec;
+}
+
+void plat_identity(char *model, int mcap, char *serial, int scap, char *fw, int fcap,
+                   char *mlver, int mlcap, char *build, int bcap, char *boot, int bootcap)
+{
+    static char boot_once[32];
+    mcp_out o;
+    strncpy(model, camera_model[0] ? camera_model : "5D4", (size_t)mcap - 1);
+    model[mcap-1] = 0;
+    strncpy(serial, camera_serial, (size_t)scap - 1);
+    serial[scap-1] = 0;
+    strncpy(fw, firmware_version[0] ? firmware_version : "1.3.3", (size_t)fcap - 1);
+    fw[fcap-1] = 0;
+    strncpy(mlver, build_version, (size_t)mlcap - 1);
+    mlver[mlcap-1] = 0;
+    strncpy(build, build_id, (size_t)bcap - 1);
+    build[bcap-1] = 0;
+    if (!boot_once[0]) {
+        mcp_out_init(&o, boot_once, sizeof(boot_once));
+        mcp_puts(&o, "boot-");
+        mcp_put_i32(&o, get_seconds_clock());
+        mcp_putc(&o, '-');
+        mcp_put_u32(&o, (uint32_t)get_ms_clock() ^ 0x5d4u);
+    }
+    strncpy(boot, boot_once, (size_t)bootcap - 1);
+    boot[bootcap - 1] = 0;
+}
+
+void plat_state(char *conn, char *mode, char *lvst, char *activity, char *power, int *revision, int *sample_ms)
+{
+    strcpy(conn, mcp_lease_active ? "ml_ready" : "ptp_ready");
+    strcpy(mode, is_movie_mode() ? "video" : "photo");
+    strcpy(lvst, lv ? "on" : "off");
+    strcpy(activity, RECORDING ? "recording" : "idle");
+    strcpy(power, "unknown");
+    *revision = mcp_state_revision;
+    *sample_ms = get_ms_clock();
+}
+
+int plat_is_recording(void) { return RECORDING; }
+int plat_lv_on(void) { return lv; }
+int plat_battery_bars(int *bars) { *bars = battery_level_bars; return 0; }
+int plat_battery_percent(int *pct) { (void)pct; return -1; }
+int plat_efic_temp(int *raw) { *raw = efic_temp; return 0; }
+int plat_lens_focal_mm(int *mm)
+{
+    if (!mm || !lens_info.focal_len || lens_info.focal_len > 1000) return -1;
+    *mm = (int)lens_info.focal_len;
+    return 0;
+}
+int plat_lens_focus_cm(int *cm)
+{
+    if (!cm || !lens_info.focus_dist) return -1;
+    *cm = (int)lens_info.focus_dist;
+    return 0;
+}
+int plat_shutter_count(int *count)
+{
+    if (!count) return -1;
+    *count = shutter_count;
+    return 0;
+}
+int plat_shutter_count_lv(int *count)
+{
+    if (!count) return -1;
+    *count = shutter_count_plus_lv_actuations;
+    return 0;
+}
+int plat_remaining_shots(int *count)
+{
+    if (!count || avail_shot < 0) return -1;
+    *count = avail_shot;
+    return 0;
+}
+int plat_shooting_free(uint64_t *bytes)
+{
+    struct card_info *card = get_shooting_card();
+    if (!card || !bytes || !get_card_free_bytes(card, bytes)) return -1;
+    return 0;
+}
+int plat_free_mem(void) { return GetFreeMemForMalloc(); }
+int plat_writes_unlocked(void) { return writes_unlocked; }
+void plat_set_writes_unlocked(int on) { writes_unlocked = on; }
+int plat_profile(void) { return profile; }
+void plat_set_profile(int p) { profile = p; }
+const uint8_t *plat_session_key(void) { return session_key; }
+
+static const char *drive_of(const char *volume)
+{
+    struct card_info *c;
+    if (strcmp(volume, "cf") == 0) c = get_card(0);
+    else c = get_card(1);
+    if (c && c->drive_letter) return c->drive_letter;
+    return strcmp(volume, "cf") == 0 ? "A" : "B";
+}
+
+int plat_fs_present(const char *volume)
+{
+    char root[8];
+    const char *d = drive_of(volume);
+    root[0] = d[0]; root[1] = ':'; root[2] = '/'; root[3] = 0;
+    return is_dir(root);
+}
+
+char plat_drive_letter(const char *volume)
+{
+    const char *d = drive_of(volume);
+    return d && d[0] ? d[0] : (strcmp(volume, "cf") == 0 ? 'A' : 'B');
+}
+
+void plat_test_set_free(uint64_t bytes) { (void)bytes; }
+int plat_fs_space(const char *volume, uint64_t *free_bytes, uint64_t *total_bytes, int *writable, uint32_t *generation)
+{
+    struct card_info *c = strcmp(volume, "cf") == 0 ? get_card(0) : get_card(1);
+    uint64_t bytes = 0;
+    static int last_cf = -1, last_sd = -1;
+    static uint32_t gen_cf = 1, gen_sd = 1;
+    int present = plat_fs_present(volume);
+    *total_bytes = 0;
+    *writable = present ? -1 : 0;
+    if (strcmp(volume, "cf") == 0) {
+        if (last_cf != present) { gen_cf++; last_cf = present; }
+        *generation = gen_cf + media_bump;
+    } else {
+        if (last_sd != present) { gen_sd++; last_sd = present; }
+        *generation = gen_sd + media_bump;
+    }
+    if (c && get_card_free_bytes(c, &bytes)) *free_bytes = bytes;
+    else *free_bytes = ~(uint64_t)0;
+    return 0;
+}
+
+int plat_fs_stat(const char *native, int *isdir, uint32_t *size, uint32_t *mtime, uint32_t *attr)
+{
+    uint32_t sz = 0;
+    if (is_dir(native)) {
+        *isdir = 1; *size = 0; *mtime = 0; *attr = 0x10;
+        return 0;
+    }
+    if (!is_file(native) && FIO_GetFileSize(native, &sz) != 0) return -1;
+    *isdir = 0;
+    if (FIO_GetFileSize(native, &sz) != 0) sz = 0;
+    *size = sz;
+    *mtime = sz;
+    if (sz) {
+        uint8_t head[16];
+        uint32_t got = 0, i, mix = sz;
+        if (plat_fs_read(native, 0, head, sz < 16 ? sz : 16, &got) == 0) {
+            for (i = 0; i < got; i++) mix = mix * 33u + head[i];
+            *mtime = mix;
+        }
+    }
+    *attr = 0x20;
+    return 0;
+}
+
+int plat_fs_list(const char *native, int index, char *name, int ncap, int *isdir, uint32_t *size, uint32_t *mtime)
+{
+    struct fio_file *file = alloc_fio_file();
+    struct fio_dirent *dir;
+    int i = 0;
+    if (!file) return -1;
+    dir = FIO_FindFirstEx(native, file);
+    if (!dir || IS_ERROR(dir)) {
+        plat_free(file);
+        return 0;
+    }
+    do {
+        struct file_info info = convert_fio_file_info(file);
+        if (info.name[0] == '.' && (info.name[1] == 0 || (info.name[1] == '.' && info.name[2] == 0)))
+            continue;
+        if (i++ != index) continue;
+        if ((int)strlen(info.name) >= ncap) continue;
+        strncpy(name, info.name, (size_t)ncap - 1);
+        name[ncap-1] = 0;
+        *isdir = (info.mode & 0x10) ? 1 : 0;
+        *size = info.size;
+        *mtime = (uint32_t)info.timestamp;
+        if (!*isdir) {
+            char child[128];
+            uint32_t sz = 0;
+            int n = 0, k = 0;
+            while (native[n] && n + 1 < (int)sizeof(child)) { child[n] = native[n]; n++; }
+            if (n > 0 && child[n-1] != '/' && n + 1 < (int)sizeof(child)) child[n++] = '/';
+            while (info.name[k] && n + 1 < (int)sizeof(child)) child[n++] = info.name[k++];
+            child[n] = 0;
+            if (n < 127 && FIO_GetFileSize(child, &sz) == 0) *size = sz;
+        }
+        FIO_FindClose(dir);
+        plat_free(file);
+        return 1;
+    } while (FIO_FindNextEx(dir, file) == 0);
+    FIO_FindClose(dir);
+    plat_free(file);
+    return 0;
+}
+
+int plat_fs_mkdir(const char *native) { return FIO_CreateDirectory(native) < 0 ? -1 : 0; }
+
+int plat_fs_create(const char *native, int exclusive)
+{
+    FILE *f;
+    if (exclusive && plat_fs_exists(native)) return -1;
+    f = FIO_CreateFile(native);
+    if (!f) return -1;
+    FIO_CloseFile(f);
+    return 0;
+}
+
+int plat_fs_read(const char *native, uint32_t offset, uint8_t *buf, uint32_t len, uint32_t *got)
+{
+    FILE *f = FIO_OpenFile(native, O_RDONLY | O_SYNC);
+    uint32_t done = 0;
+    if (!f) return -1;
+    if (offset && FIO_SeekSkipFile(f, (int64_t)offset, SEEK_SET) < 0) {
+        FIO_CloseFile(f);
+        return -1;
+    }
+    while (done < len) {
+        uint32_t chunk = len - done;
+        int n;
+        if (chunk > 4096) chunk = 4096;
+        n = FIO_ReadFile(f, buf + done, chunk);
+        if (n < 0) {
+            FIO_CloseFile(f);
+            return -1;
+        }
+        done += (uint32_t)n;
+        if ((uint32_t)n < chunk) break;
+    }
+    FIO_CloseFile(f);
+    *got = done;
+    return 0;
+}
+
+int plat_fs_write_chunk(const char *native, uint32_t offset, const uint8_t *buf, uint32_t len)
+{
+    FILE *f;
+    int n;
+    if (!plat_fs_exists(native)) {
+        f = FIO_CreateFile(native);
+        if (!f) return -1;
+        FIO_CloseFile(f);
+    }
+    f = FIO_OpenFile(native, O_RDWR | O_SYNC);
+    if (!f) return -1;
+    if (offset && FIO_SeekSkipFile(f, (int64_t)offset, SEEK_SET) < 0) {
+        FIO_CloseFile(f);
+        return -1;
+    }
+    n = FIO_WriteFile(f, buf, len);
+    FIO_CloseFile(f);
+    return n == (int)len ? 0 : -1;
+}
+
+int plat_fs_write_all(const char *native, const uint8_t *buf, uint32_t len)
+{
+    FILE *f = FIO_CreateFile(native);
+    int n;
+    if (!f) return -1;
+    n = FIO_WriteFile(f, buf, len);
+    FIO_CloseFile(f);
+    return n == (int)len ? 0 : -1;
+}
+
+int plat_fs_remove(const char *native)
+{
+    if (is_dir(native)) return -2;
+    return FIO_RemoveFile(native) < 0 ? -1 : 0;
+}
+int plat_fs_rename(const char *src, const char *dst)
+{
+    if (FIO_RenameFile(src, dst) < 0) return -1;
+    if (!plat_fs_exists(dst)) return -1;
+    if (plat_fs_exists(src) && strcmp(src, dst) != 0) return -1;
+    return 0;
+}
+int plat_fs_copy(const char *src, const char *dst)
+{
+    uint32_t sz = 0;
+    if (FIO_GetFileSize(src, &sz) == 0 && sz == 0) {
+        if (plat_fs_exists(dst)) return -1;
+        return plat_fs_create(dst, 1);
+    }
+    return FIO_CopyFile(src, dst) < 0 ? -1 : 0;
+}
+int plat_fs_exists(const char *native) { return is_file(native) || is_dir(native); }
+
+void *plat_alloc(uint32_t n) { return __mem_malloc(n, 0, "mcp", 0); }
+void plat_free(void *p) { __mem_free(p); }
+
+int plat_setting_count(void) { return 21; }
+int plat_setting_desc(int i, char *key, int kcap, char *group, int gcap, char *type, int tcap, int *writable)
+{
+    static const char *keys[] = {
+        "iso", "aperture", "shutter", "exposure_compensation", "wb_kelvin", "drive", "af_mode", "metering",
+        "picture_style", "picture_style_contrast", "picture_style_sharpness", "picture_style_saturation", "picture_style_color_tone",
+        "wb_mode", "wb_shift_gm", "wb_shift_ba",
+        "image_quality", "movie_audio", "file_destination", "exposure_simulation", "clock"
+    };
+    static const char *groups[] = {
+        "exposure", "exposure", "exposure", "exposure", "wb", "drive", "af", "exposure",
+        "picture", "picture", "picture", "picture", "picture",
+        "wb", "wb", "wb",
+        "image", "audio", "card", "exposure", "clock"
+    };
+    static const char *types[] = {
+        "integer", "integer", "integer", "integer", "integer", "integer", "integer", "integer",
+        "string", "integer", "integer", "integer", "integer",
+        "string", "integer", "integer",
+        "string", "string", "string", "integer", "string"
+    };
+    static const int wr[] = {1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0};
+    if (i < 0 || i >= 21) return -1;
+    strncpy(key, keys[i], (size_t)kcap - 1);
+    strncpy(group, groups[i], (size_t)gcap - 1);
+    strncpy(type, types[i], (size_t)tcap - 1);
+    key[kcap - 1] = group[gcap - 1] = type[tcap - 1] = 0;
+    *writable = wr[i];
+    return 0;
+}
+
+static int wb_code(const char *name)
+{
+    if (strcmp(name, "auto") == 0) return WB_AUTO;
+    if (strcmp(name, "sunny") == 0) return WB_SUNNY;
+    if (strcmp(name, "cloudy") == 0) return WB_CLOUDY;
+    if (strcmp(name, "tungsten") == 0) return WB_TUNGSTEN;
+    if (strcmp(name, "fluorescent") == 0) return WB_FLUORESCENT;
+    if (strcmp(name, "flash") == 0) return WB_FLASH;
+    if (strcmp(name, "custom") == 0) return WB_CUSTOM;
+    if (strcmp(name, "shade") == 0) return WB_SHADE;
+    if (strcmp(name, "kelvin") == 0) return WB_KELVIN;
+    return -1;
+}
+
+static const char *wb_name(unsigned code)
+{
+    if (code == WB_AUTO) return "auto";
+    if (code == WB_SUNNY) return "sunny";
+    if (code == WB_CLOUDY) return "cloudy";
+    if (code == WB_TUNGSTEN) return "tungsten";
+    if (code == WB_FLUORESCENT) return "fluorescent";
+    if (code == WB_FLASH) return "flash";
+    if (code == WB_CUSTOM) return "custom";
+    if (code == WB_SHADE) return "shade";
+    if (code == WB_KELVIN) return "kelvin";
+    return NULL;
+}
+
+static const char *image_quality_name(unsigned q)
+{
+    if (q == PICQ_RAW) return "raw";
+    if (q == PICQ_MRAW) return "mraw";
+    if (q == PICQ_SRAW) return "sraw";
+    if (q == PICQ_RAW_JPG_LARGE_FINE) return "raw+large-fine";
+    if (q == PICQ_LARGE_FINE) return "large-fine";
+    if (q == PICQ_LARGE_COARSE) return "large-coarse";
+    if (q == PICQ_MED_FINE) return "medium-fine";
+    if (q == PICQ_MED_COARSE) return "medium-coarse";
+    if (q == PICQ_SMALL_FINE) return "small-fine";
+    if (q == PICQ_SMALL_COARSE) return "small-coarse";
+    return NULL;
+}
+
+static void put_raw_quality(char *value, int vcap, unsigned q)
+{
+    static const char hex[] = "0123456789abcdef";
+    int i;
+    if (vcap < 13) {
+        if (vcap > 0) value[0] = 0;
+        return;
+    }
+    value[0] = 'r';
+    value[1] = 'a';
+    value[2] = 'w';
+    value[3] = '-';
+    for (i = 0; i < 8; i++) value[4 + i] = hex[(q >> (28 - 4 * i)) & 0xF];
+    value[12] = 0;
+}
+
+static int put_bounded(char *value, int vcap, int v, int lo, int hi)
+{
+    mcp_out o;
+    if (v < lo || v > hi) return -1;
+    mcp_out_init(&o, value, vcap);
+    mcp_put_i32(&o, v);
+    return 0;
+}
+
+int plat_setting_get(const char *key, char *value, int vcap)
+{
+    mcp_out o;
+    mcp_out_init(&o, value, vcap);
+    if (strcmp(key, "iso") == 0) { mcp_put_i32(&o, (int32_t)lens_info.raw_iso); return 0; }
+    if (strcmp(key, "aperture") == 0) { mcp_put_i32(&o, (int32_t)lens_info.raw_aperture); return 0; }
+    if (strcmp(key, "shutter") == 0) { mcp_put_i32(&o, (int32_t)lens_info.raw_shutter); return 0; }
+    if (strcmp(key, "exposure_compensation") == 0) { mcp_put_i32(&o, lens_info.ae); return 0; }
+    if (strcmp(key, "wb_kelvin") == 0) { mcp_put_i32(&o, (int32_t)lens_info.kelvin); return 0; }
+    if (strcmp(key, "wb_mode") == 0) {
+        const char *nm = wb_name(lens_info.wb_mode);
+        if (!nm) return -1;
+        strncpy(value, nm, (size_t)vcap - 1);
+        value[vcap - 1] = 0;
+        return 0;
+    }
+    if (strcmp(key, "wb_shift_gm") == 0) return put_bounded(value, vcap, lens_info.wbs_gm, -9, 9);
+    if (strcmp(key, "wb_shift_ba") == 0) return put_bounded(value, vcap, lens_info.wbs_ba, -9, 9);
+    if (strcmp(key, "image_quality") == 0) {
+        const char *nm = image_quality_name((unsigned)pic_quality);
+        if (nm) {
+            strncpy(value, nm, (size_t)vcap - 1);
+            value[vcap - 1] = 0;
+        } else put_raw_quality(value, vcap, (unsigned)pic_quality);
+        return value[0] ? 0 : -1;
+    }
+    if (strcmp(key, "movie_audio") == 0) {
+        const char *nm = sound_recording_mode == 1 ? "off" : (sound_recording_mode == 2 || sound_recording_mode == 3) ? "on" : NULL;
+        if (!nm) return put_bounded(value, vcap, sound_recording_mode, -999999, 999999);
+        strncpy(value, nm, (size_t)vcap - 1);
+        value[vcap - 1] = 0;
+        return 0;
+    }
+    if (strcmp(key, "file_destination") == 0) {
+        struct card_info *card = get_shooting_card();
+        if (!card || !card->drive_letter || !card->drive_letter[0]) return -1;
+        if (card->drive_letter[0] == 'A') strncpy(value, "cf", (size_t)vcap - 1);
+        else if (card->drive_letter[0] == 'B') strncpy(value, "sd", (size_t)vcap - 1);
+        else return -1;
+        value[vcap - 1] = 0;
+        return 0;
+    }
+    if (strcmp(key, "exposure_simulation") == 0) return put_bounded(value, vcap, _expsim, -999999, 999999);
+    if (strcmp(key, "clock") == 0) {
+        struct tm now;
+        LoadCalendarFromRTC(&now);
+        if (now.tm_year + 1900 < 2020 || now.tm_mon < 0 || now.tm_mon > 11 || now.tm_mday < 1 || now.tm_mday > 31) return -1;
+        if (now.tm_hour < 0 || now.tm_hour > 23 || now.tm_min < 0 || now.tm_min > 59 || now.tm_sec < 0 || now.tm_sec > 60) return -1;
+        mcp_out_init(&o, value, vcap);
+        mcp_put_i32(&o, now.tm_year + 1900);
+        mcp_putc(&o, '-');
+        if (now.tm_mon + 1 < 10) mcp_putc(&o, '0');
+        mcp_put_i32(&o, now.tm_mon + 1);
+        mcp_putc(&o, '-');
+        if (now.tm_mday < 10) mcp_putc(&o, '0');
+        mcp_put_i32(&o, now.tm_mday);
+        mcp_putc(&o, 'T');
+        if (now.tm_hour < 10) mcp_putc(&o, '0');
+        mcp_put_i32(&o, now.tm_hour);
+        mcp_putc(&o, ':');
+        if (now.tm_min < 10) mcp_putc(&o, '0');
+        mcp_put_i32(&o, now.tm_min);
+        mcp_putc(&o, ':');
+        if (now.tm_sec < 10) mcp_putc(&o, '0');
+        mcp_put_i32(&o, now.tm_sec);
+        return value[0] ? 0 : -1;
+    }
+    if (strcmp(key, "drive") == 0) { mcp_put_i32(&o, drive_mode); return 0; }
+    if (strcmp(key, "af_mode") == 0) { mcp_put_i32(&o, af_mode); return 0; }
+    if (strcmp(key, "metering") == 0) { mcp_put_i32(&o, metering_mode); return 0; }
+    if (strcmp(key, "picture_style") == 0) {
+        const char *nm = picstyle_get_current_name();
+        if (!nm || !nm[0]) return -1;
+        strncpy(value, nm, (size_t)vcap - 1);
+        value[vcap - 1] = 0;
+        return 0;
+    }
+    if (strcmp(key, "picture_style_contrast") == 0) return put_bounded(value, vcap, picstyle_get_current_contrast(), -4, 4);
+    if (strcmp(key, "picture_style_sharpness") == 0) return put_bounded(value, vcap, picstyle_get_current_sharpness(), -1, 7);
+    if (strcmp(key, "picture_style_saturation") == 0) return put_bounded(value, vcap, picstyle_get_current_saturation(), -4, 4);
+    if (strcmp(key, "picture_style_color_tone") == 0) return put_bounded(value, vcap, picstyle_get_current_color_tone(), -4, 4);
+    return -1;
+}
+
+int plat_setting_set(const char *key, const char *value)
+{
+    int32_t v = 0;
+    if (strcmp(key, "wb_mode") != 0 && mcp_parse_i32(value, &v) < 0) return -1;
+    if (strcmp(key, "iso") == 0) return lens_set_rawiso(v) ? 0 : -1;
+    if (strcmp(key, "aperture") == 0) return lens_set_rawaperture(v) ? 0 : -1;
+    if (strcmp(key, "shutter") == 0) return lens_set_rawshutter(v) ? 0 : -1;
+    if (strcmp(key, "exposure_compensation") == 0) return lens_set_ae(v) ? 0 : -1;
+    if (strcmp(key, "wb_kelvin") == 0) {
+        if (v < 1500 || v > 15000) return -1;
+        lens_set_kelvin(v);
+        return (int)lens_info.kelvin == v ? 0 : -1;
+    }
+    if (strcmp(key, "drive") == 0) {
+        int waited = 0;
+        lens_set_drivemode(v);
+        while (drive_mode != v && waited < 500) {
+            msleep(20);
+            waited += 20;
+        }
+        return drive_mode == v ? 0 : -1;
+    }
+    if (strcmp(key, "wb_mode") == 0) {
+        int mode = wb_code(value);
+        uint32_t raw;
+        if (mode < 0) return -1;
+        raw = (uint32_t)mode;
+        if (!prop_request_change_wait(PROP_WB_MODE_LV, &raw, 4, 500)) return -1;
+        if (!prop_request_change_wait(PROP_WB_MODE_PH, &raw, 4, 500)) return -1;
+        return lens_info.wb_mode == (unsigned)mode ? 0 : -1;
+    }
+    if (strcmp(key, "wb_shift_gm") == 0 || strcmp(key, "wb_shift_ba") == 0) {
+        unsigned prop = strcmp(key, "wb_shift_gm") == 0 ? PROP_WBS_GM : PROP_WBS_BA;
+        if (v < -9 || v > 9) return -1;
+        if (!prop_request_change_wait(prop, &v, 4, 500)) return -1;
+        if (prop == PROP_WBS_GM) return lens_info.wbs_gm == (int8_t)v ? 0 : -1;
+        return lens_info.wbs_ba == (int8_t)v ? 0 : -1;
+    }
+    return -1;
+}
+
+static const char *exposure_name(int mode)
+{
+    if (mode == SHOOTMODE_P) return "P";
+    if (mode == SHOOTMODE_TV) return "Tv";
+    if (mode == SHOOTMODE_AV) return "Av";
+    if (mode == SHOOTMODE_M) return "M";
+    if (mode == SHOOTMODE_BULB) return "B";
+    if (mode == SHOOTMODE_C) return "C";
+    if (mode == SHOOTMODE_C2) return "C2";
+    if (mode == SHOOTMODE_C3) return "C3";
+    if (mode == SHOOTMODE_AUTO) return "auto";
+    if (mode == SHOOTMODE_MOVIE) return "movie";
+    return NULL;
+}
+
+int plat_mode_get(char *photo_video, int pvc, char *exposure, int exc, char *selector, int sc)
+{
+    const char *ex = exposure_name(shooting_mode);
+    strncpy(photo_video, is_movie_mode() ? "video" : "photo", (size_t)pvc - 1);
+    if (ex) strncpy(exposure, ex, (size_t)exc - 1);
+    else {
+        mcp_out o;
+        mcp_out_init(&o, exposure, exc);
+        mcp_puts(&o, "raw-");
+        mcp_put_i32(&o, shooting_mode);
+    }
+    strncpy(selector, "unknown", (size_t)sc - 1);
+    photo_video[pvc-1] = exposure[exc-1] = selector[sc-1] = 0;
+    return 0;
+}
+
+int plat_mode_set(const char *mode)
+{
+    (void)mode;
+    return -1;
+}
+
+int plat_exposure_set(const char *mode)
+{
+    int m = -1;
+    if (strcmp(mode, "P") == 0) m = 0;
+    else if (strcmp(mode, "Tv") == 0) m = 1;
+    else if (strcmp(mode, "Av") == 0) m = 2;
+    else if (strcmp(mode, "M") == 0) m = 3;
+    else if (strcmp(mode, "B") == 0) m = 4;
+    if (m < 0) return -1;
+    set_shooting_mode(m);
+    return shooting_mode == m ? 0 : -1;
+}
+
+int plat_photo_capture(int autofocus, char *file_out, int fcap)
+{
+    int rc = take_a_pic(autofocus);
+    strncpy(file_out, "card", (size_t)fcap - 1);
+    return rc ? -1 : 0;
+}
+
+int plat_video_start(void)
+{
+    int waited = 0;
+    if (RECORDING) return -1;
+    schedule_movie_start();
+    while (!RECORDING && waited < 2000) {
+        msleep(50);
+        waited += 50;
+    }
+    return RECORDING ? 0 : -1;
+}
+void plat_last_clip(char *out, int cap)
+{
+    if (out && cap > 0) out[0] = 0;
+}
+int plat_video_stop(void)
+{
+    int waited = 0;
+    schedule_movie_end();
+    while (RECORDING && waited < 4000) {
+        msleep(50);
+        waited += 50;
+    }
+    return RECORDING ? -1 : 0;
+}
+int plat_lv_enable(void)
+{
+    if (get_halfshutter_pressed()) return -1;
+    force_liveview();
+    return 0;
+}
+int plat_lv_disable(void) { close_liveview(); return 0; }
+int plat_lv_geometry(int *w, int *h, int *pitch, char *fmt, int fcap)
+{
+    struct vram_info *v = get_yuv422_vram();
+    int row;
+    if (!v || !v->vram || v->width < 2 || v->width > 4096 || v->height < 1 || v->height > 4096) return -1;
+    row = v->pitch > 0 ? v->pitch : v->width * 2;
+    if (row < v->width * 2 || row > 16384) return -1;
+    if (w) *w = v->width;
+    if (h) *h = v->height;
+    if (pitch) *pitch = row;
+    if (fmt && fcap > 1) {
+        strncpy(fmt, "yuv", (size_t)fcap - 1);
+        fmt[fcap - 1] = 0;
+    }
+    return 0;
+}
+int plat_lv_frame(uint8_t *buf, int cap, int *len, int *w, int *h, char *fmt, int fcap, int *truncated, int *pitch_out)
+{
+    struct vram_info *v = get_yuv422_vram();
+    int pitch, rows, nbytes, full_h;
+    if (!v || !v->vram || !buf || cap < 2) return -1;
+    if (v->width < 2 || v->width > 4096 || v->height < 1 || v->height > 4096) return -1;
+    pitch = v->pitch > 0 ? v->pitch : v->width * 2;
+    if (pitch < v->width * 2 || pitch > 16384) return -1;
+    full_h = v->height;
+    rows = cap / pitch;
+    if (rows > full_h) rows = full_h;
+    if (rows < 1) return -1;
+    nbytes = rows * pitch;
+    memcpy(buf, v->vram, (size_t)nbytes);
+    *len = nbytes;
+    *w = v->width;
+    *h = rows;
+    if (truncated) *truncated = rows < full_h;
+    strncpy(fmt, "yuv", (size_t)fcap - 1);
+    fmt[fcap - 1] = 0;
+    if (pitch_out) *pitch_out = pitch;
+    return 0;
+}
+int plat_display_set(int enabled)
+{
+    if (enabled) {
+        display_on();
+        set_backlight_level(1);
+    } else {
+        display_off();
+    }
+    display_enabled = enabled ? 1 : 0;
+    return 0;
+}
+int plat_display_observed(void)
+{
+    (void)display_enabled;
+    return display_is_on() ? 1 : 0;
+}
+int plat_autosleep_timeout(int *seconds)
+{
+    if (!seconds) return -1;
+    *seconds = auto_power_off_time;
+    return 0;
+}
+int plat_movie_observed(int *movie, int *resolution, int *fps)
+{
+    if (movie) *movie = is_movie_mode() ? 1 : 0;
+    if (resolution) *resolution = video_mode_resolution;
+    if (fps) *fps = video_mode_fps;
+    return 0;
+}
+void plat_delay_ms(int ms)
+{
+    if (ms < 0) return;
+    if (ms > 10000) ms = 10000;
+    if (ms) msleep(ms);
+}
+int plat_focus_af(int timeout_ms, int *confirmed, int *waited_ms, int *applied_ms)
+{
+    int waited = 0;
+    if (timeout_ms < 100) timeout_ms = 100;
+    if (timeout_ms > 10000) timeout_ms = 10000;
+    if (confirmed) *confirmed = 0;
+    if (applied_ms) *applied_ms = timeout_ms;
+    SW1(1, 50);
+    while (waited < timeout_ms) {
+        if (get_focus_confirmation()) {
+            if (confirmed) *confirmed = 1;
+            break;
+        }
+        msleep(50);
+        waited += 50;
+    }
+    SW1(0, 0);
+    if (waited_ms) *waited_ms = waited;
+    return 0;
+}
+int plat_focus_drive(int near, int steps)
+{
+    int i;
+    int dir = near ? -1 : 1;
+    if (steps < 1) steps = 1;
+    if (steps > 100) steps = 100;
+    for (i = 0; i < steps; i++) lens_focus_enqueue_step(dir);
+    return 0;
+}
+int plat_powersave(int prohibit)
+{
+    if (prohibit) powersave_prohibit();
+    else powersave_permit();
+    return 0;
+}
+int plat_standby(void)
+{
+    if (RECORDING) return -1;
+    PauseLiveView();
+    return lv_paused ? 0 : -1;
+}
+int plat_wake(void)
+{
+    if (!lv_paused) return 0;
+    return ResumeLiveView() ? 0 : -1;
+}
+int plat_raw_copy(uint8_t *buf, int cap, int *len, int *w, int *h, int *pitch, int *bpp, int *truncated)
+{
+    int n;
+    if (!buf || cap < 1 || !raw_info.buffer || raw_info.frame_size <= 0) return -1;
+    if (raw_info.width < 1 || raw_info.width > 8192 || raw_info.height < 1 || raw_info.height > 8192) return -1;
+    n = raw_info.frame_size;
+    *truncated = 0;
+    if (n > cap) {
+        n = cap;
+        *truncated = 1;
+    }
+    memcpy(buf, raw_info.buffer, (size_t)n);
+    *len = n;
+    *w = raw_info.width;
+    *pitch = raw_info.pitch;
+    *bpp = raw_info.bits_per_pixel;
+    *h = raw_info.height;
+    if (*truncated && *pitch > 0) {
+        int rows = n / *pitch;
+        if (rows < 1) rows = 1;
+        if (rows < *h) *h = rows;
+    }
+    return 0;
+}
+int plat_raw_meta(int *black, int *white, uint32_t *cfa, int area[4])
+{
+    int i;
+    if (black) *black = raw_info.black_level > 0 ? raw_info.black_level : -1;
+    if (white) *white = (raw_info.white_level > 0 && raw_info.white_level > raw_info.black_level) ? raw_info.white_level : -1;
+    if (cfa) *cfa = raw_info.cfa_pattern > 0 ? (uint32_t)raw_info.cfa_pattern : 0;
+    for (i = 0; area && i < 4; i++) area[i] = -1;
+    if (area &&
+        raw_info.active_area.x1 >= 0 && raw_info.active_area.y1 >= 0 &&
+        raw_info.active_area.x2 > raw_info.active_area.x1 &&
+        raw_info.active_area.y2 > raw_info.active_area.y1 &&
+        raw_info.active_area.x2 < 20000 && raw_info.active_area.y2 < 20000) {
+        area[0] = raw_info.active_area.y1;
+        area[1] = raw_info.active_area.x1;
+        area[2] = raw_info.active_area.y2;
+        area[3] = raw_info.active_area.x2;
+    }
+    return 0;
+}
+static const char *ml_allow[] = {
+    "module.autoload", "module.console", "battery.drain.rate.rev", "card.test",
+    "cf.workaround"
+};
+
+static int ml_allowed(const char *key)
+{
+    int i;
+    for (i = 0; i < 5; i++) if (strcmp(ml_allow[i], key) == 0) return 1;
+    return 0;
+}
+
+int plat_ml_setting_count(void) { return 5; }
+int plat_ml_setting_desc(int i, char *key, int kcap, int *value, int *defv)
+{
+    if (i < 0 || i >= 5) return -1;
+    strncpy(key, ml_allow[i], (size_t)kcap - 1);
+    key[kcap-1] = 0;
+    *value = get_config_var(ml_allow[i]);
+    *defv = 0;
+    return 0;
+}
+int plat_ml_setting_get(const char *key, int *value)
+{
+    if (!ml_allowed(key)) return -1;
+    *value = get_config_var(key);
+    return 0;
+}
+int plat_ml_setting_set(const char *key, int value)
+{
+    if (!ml_allowed(key)) return -1;
+    return set_config_var(key, value) ? 0 : -1;
+}
+int plat_ml_setting_save(void) { config_save(); return 0; }
+static void module_flag_path(const char *name, char *path, int cap)
+{
+    const char *dir = get_config_dir();
+    int i = 0;
+    int j = 0;
+    if (!dir) dir = "";
+    while (dir[j] && i < cap - 8) path[i++] = dir[j++];
+    j = 0;
+    while (name[j] && i < cap - 4) path[i++] = name[j++];
+    path[i++] = '.';
+    path[i++] = 'e';
+    path[i++] = 'n';
+    path[i] = 0;
+}
+
+int plat_module_count(void)
+{
+    int i, n = 0;
+    for (i = 0; i < 64; i++) {
+        const char *nm = module_get_name(i);
+        if (nm && nm[0]) n++;
+    }
+    return n;
+}
+int plat_module_desc(int i, char *name, int ncap, int *enabled, int *loaded)
+{
+    int slot, seen = 0;
+    for (slot = 0; slot < 64; slot++) {
+        const char *nm = module_get_name(slot);
+        if (!nm || !nm[0]) continue;
+        if (seen++ != i) continue;
+        strncpy(name, nm, (size_t)ncap - 1);
+        name[ncap-1] = 0;
+        {
+            char path[160];
+            module_flag_path(nm, path, (int)sizeof(path));
+            *enabled = is_file(path) ? 1 : 0;
+        }
+        *loaded = -1;
+        return 0;
+    }
+    return -1;
+}
+int plat_module_set_enabled(const char *name, int enabled)
+{
+    char path[160];
+    int n;
+    int on;
+    if (!name || !name[0]) return -1;
+    n = module_get_number(name);
+    if (n < 0) return -1;
+    module_flag_path(name, path, (int)sizeof(path));
+    on = is_file(path) ? 1 : 0;
+    if (on == (enabled ? 1 : 0)) return 0;
+    toggle_module_enabled(n);
+    return 0;
+}
+int plat_is_fake(void) { return 0; }
+const char *plat_backend_name(void) { return "ml"; }
+const char *plat_unavailable_reason(const char *tool)
+{
+    if (strcmp(tool, "ml_settings_import") == 0) return "ML import apply is not implemented";
+    if (strcmp(tool, "ml_update_verify") == 0 || strcmp(tool, "ml_update_rollback") == 0)
+        return "update verify/rollback has no package installer";
+    if (strcmp(tool, "camera_mode_set") == 0) return "photo/video selector has no software setter";
+    if (strcmp(tool, "ram_region_read") == 0 || strcmp(tool, "ram_region_write") == 0 || strcmp(tool, "ram_dump") == 0)
+        return "no bounded RAM map is linked into this build";
+    if (strcmp(tool, "camera_restart") == 0 || strcmp(tool, "power_shutdown") == 0)
+        return "this firmware build has no software restart call";
+    if (strcmp(tool, "diag_tasks") == 0) return "task metadata layout is not validated";
+    if (strcmp(tool, "ml_update_commit") == 0) return "update commit requires spare-media validation";
+    if (strcmp(tool, "canon_settings_reset") == 0) return "setting reset defaults are not validated";
+    if (strcmp(tool, "ml_settings_load") == 0) return "safe live reload is not proven";
+    return NULL;
+}
+
+int mcp_menu_writes;
+#endif

@@ -1,0 +1,25 @@
+CORE = ../wire.c ../json.c ../jsonrpc.c ../schema.c ../schema_gen.c ../jobs.c \
+	../handles.c ../events.c ../policy.c ../camera_state.c ../svc_device.c \
+	../svc_fs.c ../svc_ram.c ../svc_canon.c ../svc_capture.c ../svc_liveview.c \
+	../svc_sensors.c ../svc_ml_config.c ../svc_update.c ../svc_power.c \
+	../svc_diag.c ../sha256.c ../platform_host.c ../dispatch.c
+
+CFLAGS = -std=gnu99 -O1 -g -Wall -Wextra -Werror -DMCP_HOST -I..
+ifneq ($(wildcard /usr/lib64/libasan.so.8.0.0),)
+CFLAGS += -fsanitize=address,undefined
+endif
+
+.PHONY: all test clean
+all: test_core mcp_sim
+
+test_core: test_core.c $(CORE)
+	$(CC) $(CFLAGS) -o $@ test_core.c $(CORE)
+
+mcp_sim: mcp_sim.c $(CORE)
+	$(CC) $(CFLAGS) -o $@ mcp_sim.c $(CORE)
+
+test: test_core mcp_sim
+	./test_core
+
+clean:
+	rm -f test_core mcp_sim

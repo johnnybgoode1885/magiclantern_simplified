@@ -1,0 +1,3456 @@
+{
+  "version": 1,
+  "tools": [
+    {
+      "name": "camera_info",
+      "description": "Return model, serial if available, Canon firmware, ML build, boot ID, wire version and backend.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "camera_capabilities",
+      "description": "Page capabilities with maturity, availability, backend and prerequisite.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "camera_state",
+      "description": "Return state dimensions, effective modes, revision, active jobs and sampled telemetry summary.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "job_get",
+      "description": "Return job status, progress, result or error, and timestamps.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "job_id"
+        ]
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "job_list",
+      "description": "Page job records.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32
+          },
+          "state": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "job_cancel",
+      "description": "Request cooperative cancellation of a job.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "job_id"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "events_poll",
+      "description": "Return bounded events, next cursor and overflow flag.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "device_lease_release",
+      "description": "Release an owned lease and report remaining active jobs.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "lease_id": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "lease_id"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "fs_volumes",
+      "description": "List SD/CF volumes, capacity, free space, writable flag and media generation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "fs_list",
+      "description": "List directory entries with name, type, size, mtime, etag and next cursor.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "volume": {
+            "type": "string",
+            "enum": [
+              "sd",
+              "cf"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "cursor": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "volume",
+          "path"
+        ]
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "fs_stat",
+      "description": "Return identity, size, type, mtime, attributes and etag.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "volume": {
+            "type": "string",
+            "enum": [
+              "sd",
+              "cf"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 120
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "volume",
+          "path"
+        ]
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "fs_mkdir",
+      "description": "Create a directory. parents creates missing parents.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "volume": {
+            "type": "string",
+            "enum": [
+              "sd",
+              "cf"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "parents": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "volume",
+          "path"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "fs_create",
+      "description": "Create an empty file. exclusive defaults to true; no implicit overwrite.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "volume": {
+            "type": "string",
+            "enum": [
+              "sd",
+              "cf"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "exclusive": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "volume",
+          "path"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "fs_read",
+      "description": "Read a small text payload or return a binary artifact handle.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "volume": {
+            "type": "string",
+            "enum": [
+              "sd",
+              "cf"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "offset": {
+            "type": "string",
+            "maxLength": 20,
+            "pattern": "^[0-9]+$"
+          },
+          "length": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "expected_etag": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "volume",
+          "path"
+        ]
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "fs_write_begin",
+      "description": "Begin a staged upload. Modes: create, replace, append, patch.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "volume": {
+            "type": "string",
+            "enum": [
+              "sd",
+              "cf"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "create",
+              "replace",
+              "append",
+              "patch"
+            ]
+          },
+          "size": {
+            "type": "string",
+            "maxLength": 20,
+            "pattern": "^[0-9]+$"
+          },
+          "sha256": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "expected_etag": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "ranges": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "properties": {
+                "offset": {
+                  "type": "string",
+                  "maxLength": 20,
+                  "pattern": "^[0-9]+$"
+                },
+                "length": {
+                  "type": "string",
+                  "maxLength": 20,
+                  "pattern": "^[0-9]+$"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "offset",
+                "length"
+              ]
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "volume",
+          "path",
+          "mode",
+          "size"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "fs_write_status",
+      "description": "Return received size, next offset and upload state.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "upload_id": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "upload_id"
+        ]
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "fs_write_commit",
+      "description": "Commit a staged upload after size and optional digest checks.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "upload_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "sha256": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "upload_id"
+        ]
+      },
+      "risk": "D",
+      "profile": 2,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "fs_write_abort",
+      "description": "Discard staging; existing file unchanged.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "upload_id": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "upload_id"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "fs_truncate",
+      "description": "Truncate or extend a file through staged replacement.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "volume": {
+            "type": "string",
+            "enum": [
+              "sd",
+              "cf"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "size": {
+            "type": "string",
+            "maxLength": 20,
+            "pattern": "^[0-9]+$"
+          },
+          "expected_etag": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "volume",
+          "path",
+          "size",
+          "expected_etag"
+        ]
+      },
+      "risk": "D",
+      "profile": 2,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "fs_rename",
+      "description": "Rename a file or directory. overwrite defaults to false.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "volume": {
+            "type": "string",
+            "enum": [
+              "sd",
+              "cf"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "new_path": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "overwrite": {
+            "type": "boolean"
+          },
+          "expected_etag": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "volume",
+          "path",
+          "new_path",
+          "expected_etag"
+        ]
+      },
+      "risk": "D",
+      "profile": 2,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "fs_copy",
+      "description": "Copy a file, optionally across volumes.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "src_volume": {
+            "type": "string",
+            "enum": [
+              "sd",
+              "cf"
+            ]
+          },
+          "src_path": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "dst_volume": {
+            "type": "string",
+            "enum": [
+              "sd",
+              "cf"
+            ]
+          },
+          "dst_path": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "overwrite": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "src_volume",
+          "src_path",
+          "dst_volume",
+          "dst_path"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "fs_move",
+      "description": "Move a file. Cross-volume move copies, verifies, then deletes source.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "src_volume": {
+            "type": "string",
+            "enum": [
+              "sd",
+              "cf"
+            ]
+          },
+          "src_path": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "dst_volume": {
+            "type": "string",
+            "enum": [
+              "sd",
+              "cf"
+            ]
+          },
+          "dst_path": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "overwrite": {
+            "type": "boolean"
+          },
+          "expected_etag": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "src_volume",
+          "src_path",
+          "dst_volume",
+          "dst_path",
+          "expected_etag"
+        ]
+      },
+      "risk": "D",
+      "profile": 2,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "fs_delete",
+      "description": "Delete a file or empty directory. Recursive delete requires confirm_plan after reading the plan.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "volume": {
+            "type": "string",
+            "enum": [
+              "sd",
+              "cf"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "recursive": {
+            "type": "boolean"
+          },
+          "confirm_plan": {
+            "type": "boolean"
+          },
+          "expected_etag": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "volume",
+          "path",
+          "expected_etag"
+        ]
+      },
+      "risk": "D",
+      "profile": 2,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "fs_hash",
+      "description": "Compute SHA-256 of a file.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "volume": {
+            "type": "string",
+            "enum": [
+              "sd",
+              "cf"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "algorithm": {
+            "type": "string",
+            "enum": [
+              "sha256"
+            ]
+          },
+          "expected_etag": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "volume",
+          "path",
+          "algorithm"
+        ]
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "fs_transfer_close",
+      "description": "Close a read handle and release resources.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "object_id": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "object_id"
+        ]
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "canon_settings_list",
+      "description": "Page Canon setting descriptors with type, legal values, unit and availability.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "cursor": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "canon_settings_get",
+      "description": "Read effective values for logical setting keys.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "maxItems": 16,
+            "minItems": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "keys"
+        ]
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "canon_settings_set",
+      "description": "Set one logical Canon setting and read back the effective value.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "value": {},
+          "expected_revision": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "value"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "canon_settings_set_many",
+      "description": "Apply a batch of setting changes with optional dry run and rollback policy.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "changes": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "value": {}
+              },
+              "additionalProperties": false,
+              "required": [
+                "key",
+                "value"
+              ]
+            }
+          },
+          "policy": {
+            "type": "string",
+            "enum": [
+              "best_effort",
+              "rollback_on_failure"
+            ]
+          },
+          "dry_run": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "changes",
+          "policy"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "canon_settings_reset",
+      "description": "Reset supported known defaults. Does not factory-reset the camera.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "maxItems": 16,
+            "minItems": 1
+          },
+          "dry_run": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "keys"
+        ]
+      },
+      "risk": "D",
+      "profile": 2,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "camera_mode_get",
+      "description": "Return photo/video mode, exposure dial, physical selector and remote override if known.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "camera_mode_set",
+      "description": "Request photo/video mode; verify actual mode and report physical selector conflicts. Returns a job.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "photo",
+              "video"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "mode"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "camera_exposure_mode_set",
+      "description": "Request an exposure mode from the advertised subset. Returns a job.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "P",
+              "Tv",
+              "Av",
+              "M",
+              "B",
+              "C1",
+              "C2",
+              "C3",
+              "auto"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "mode"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "photo_capture",
+      "description": "Capture one photo. Distinguishes shutter accepted, exposure complete and file finalized.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "destination": {
+            "type": "string",
+            "enum": [
+              "card",
+              "host",
+              "both"
+            ]
+          },
+          "autofocus": {
+            "type": "boolean"
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "photo_burst",
+      "description": "Capture a bounded burst on the camera.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9
+          },
+          "interval_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "autofocus": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "count"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "photo_bracket",
+      "description": "Capture a bounded exposure bracket and restore settings when requested.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ev_offsets": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 9,
+            "items": {
+              "type": "integer",
+              "minimum": -2147483648,
+              "maximum": 2147483647
+            }
+          },
+          "base_settings": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          },
+          "restore": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "ev_offsets"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "focus_autofocus",
+      "description": "Run autofocus and report confirmed or unknown result.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region": {
+            "type": "object",
+            "properties": {
+              "x": {
+                "type": "integer",
+                "minimum": -2147483648,
+                "maximum": 2147483647
+              },
+              "y": {
+                "type": "integer",
+                "minimum": -2147483648,
+                "maximum": 2147483647
+              },
+              "w": {
+                "type": "integer",
+                "minimum": -2147483648,
+                "maximum": 2147483647
+              },
+              "h": {
+                "type": "integer",
+                "minimum": -2147483648,
+                "maximum": 2147483647
+              }
+            },
+            "additionalProperties": false
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "focus_drive",
+      "description": "Drive manual focus by relative steps. Absolute distance is not assumed.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "direction": {
+            "type": "string",
+            "enum": [
+              "near",
+              "far"
+            ]
+          },
+          "steps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "step_size": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "direction",
+          "steps"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "video_formats",
+      "description": "List validated format combinations for Canon or ML RAW backends.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "backend": {
+            "type": "string",
+            "enum": [
+              "canon",
+              "ml_raw"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "video_start",
+      "description": "Start recording after preflight. Success requires confirmed recording state.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "backend": {
+            "type": "string",
+            "enum": [
+              "canon",
+              "ml_raw"
+            ]
+          },
+          "format_id": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "max_duration_s": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "destination": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "backend"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "video_status",
+      "description": "Return recording state, elapsed time, frames, bytes and warnings.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "recording_id": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "video_stop",
+      "description": "Stop recording. Success requires recording ended and files closed.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "recording_id": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "recording_id"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "liveview_status",
+      "description": "Return effective Live View state, format, frame age and supported dimensions.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "liveview_enable",
+      "description": "Enable Live View and report the actual state.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "display_on": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "liveview_disable",
+      "description": "Disable Live View. Refuses if recording requires Live View.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "liveview_frame",
+      "description": "Capture an immutable preview snapshot artifact.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "format": {
+            "type": "string",
+            "enum": [
+              "jpeg",
+              "yuv",
+              "raw"
+            ]
+          },
+          "max_width": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "max_height": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "liveview_stream_open",
+      "description": "Open a pull-based latest-frame preview lease.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "format": {
+            "type": "string",
+            "enum": [
+              "jpeg",
+              "yuv",
+              "raw"
+            ]
+          },
+          "max_fps": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "max_width": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "max_height": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "liveview_stream_next",
+      "description": "Return the latest preview artifact or a timeout.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "stream_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "after_seq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "stream_id"
+        ]
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "liveview_stream_close",
+      "description": "Release a preview lease and restore only owned Live View state if safe.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "stream_id": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "stream_id"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "raw_snapshot",
+      "description": "Capture an immutable RAW snapshot when buffer lifetime is verified.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "photo_raw",
+              "liveview_raw"
+            ]
+          },
+          "expected_capture_id": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "source"
+        ]
+      },
+      "risk": "X",
+      "profile": 4,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ram_info",
+      "description": "Return allocator statistics if verified, budget and allocation count.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ram_alloc",
+      "description": "Allocate an owned memory object. Zero initialization is mandatory in normal mode.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "size": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "alignment": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "zero": {
+            "type": "boolean"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "size"
+        ]
+      },
+      "risk": "X",
+      "profile": 4,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ram_list",
+      "description": "List owned memory objects and generation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "X",
+      "profile": 4,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ram_read",
+      "description": "Read bytes from an owned object.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "object_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "length": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "object_id",
+          "offset",
+          "length"
+        ]
+      },
+      "risk": "X",
+      "profile": 4,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ram_write_begin",
+      "description": "Begin a staged write into an owned object.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "object_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "length": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "expected_digest": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "object_id",
+          "offset",
+          "length"
+        ]
+      },
+      "risk": "X",
+      "profile": 4,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ram_write_commit",
+      "description": "Commit a staged owned-memory write after hash and generation checks.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "upload_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "sha256": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "upload_id",
+          "sha256"
+        ]
+      },
+      "risk": "X",
+      "profile": 4,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ram_write_abort",
+      "description": "Discard staged owned-memory bytes.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "upload_id": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "upload_id"
+        ]
+      },
+      "risk": "X",
+      "profile": 4,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ram_resize",
+      "description": "Resize an owned object by replacement, preserving the prefix.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "object_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "new_size": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "zero_extend": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "object_id",
+          "new_size"
+        ]
+      },
+      "risk": "X",
+      "profile": 4,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ram_zero",
+      "description": "Clear a range of an owned object.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "object_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "length": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "object_id",
+          "offset",
+          "length"
+        ]
+      },
+      "risk": "X",
+      "profile": 4,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ram_free",
+      "description": "Free an owned object after dependent handles close.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "object_id": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "object_id"
+        ]
+      },
+      "risk": "X",
+      "profile": 4,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ram_regions",
+      "description": "List verified existing RAM regions and allowed access.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "X",
+      "profile": 4,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ram_region_read",
+      "description": "Read a snapshot from an allowlisted existing region.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "length": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "region_id",
+          "offset",
+          "length"
+        ]
+      },
+      "risk": "X",
+      "profile": 4,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ram_region_write",
+      "description": "Write an allowlisted existing region under maintenance unlock.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "artifact_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "expected_digest": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "region_id",
+          "offset",
+          "artifact_id",
+          "expected_digest"
+        ]
+      },
+      "risk": "X",
+      "profile": 4,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ram_dump",
+      "description": "Dump allowlisted regions with per-segment checksums.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "maxItems": 8,
+            "minItems": 1
+          },
+          "max_bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "region_ids"
+        ]
+      },
+      "risk": "X",
+      "profile": 4,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "sensors_list",
+      "description": "List sensor descriptors, units, source, sample rate and availability.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "sensors_read",
+      "description": "Read samples with value, unit, time, quality and reason.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "maxItems": 16,
+            "minItems": 1
+          },
+          "max_age_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "ids"
+        ]
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "sensors_watch_open",
+      "description": "Open a bounded sensor watch.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "maxItems": 16,
+            "minItems": 1
+          },
+          "interval_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "duration_s": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "ids",
+          "interval_ms"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "sensors_watch_poll",
+      "description": "Poll a bounded sample batch.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "watch_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "cursor": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "watch_id"
+        ]
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "sensors_watch_close",
+      "description": "Stop a sensor watch.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "watch_id": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "watch_id"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ml_settings_list",
+      "description": "List ML core or module settings.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "string",
+            "enum": [
+              "core",
+              "module",
+              "all"
+            ]
+          },
+          "module_id": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "cursor": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ml_settings_get",
+      "description": "Read current and persisted ML settings.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "maxItems": 16,
+            "minItems": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "keys"
+        ]
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ml_settings_set",
+      "description": "Set one ML setting. persist defaults to false.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "value": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+          },
+          "persist": {
+            "type": "boolean"
+          },
+          "expected_revision": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "value"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ml_settings_set_many",
+      "description": "Set multiple ML settings.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "changes": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "value": {
+                  "type": "integer",
+                  "minimum": -2147483648,
+                  "maximum": 2147483647
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "key",
+                "value"
+              ]
+            }
+          },
+          "persist": {
+            "type": "boolean"
+          },
+          "dry_run": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "changes"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ml_settings_reset",
+      "description": "Reset listed ML settings to defaults.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "maxItems": 16,
+            "minItems": 1
+          },
+          "persist": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "keys"
+        ]
+      },
+      "risk": "D",
+      "profile": 2,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ml_settings_save",
+      "description": "Persist ML settings and report durability.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "module_id": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ml_settings_load",
+      "description": "Reload ML settings only if a safe live reload exists.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "module_id": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "D",
+      "profile": 2,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ml_settings_export",
+      "description": "Export sanitized typed ML configuration.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "module_id": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ml_settings_import",
+      "description": "Validate or apply an ML configuration artifact. dry_run defaults to true.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "artifact_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "persist": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "artifact_id"
+        ]
+      },
+      "risk": "D",
+      "profile": 2,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ml_core_info",
+      "description": "Return running build, card build if readable, ABI, config schema and update status.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ml_modules_list",
+      "description": "List installed or loaded modules, ABI, dependencies and errors.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ml_module_enable",
+      "description": "Enable a module. Defaults to next boot.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "module_id": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "apply": {
+            "type": "string",
+            "enum": [
+              "next_boot",
+              "live"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "module_id"
+        ]
+      },
+      "risk": "M",
+      "profile": 3,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ml_module_disable",
+      "description": "Disable a module. Defaults to next boot.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "module_id": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "apply": {
+            "type": "string",
+            "enum": [
+              "next_boot",
+              "live"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "module_id"
+        ]
+      },
+      "risk": "M",
+      "profile": 3,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ml_module_remove",
+      "description": "Plan or remove a module. dry_run defaults to true.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "module_id": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "dry_run": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "module_id"
+        ]
+      },
+      "risk": "M",
+      "profile": 3,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ml_update_begin",
+      "description": "Begin staging an ML core, module or bundle update.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "core",
+              "module",
+              "bundle"
+            ]
+          },
+          "manifest": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "manifest"
+        ]
+      },
+      "risk": "M",
+      "profile": 3,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ml_update_status",
+      "description": "Return durable update state, received bytes and recovery flags.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "update_id": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "update_id"
+        ]
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ml_update_verify",
+      "description": "Verify hashes, compatibility, space and power, and produce a change plan.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "update_id": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "update_id"
+        ]
+      },
+      "risk": "M",
+      "profile": 3,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ml_update_commit",
+      "description": "Commit a verified update. Does not restart implicitly.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "update_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "plan_digest": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "update_id",
+          "plan_digest"
+        ]
+      },
+      "risk": "M",
+      "profile": 3,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ml_update_abort",
+      "description": "Discard staging unless commit has passed the safe boundary.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "update_id": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "update_id"
+        ]
+      },
+      "risk": "M",
+      "profile": 3,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ml_update_rollback",
+      "description": "Plan or restore the previous known-good generation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "update_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "dry_run": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "update_id"
+        ]
+      },
+      "risk": "M",
+      "profile": 3,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ml_update_confirm_boot",
+      "description": "Confirm a verified new boot and retain the previous build as configured.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "update_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "expected_build_id": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "update_id",
+          "expected_build_id"
+        ]
+      },
+      "risk": "M",
+      "profile": 3,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "power_status",
+      "description": "Return battery, external power, sleep/display state and known limits.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "power_keepawake",
+      "description": "Request a bounded keep-awake lease.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "duration_s": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 900
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "duration_s"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "power_keepawake_release",
+      "description": "Release a keep-awake lease.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "lease_id": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "lease_id"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "power_autosleep_get",
+      "description": "Return the effective inactivity policy.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "power_autosleep_set",
+      "description": "Set inactivity timeout when a validated setter exists.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "timeout_s": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "enabled"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "power_display_set",
+      "description": "Set display state and report Live View impact.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "enabled"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "power_standby",
+      "description": "Request standby where a verified primitive exists.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "risk": "D",
+      "profile": 2,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "power_wake",
+      "description": "Attempt host-backed wake only when verified supported.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "power_shutdown",
+      "description": "Request graceful shutdown. Default refuses active work.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "active_work": {
+            "type": "string",
+            "enum": [
+              "refuse",
+              "stop_and_finalize"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "D",
+      "profile": 2,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "camera_restart",
+      "description": "Request restart. Returns PHYSICAL_ACTION_REQUIRED if no software restart primitive exists.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "active_work": {
+            "type": "string",
+            "enum": [
+              "refuse",
+              "stop_and_finalize"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "D",
+      "profile": 2,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "diag_status",
+      "description": "Return heap, USB errors, capture and storage statistics.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "diag_logs",
+      "description": "Return bounded diagnostic log records.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32
+          },
+          "level": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "diag_tasks",
+      "description": "Return verified read-only task metadata.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "X",
+      "profile": 4,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "diag_selftest",
+      "description": "Run a bounded self-test suite.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "suite": {
+            "type": "string",
+            "enum": [
+              "protocol",
+              "storage_scratch",
+              "ram_owned",
+              "read_only"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "suite"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "artifact_info",
+      "description": "Return size, hash, media type, source, expiry and local availability.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "artifact_id": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "artifact_id"
+        ]
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": true,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "artifact_download",
+      "description": "Download a camera object into the restricted host artifact store.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "object_id": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "object_id"
+        ]
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": true,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "artifact_upload",
+      "description": "Upload a host artifact into a camera staging upload.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "artifact_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "upload_id": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "artifact_id",
+          "upload_id"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": true,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "artifact_release",
+      "description": "Release a cached artifact. Deletes only service-owned temporary objects.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "artifact_id": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "artifact_id"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": true,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    }
+  ]
+}

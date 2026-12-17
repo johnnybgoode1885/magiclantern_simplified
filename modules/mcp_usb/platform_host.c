@@ -1,0 +1,749 @@
+#ifdef MCP_HOST
+#include "mcp_priv.h"
+#include <time.h>
+
+typedef struct {
+    int used;
+    char volume[4];
+    char path[176];
+    int is_dir;
+    uint32_t size;
+    uint32_t mtime;
+    uint8_t data[MCP_FS_DATA];
+} fake_file;
+
+static fake_file files[MCP_FS_FILES];
+static int writes_unlocked = 1;
+static int profile = 4;
+static uint8_t session_key[32] = {
+    '5','d','4','-','m','c','p','-','d','e','v','-','s','e','s','s',
+    'i','o','n','-','k','e','y','-','0','0','0','1','x','x','x','x'
+};
+static int fake_lv;
+static int fake_recording;
+static int fake_clip_n;
+static char fake_clip[40];
+static char fake_mode[8] = "photo";
+static char fake_exposure[8] = "M";
+static int fake_iso = 100;
+static int fake_ae;
+static int fake_aperture = 400;
+static int fake_shutter = 100;
+static int fake_actuations = 1000;
+static int fake_remaining = 250;
+static int fake_kelvin = 5200;
+static int fake_drive;
+static char fake_wb_mode[16] = "auto";
+static int fake_wb_gm;
+static int fake_wb_ba;
+static int fake_autosleep_s = 30;
+static int fake_shot = 1;
+static int fake_display = 1;
+static int ml_vals[8];
+static const char *ml_keys[8] = {
+    "module.autoload", "module.console", "mcp.writes", "mcp.profile",
+    "battery.drain", "card.test", "cf.workaround", "mcp.enabled"
+};
+static int ml_defs[8] = {0, 0, 0, 0, 108, 1, 0, 1};
+static int modules_en[4] = {1, 1, 0, 1};
+static const char *module_names[4] = {"mcpusb", "rawusb", "lua", "mlv_lite"};
+static uint32_t media_gen = 1;
+static int clock_ms = 1000;
+static uint64_t fake_free_override = ~(uint64_t)0;
+
+static fake_file *find_file(const char *native)
+{
+    int i;
+    char vol[4];
+    const char *path;
+    if (!native || !native[0]) return NULL;
+    vol[0] = native[0] == 'A' ? 'c' : 's';
+    vol[1] = native[0] == 'A' ? 'f' : 'd';
+    vol[2] = 0;
+    path = native + 2;
+    if (path[0] == 0) path = "/";
+    for (i = 0; i < MCP_FS_FILES; i++) {
+        if (files[i].used && strcmp(files[i].volume, vol) == 0 && strcmp(files[i].path, path) == 0)
+            return &files[i];
+    }
+    return NULL;
+}
+
+static fake_file *alloc_file(void)
+{
+    int i;
+    for (i = 0; i < MCP_FS_FILES; i++)
+        if (!files[i].used) return &files[i];
+    return NULL;
+}
+
+static void seed_fs(void)
+{
+    fake_file *f;
+    memset(files, 0, sizeof(files));
+    f = alloc_file();
+    f->used = 1; strcpy(f->volume, "sd"); strcpy(f->path, "/"); f->is_dir = 1;
+    f = alloc_file();
+    f->used = 1; strcpy(f->volume, "cf"); strcpy(f->path, "/"); f->is_dir = 1;
+    f = alloc_file();
+    f->used = 1; strcpy(f->volume, "sd"); strcpy(f->path, "/DCIM"); f->is_dir = 1;
+    f = alloc_file();
+    f->used = 1; strcpy(f->volume, "sd"); strcpy(f->path, "/DCIM/README.TXT");
+    memcpy(f->data, "5D4 MCP fake volume\n", 20); f->size = 20; f->mtime = 1;
+    f = alloc_file();
+    f->used = 1; strcpy(f->volume, "cf"); strcpy(f->path, "/DCIM"); f->is_dir = 1;
+    memcpy(ml_vals, ml_defs, sizeof(ml_vals));
+}
+
+static int seeded;
+static void ensure_seed(void)
+{
+    if (!seeded) { seed_fs(); seeded = 1; }
+}
+
+int plat_now_ms(void) { return clock_ms++; }
+int plat_task_max(void) { return 2; }
+int plat_task_at(int id, char *name, int ncap, uint32_t *pri, uint32_t *state, uint32_t *wait_id)
+{
+    const char *src = id == 1 ? "idle" : id == 2 ? "mcpusb" : NULL;
+    int i;
+    if (!src || !name || ncap < 2) return -1;
+    for (i = 0; src[i] && i + 1 < ncap; i++) name[i] = src[i];
+    name[i] = 0;
+    if (pri) *pri = id == 1 ? 0 : 16;
+    if (state) *state = 0;
+    if (wait_id) *wait_id = id == 1 ? 0 : 1;
+    return 0;
+}
+uint32_t plat_unix_time(void) { return (uint32_t)time(NULL); }
+void mcp_media_bump(void) { media_gen++; }
+void plat_identity(char *model, int mcap, char *serial, int scap, char *fw, int fcap,
+                   char *mlver, int mlcap, char *build, int bcap, char *boot, int bootcap)
+{
+    strncpy(model, "5D4", (size_t)mcap - 1);
+    strncpy(serial, "FAKE5D4", (size_t)scap - 1);
+    strncpy(fw, "1.3.3", (size_t)fcap - 1);
+    strncpy(mlver, "mcp-sim", (size_t)mlcap - 1);
+    strncpy(build, "host-sim", (size_t)bcap - 1);
+    strncpy(boot, "boot-sim-1", (size_t)bootcap - 1);
+    model[mcap-1]=serial[scap-1]=fw[fcap-1]=mlver[mlcap-1]=build[bcap-1]=boot[bootcap-1]=0;
+}
+void plat_state(char *conn, char *mode, char *lv, char *activity, char *power, int *revision, int *sample_ms)
+{
+    strcpy(conn, mcp_lease_active ? "ml_ready" : "ptp_ready");
+    strcpy(mode, fake_mode);
+    strcpy(lv, fake_lv ? "on" : "off");
+    strcpy(activity, fake_recording ? "recording" : "idle");
+    strcpy(power, "awake");
+    *revision = mcp_state_revision;
+    *sample_ms = plat_now_ms();
+}
+int plat_is_recording(void) { return fake_recording; }
+int plat_lv_on(void) { return fake_lv; }
+int plat_battery_bars(int *bars) { *bars = 3; return 0; }
+int plat_battery_percent(int *pct) { *pct = 80; return 0; }
+int plat_efic_temp(int *raw) { *raw = 42; return 0; }
+int plat_lens_focal_mm(int *mm) { if (!mm) return -1; *mm = 50; return 0; }
+int plat_lens_focus_cm(int *cm) { if (!cm) return -1; *cm = 150; return 0; }
+int plat_shutter_count(int *count) { if (!count) return -1; *count = fake_actuations; return 0; }
+int plat_shutter_count_lv(int *count) { if (!count) return -1; *count = 1200; return 0; }
+int plat_remaining_shots(int *count) { if (!count) return -1; *count = fake_remaining; return 0; }
+static uint64_t host_used(const char *volume)
+{
+    uint64_t n = 0;
+    int i;
+    ensure_seed();
+    for (i = 0; i < MCP_FS_FILES; i++) {
+        if (files[i].used && !files[i].is_dir && strcmp(files[i].volume, volume) == 0)
+            n += files[i].size;
+    }
+    return n;
+}
+static uint64_t host_free(const char *volume)
+{
+    uint64_t base = 64ull * 1024ull * 1024ull;
+    uint64_t used;
+    if (fake_free_override != ~(uint64_t)0) return fake_free_override;
+    used = host_used(volume ? volume : "sd");
+    if (used >= base) return 0;
+    return base - used;
+}
+int plat_shooting_free(uint64_t *bytes)
+{
+    if (!bytes) return -1;
+    *bytes = host_free("sd");
+    return 0;
+}
+int plat_free_mem(void) { return 1024 * 1024; }
+int plat_writes_unlocked(void) { return writes_unlocked; }
+void plat_set_writes_unlocked(int on) { writes_unlocked = on; }
+int plat_profile(void) { return profile; }
+void plat_set_profile(int p) { profile = p; }
+const uint8_t *plat_session_key(void) { return session_key; }
+
+char plat_drive_letter(const char *volume)
+{
+    return strcmp(volume, "cf") == 0 ? 'A' : 'B';
+}
+
+int plat_fs_present(const char *volume)
+{
+    ensure_seed();
+    return strcmp(volume, "sd") == 0 || strcmp(volume, "cf") == 0;
+}
+void plat_test_set_free(uint64_t bytes) { fake_free_override = bytes; }
+int plat_fs_space(const char *volume, uint64_t *free_bytes, uint64_t *total_bytes, int *writable, uint32_t *generation)
+{
+    (void)volume;
+    *free_bytes = host_free(volume);
+    *total_bytes = 128ull * 1024 * 1024;
+    *writable = 1;
+    *generation = media_gen;
+    return 0;
+}
+int plat_fs_stat(const char *native, int *is_dir, uint32_t *size, uint32_t *mtime, uint32_t *attr)
+{
+    fake_file *f;
+    ensure_seed();
+    f = find_file(native);
+    if (!f) return -1;
+    *is_dir = f->is_dir;
+    *size = f->size;
+    *mtime = f->mtime;
+    *attr = f->is_dir ? 0x10 : 0x20;
+    return 0;
+}
+int plat_fs_list(const char *native, int index, char *name, int ncap, int *is_dir, uint32_t *size, uint32_t *mtime)
+{
+    int i, seen = 0;
+    fake_file *dir;
+    char prefix[MCP_PATH_MAX];
+    const char *path;
+    char vol[4];
+    ensure_seed();
+    dir = find_file(native);
+    if (!dir || !dir->is_dir) return -1;
+    vol[0] = native[0] == 'A' ? 'c' : 's';
+    vol[1] = native[0] == 'A' ? 'f' : 'd';
+    vol[2] = 0;
+    path = native + 2;
+    strncpy(prefix, path[0] ? path : "/", MCP_PATH_MAX - 1);
+    prefix[MCP_PATH_MAX-1] = 0;
+    for (i = 0; i < MCP_FS_FILES; i++) {
+        const char *rest;
+        if (!files[i].used || strcmp(files[i].volume, vol) != 0) continue;
+        if (strcmp(files[i].path, prefix) == 0) continue;
+        if (strcmp(prefix, "/") == 0) {
+            if (files[i].path[0] != '/') continue;
+            rest = files[i].path + 1;
+            if (strchr(rest, '/')) continue;
+        } else {
+            size_t plen = strlen(prefix);
+            if (strncmp(files[i].path, prefix, plen) != 0 || files[i].path[plen] != '/') continue;
+            rest = files[i].path + plen + 1;
+            if (strchr(rest, '/')) continue;
+        }
+        if (seen++ != index) continue;
+        strncpy(name, rest, (size_t)ncap - 1);
+        name[ncap-1] = 0;
+        *is_dir = files[i].is_dir;
+        *size = files[i].size;
+        *mtime = files[i].mtime;
+        return 1;
+    }
+    return 0;
+}
+int plat_fs_mkdir(const char *native)
+{
+    fake_file *f;
+    ensure_seed();
+    if (find_file(native)) return 0;
+    f = alloc_file();
+    if (!f) return -1;
+    memset(f, 0, sizeof(*f));
+    f->used = 1;
+    f->is_dir = 1;
+    f->volume[0] = native[0] == 'A' ? 'c' : 's';
+    f->volume[1] = native[0] == 'A' ? 'f' : 'd';
+    strncpy(f->path, native + 2, MCP_PATH_MAX - 1);
+    f->mtime = (uint32_t)plat_now_ms();
+    media_gen++;
+    return 0;
+}
+int plat_fs_create(const char *native, int exclusive)
+{
+    fake_file *f = find_file(native);
+    ensure_seed();
+    if (f && exclusive) return -1;
+    if (!f) {
+        f = alloc_file();
+        if (!f) return -1;
+        memset(f, 0, sizeof(*f));
+        f->used = 1;
+        f->volume[0] = native[0] == 'A' ? 'c' : 's';
+        f->volume[1] = native[0] == 'A' ? 'f' : 'd';
+        strncpy(f->path, native + 2, MCP_PATH_MAX - 1);
+    }
+    f->size = 0;
+    f->mtime = (uint32_t)plat_now_ms();
+    media_gen++;
+    return 0;
+}
+int plat_fs_read(const char *native, uint32_t offset, uint8_t *buf, uint32_t len, uint32_t *got)
+{
+    fake_file *f = find_file(native);
+    uint32_t n;
+    if (!f || f->is_dir) return -1;
+    if (offset > f->size) return -1;
+    n = f->size - offset;
+    if (n > len) n = len;
+    memcpy(buf, f->data + offset, n);
+    *got = n;
+    return 0;
+}
+static int short_write(const char *native)
+{
+    return mcp_host_failpoint == 6 && native && strstr(native, "/MCPSTG/");
+}
+int plat_fs_write_chunk(const char *native, uint32_t offset, const uint8_t *buf, uint32_t len)
+{
+    fake_file *f;
+    ensure_seed();
+    if (offset + len > MCP_FS_DATA) return -1;
+    f = find_file(native);
+    if (!f) {
+        if (plat_fs_create(native, 0) < 0) return -1;
+        f = find_file(native);
+    }
+    if (!f || f->is_dir) return -1;
+    if (short_write(native)) {
+        uint32_t n = len / 2u;
+        mcp_host_failpoint = 0;
+        if (n) {
+            memcpy(f->data + offset, buf, n);
+            if (offset + n > f->size) f->size = offset + n;
+            f->mtime = (uint32_t)plat_now_ms();
+            media_gen++;
+        }
+        return -1;
+    }
+    memcpy(f->data + offset, buf, len);
+    if (offset + len > f->size) f->size = offset + len;
+    f->mtime = (uint32_t)plat_now_ms();
+    media_gen++;
+    return 0;
+}
+
+int plat_fs_write_all(const char *native, const uint8_t *buf, uint32_t len)
+{
+    fake_file *f;
+    ensure_seed();
+    if (len > MCP_FS_DATA) return -1;
+    f = find_file(native);
+    if (!f) {
+        if (plat_fs_create(native, 0) < 0) return -1;
+        f = find_file(native);
+    }
+    if (!f) return -1;
+    if (short_write(native)) {
+        uint32_t n = len / 2u;
+        mcp_host_failpoint = 0;
+        if (n) {
+            memcpy(f->data, buf, n);
+            f->size = n;
+            f->mtime = (uint32_t)plat_now_ms();
+            media_gen++;
+        }
+        return -1;
+    }
+    memcpy(f->data, buf, len);
+    f->size = len;
+    f->mtime = (uint32_t)plat_now_ms();
+    media_gen++;
+    return 0;
+}
+int plat_fs_remove(const char *native)
+{
+    fake_file *f = find_file(native);
+    if (!f) return -1;
+    memset(f, 0, sizeof(*f));
+    media_gen++;
+    return 0;
+}
+int plat_fs_rename(const char *src, const char *dst)
+{
+    fake_file *f = find_file(src);
+    if (!f) return -1;
+    if (find_file(dst)) return -1;
+    strncpy(f->path, dst + 2, MCP_PATH_MAX - 1);
+    f->volume[0] = dst[0] == 'A' ? 'c' : 's';
+    f->volume[1] = dst[0] == 'A' ? 'f' : 'd';
+    media_gen++;
+    return 0;
+}
+int plat_fs_copy(const char *src, const char *dst)
+{
+    fake_file *f = find_file(src);
+    if (!f || f->is_dir) return -1;
+    if (plat_fs_write_all(dst, f->data, f->size) < 0) return -1;
+    return 0;
+}
+int plat_fs_exists(const char *native) { return find_file(native) != NULL; }
+
+void *plat_alloc(uint32_t n)
+{
+    if (mcp_host_failpoint == 7) {
+        if (mcp_host_fail_skip > 0) mcp_host_fail_skip--;
+        else {
+            mcp_host_failpoint = 0;
+            return NULL;
+        }
+    }
+    return malloc(n ? n : 1);
+}
+void plat_free(void *p) { free(p); }
+
+int plat_setting_count(void) { return 19; }
+int plat_setting_desc(int i, char *key, int kcap, char *group, int gcap, char *type, int tcap, int *writable)
+{
+    static const char *keys[] = {
+        "iso", "aperture", "shutter", "exposure_compensation", "wb_kelvin", "drive",
+        "picture_style", "picture_style_contrast", "picture_style_sharpness", "picture_style_saturation", "picture_style_color_tone",
+        "wb_mode", "wb_shift_gm", "wb_shift_ba",
+        "image_quality", "movie_audio", "file_destination", "exposure_simulation", "clock"
+    };
+    static const char *groups[] = {
+        "exposure", "exposure", "exposure", "exposure", "wb", "drive",
+        "picture", "picture", "picture", "picture", "picture",
+        "wb", "wb", "wb",
+        "image", "audio", "card", "exposure", "clock"
+    };
+    static const char *types[] = {
+        "integer", "integer", "integer", "integer", "integer", "integer",
+        "string", "integer", "integer", "integer", "integer",
+        "string", "integer", "integer",
+        "string", "string", "string", "integer", "string"
+    };
+    static const int wr[] = {1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0};
+    if (i < 0 || i >= 19) return -1;
+    strncpy(key, keys[i], (size_t)kcap - 1);
+    strncpy(group, groups[i], (size_t)gcap - 1);
+    strncpy(type, types[i], (size_t)tcap - 1);
+    key[kcap - 1] = group[gcap - 1] = type[tcap - 1] = 0;
+    *writable = wr[i];
+    return 0;
+}
+int plat_setting_get(const char *key, char *value, int vcap)
+{
+    mcp_out o;
+    mcp_out_init(&o, value, vcap);
+    if (strcmp(key, "iso") == 0) { mcp_put_i32(&o, fake_iso); return 0; }
+    if (strcmp(key, "aperture") == 0) { mcp_put_i32(&o, fake_aperture); return 0; }
+    if (strcmp(key, "shutter") == 0) { mcp_put_i32(&o, fake_shutter); return 0; }
+    if (strcmp(key, "exposure_compensation") == 0) { mcp_put_i32(&o, fake_ae); return 0; }
+    if (strcmp(key, "wb_kelvin") == 0) { mcp_put_i32(&o, fake_kelvin); return 0; }
+    if (strcmp(key, "drive") == 0) { mcp_put_i32(&o, fake_drive); return 0; }
+    if (strcmp(key, "picture_style") == 0) { strncpy(value, "Standard", (size_t)vcap - 1); value[vcap - 1] = 0; return 0; }
+    if (strcmp(key, "picture_style_contrast") == 0) { mcp_puts(&o, "0"); return 0; }
+    if (strcmp(key, "picture_style_sharpness") == 0) { mcp_puts(&o, "3"); return 0; }
+    if (strcmp(key, "picture_style_saturation") == 0) { mcp_puts(&o, "0"); return 0; }
+    if (strcmp(key, "picture_style_color_tone") == 0) { mcp_puts(&o, "0"); return 0; }
+    if (strcmp(key, "wb_mode") == 0) { strncpy(value, fake_wb_mode, (size_t)vcap - 1); value[vcap - 1] = 0; return 0; }
+    if (strcmp(key, "wb_shift_gm") == 0) { mcp_put_i32(&o, fake_wb_gm); return 0; }
+    if (strcmp(key, "wb_shift_ba") == 0) { mcp_put_i32(&o, fake_wb_ba); return 0; }
+    if (strcmp(key, "image_quality") == 0) { strncpy(value, "raw", (size_t)vcap - 1); value[vcap - 1] = 0; return 0; }
+    if (strcmp(key, "movie_audio") == 0) { strncpy(value, "on", (size_t)vcap - 1); value[vcap - 1] = 0; return 0; }
+    if (strcmp(key, "file_destination") == 0) { strncpy(value, "sd", (size_t)vcap - 1); value[vcap - 1] = 0; return 0; }
+    if (strcmp(key, "exposure_simulation") == 0) { mcp_puts(&o, "0"); return 0; }
+    if (strcmp(key, "clock") == 0) {
+        time_t t = time(NULL);
+        struct tm *now = localtime(&t);
+        if (!now || now->tm_year + 1900 < 2020) return -1;
+        mcp_out_init(&o, value, vcap);
+        mcp_put_i32(&o, now->tm_year + 1900);
+        mcp_putc(&o, '-');
+        if (now->tm_mon + 1 < 10) mcp_putc(&o, '0');
+        mcp_put_i32(&o, now->tm_mon + 1);
+        mcp_putc(&o, '-');
+        if (now->tm_mday < 10) mcp_putc(&o, '0');
+        mcp_put_i32(&o, now->tm_mday);
+        mcp_putc(&o, 'T');
+        if (now->tm_hour < 10) mcp_putc(&o, '0');
+        mcp_put_i32(&o, now->tm_hour);
+        mcp_putc(&o, ':');
+        if (now->tm_min < 10) mcp_putc(&o, '0');
+        mcp_put_i32(&o, now->tm_min);
+        mcp_putc(&o, ':');
+        if (now->tm_sec < 10) mcp_putc(&o, '0');
+        mcp_put_i32(&o, now->tm_sec);
+        return value[0] ? 0 : -1;
+    }
+    return -1;
+}
+int plat_setting_set(const char *key, const char *value)
+{
+    int32_t v = 0;
+    if (strcmp(key, "wb_mode") != 0 && mcp_parse_i32(value, &v) < 0) return -1;
+    if (strcmp(key, "iso") == 0) { fake_iso = v; return 0; }
+    if (strcmp(key, "exposure_compensation") == 0) { fake_ae = v; return 0; }
+    if (strcmp(key, "aperture") == 0) { fake_aperture = v; return 0; }
+    if (strcmp(key, "shutter") == 0) { fake_shutter = v; return 0; }
+    if (strcmp(key, "wb_kelvin") == 0) {
+        if (v < 1500 || v > 15000) return -1;
+        fake_kelvin = v;
+        strncpy(fake_wb_mode, "kelvin", sizeof(fake_wb_mode) - 1);
+        return 0;
+    }
+    if (strcmp(key, "drive") == 0) { fake_drive = v; return 0; }
+    if (strcmp(key, "wb_mode") == 0) {
+        if (strcmp(value, "auto") && strcmp(value, "sunny") && strcmp(value, "cloudy") &&
+            strcmp(value, "tungsten") && strcmp(value, "fluorescent") && strcmp(value, "flash") &&
+            strcmp(value, "custom") && strcmp(value, "shade") && strcmp(value, "kelvin")) return -1;
+        strncpy(fake_wb_mode, value, sizeof(fake_wb_mode) - 1);
+        fake_wb_mode[sizeof(fake_wb_mode) - 1] = 0;
+        return 0;
+    }
+    if (strcmp(key, "wb_shift_gm") == 0) {
+        if (v < -9 || v > 9) return -1;
+        fake_wb_gm = v;
+        return 0;
+    }
+    if (strcmp(key, "wb_shift_ba") == 0) {
+        if (v < -9 || v > 9) return -1;
+        fake_wb_ba = v;
+        return 0;
+    }
+    return -1;
+}
+int plat_mode_get(char *photo_video, int pvc, char *exposure, int exc, char *selector, int sc)
+{
+    strncpy(photo_video, fake_mode, (size_t)pvc - 1);
+    strncpy(exposure, fake_exposure, (size_t)exc - 1);
+    strncpy(selector, fake_mode, (size_t)sc - 1);
+    return 0;
+}
+int plat_mode_set(const char *mode)
+{
+    strncpy(fake_mode, mode, sizeof(fake_mode) - 1);
+    return 0;
+}
+int plat_exposure_set(const char *mode)
+{
+    strncpy(fake_exposure, mode, sizeof(fake_exposure) - 1);
+    return 0;
+}
+int plat_photo_capture(int autofocus, char *file_out, int fcap)
+{
+    char native[64];
+    char name[32];
+    mcp_out o;
+    (void)autofocus;
+    if (mcp_host_failpoint == 8) {
+        if (mcp_host_fail_skip > 0) mcp_host_fail_skip--;
+        else {
+            mcp_host_failpoint = 0;
+            if (file_out && fcap > 0) file_out[0] = 0;
+            return -1;
+        }
+    }
+    mcp_out_init(&o, name, sizeof(name));
+    mcp_puts(&o, "/DCIM/IMG_");
+    mcp_put_i32(&o, fake_shot++);
+    mcp_puts(&o, ".CR2");
+    mcp_out_init(&o, native, sizeof(native));
+    mcp_puts(&o, "B:");
+    mcp_puts(&o, name);
+    if (mcp_host_failpoint == 9) {
+        mcp_host_failpoint = 0;
+        strncpy(file_out, name, (size_t)fcap - 1);
+        if (fcap > 0) file_out[fcap - 1] = 0;
+        return 0;
+    }
+    if (plat_fs_write_all(native, (const uint8_t *)"FAKECR2", 7) < 0) {
+        if (file_out && fcap > 0) file_out[0] = 0;
+        return -1;
+    }
+    if (mcp_host_failpoint == 11) mcp_host_failpoint = 0;
+    else {
+        fake_actuations++;
+        if (fake_remaining > 0) fake_remaining--;
+    }
+    strncpy(file_out, name, (size_t)fcap - 1);
+    if (fcap > 0) file_out[fcap - 1] = 0;
+    return 0;
+}
+int plat_video_start(void) { if (fake_recording) return -1; fake_recording = 1; fake_lv = 1; return 0; }
+int plat_video_stop(void)
+{
+    char native[64];
+    mcp_out o;
+    int was = fake_recording;
+    fake_recording = 0;
+    if (!was) return 0;
+    fake_clip[0] = 0;
+    if (mcp_host_failpoint == 10) {
+        mcp_host_failpoint = 0;
+        return 0;
+    }
+    mcp_out_init(&o, fake_clip, (int)sizeof(fake_clip));
+    mcp_puts(&o, "/DCIM/VID_");
+    mcp_put_i32(&o, fake_clip_n++);
+    mcp_puts(&o, ".MOV");
+    mcp_out_init(&o, native, (int)sizeof(native));
+    mcp_puts(&o, "B:");
+    mcp_puts(&o, fake_clip);
+    if (plat_fs_write_all(native, (const uint8_t *)"FAKEMOV", 7) < 0) {
+        fake_clip[0] = 0;
+        return 0;
+    }
+    return 0;
+}
+void plat_last_clip(char *out, int cap)
+{
+    if (!out || cap < 1) return;
+    out[0] = 0;
+    if (!fake_clip[0]) return;
+    strncpy(out, fake_clip, (size_t)cap - 1);
+    out[cap - 1] = 0;
+}
+int plat_lv_enable(void) { fake_lv = 1; return 0; }
+int plat_lv_disable(void) { fake_lv = 0; return 0; }
+int plat_lv_geometry(int *w, int *h, int *pitch, char *fmt, int fcap)
+{
+    if (!fake_lv) return -1;
+    if (w) *w = 16;
+    if (h) *h = 16;
+    if (pitch) *pitch = 0;
+    if (fmt && fcap > 1) {
+        strncpy(fmt, "jpeg", (size_t)fcap - 1);
+        fmt[fcap - 1] = 0;
+    }
+    return 0;
+}
+int plat_lv_frame(uint8_t *buf, int cap, int *len, int *w, int *h, char *fmt, int fcap, int *truncated, int *pitch)
+{
+    const char *jpeg = "FAKEJPEG";
+    int n = 8;
+    if (n > cap) n = cap;
+    memcpy(buf, jpeg, (size_t)n);
+    *len = n;
+    *w = 16;
+    *h = n >= 8 ? 16 : 1;
+    if (truncated) *truncated = n < 8;
+    strncpy(fmt, "jpeg", (size_t)fcap - 1);
+    if (pitch) *pitch = 0;
+    return 0;
+}
+int plat_display_set(int enabled) { fake_display = enabled; return 0; }
+int plat_display_observed(void) { return fake_display ? 1 : 0; }
+int plat_autosleep_timeout(int *seconds)
+{
+    if (!seconds) return -1;
+    *seconds = fake_autosleep_s;
+    return 0;
+}
+int plat_movie_observed(int *movie, int *resolution, int *fps)
+{
+    if (movie) *movie = strcmp(fake_mode, "video") == 0;
+    if (resolution) *resolution = 0;
+    if (fps) *fps = 25;
+    return 0;
+}
+void plat_delay_ms(int ms)
+{
+    if (ms < 0) return;
+    if (ms > 10000) ms = 10000;
+    clock_ms += ms;
+}
+int plat_focus_af(int timeout_ms, int *confirmed, int *waited_ms, int *applied_ms)
+{
+    (void)timeout_ms;
+    if (confirmed) *confirmed = 0;
+    if (waited_ms) *waited_ms = 0;
+    if (applied_ms) *applied_ms = 0;
+    return 0;
+}
+int plat_focus_drive(int near, int steps)
+{
+    (void)near;
+    (void)steps;
+    return 0;
+}
+int plat_powersave(int prohibit)
+{
+    (void)prohibit;
+    return 0;
+}
+int plat_standby(void) { fake_lv = 0; return 0; }
+int plat_wake(void) { fake_lv = 1; return 0; }
+int plat_raw_copy(uint8_t *buf, int cap, int *len, int *w, int *h, int *pitch, int *bpp, int *truncated)
+{
+    static const uint8_t sample[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    int n = 8;
+    if (!buf || cap < 1) return -1;
+    if (n > cap) n = cap;
+    memcpy(buf, sample, (size_t)n);
+    *len = n;
+    *w = 4;
+    *pitch = 4;
+    *bpp = 14;
+    *h = n >= 8 ? 2 : 1;
+    *truncated = n < 8;
+    return 0;
+}
+int plat_raw_meta(int *black, int *white, uint32_t *cfa, int area[4])
+{
+    int i;
+    if (black) *black = -1;
+    if (white) *white = -1;
+    if (cfa) *cfa = 0;
+    for (i = 0; area && i < 4; i++) area[i] = -1;
+    return 0;
+}
+int plat_ml_setting_count(void) { return 8; }
+int plat_ml_setting_desc(int i, char *key, int kcap, int *value, int *defv)
+{
+    if (i < 0 || i >= 8) return -1;
+    strncpy(key, ml_keys[i], (size_t)kcap - 1);
+    *value = ml_vals[i];
+    *defv = ml_defs[i];
+    return 0;
+}
+int plat_ml_setting_get(const char *key, int *value)
+{
+    int i;
+    for (i = 0; i < 8; i++) if (strcmp(ml_keys[i], key) == 0) { *value = ml_vals[i]; return 0; }
+    return -1;
+}
+int plat_ml_setting_set(const char *key, int value)
+{
+    int i;
+    for (i = 0; i < 8; i++) if (strcmp(ml_keys[i], key) == 0) { ml_vals[i] = value; return 0; }
+    return -1;
+}
+int plat_ml_setting_save(void) { return 0; }
+int plat_module_count(void) { return 4; }
+int plat_module_desc(int i, char *name, int ncap, int *enabled, int *loaded)
+{
+    if (i < 0 || i >= 4) return -1;
+    strncpy(name, module_names[i], (size_t)ncap - 1);
+    *enabled = modules_en[i];
+    *loaded = modules_en[i];
+    return 0;
+}
+int plat_module_set_enabled(const char *name, int enabled)
+{
+    int i;
+    for (i = 0; i < 4; i++) if (strcmp(module_names[i], name) == 0) { modules_en[i] = enabled; return 0; }
+    return -1;
+}
+int plat_is_fake(void) { return 1; }
+const char *plat_backend_name(void) { return "host"; }
+const char *plat_unavailable_reason(const char *tool)
+{
+    (void)tool;
+    return NULL;
+}
+
+void plat_host_reset_fs(void) { seeded = 0; ensure_seed(); }
+#endif

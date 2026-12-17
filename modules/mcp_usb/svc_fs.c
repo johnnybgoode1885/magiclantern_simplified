@@ -1,0 +1,2136 @@
+#include "mcp_priv.h"
+
+static void journal_dir(char drive, char *out)
+{
+    out[0] = drive;
+    out[1] = ':';
+    memcpy(out + 2, "/MCPJRN", 8);
+}
+
+static void journal_clear_path(const char *recpath)
+{
+    if (recpath && recpath[0]) plat_fs_remove(recpath);
+}
+
+static int journal_nul(const char *raw, int got, int from)
+{
+    int i;
+    for (i = from; i < got; i++) if (!raw[i]) return i;
+    return -1;
+}
+
+static void journal_apply(const char *journal, char drive, int legacy)
+{
+    char raw[400];
+    char target[176];
+    char bak[176];
+    uint32_t got = 0, size = 0, mtime = 0, attr = 0;
+    int is_dir = 0;
+    int i, n = 0, b = 0, end1, end2;
+    if (plat_fs_stat(journal, &is_dir, &size, &mtime, &attr) < 0 || is_dir) return;
+    if (size == 0 || size >= sizeof(raw)) return;
+    memset(raw, 0, sizeof(raw));
+    if (plat_fs_read(journal, 0, (uint8_t *)raw, size, &got) < 0 || got == 0) return;
+    end1 = journal_nul(raw, (int)got, 0);
+    if (end1 <= 0) return;
+    for (i = 0; i < end1 && n < (int)sizeof(target) - 1; i++) target[n++] = raw[i];
+    target[n] = 0;
+    end2 = journal_nul(raw, (int)got, end1 + 1);
+    if (end2 >= 0) {
+        for (i = end1 + 1; i < end2 && b < (int)sizeof(bak) - 1; i++) bak[b++] = raw[i];
+    }
+    bak[b] = 0;
+    if (!bak[0]) {
+        if (!legacy || end2 >= 0) return;
+        bak[0] = drive;
+        bak[1] = ':';
+        memcpy(bak + 2, "/MCPSTG/BAK", 12);
+    }
+    if (!(target[0] == drive && target[1] == ':')) return;
+    if (!plat_fs_exists(target)) {
+        if (!plat_fs_exists(bak)) return;
+        if (plat_fs_rename(bak, target) < 0) return;
+    }
+    plat_fs_remove(journal);
+}
+
+static int journal_store(char drive, const char *target, const char *bak, char *recpath, int cap)
+{
+    char dir[16];
+    char tag[16];
+    char rec[400];
+    mcp_out o;
+    int is_dir = 0;
+    uint32_t size = 0, mtime = 0, attr = 0;
+    int n = 0, i, p = 0, k = 0;
+    if (!recpath || cap < 24) return -1;
+    recpath[0] = 0;
+    journal_dir(drive, dir);
+    if (plat_fs_stat(dir, &is_dir, &size, &mtime, &attr) == 0) {
+        if (!is_dir) return -1;
+    } else if (plat_fs_mkdir(dir) < 0) return -1;
+    mcp_out_init(&o, tag, sizeof(tag));
+    mcp_putc(&o, 'J');
+    mcp_put_u32(&o, mcp_alloc_id());
+    while (dir[p] && p + 1 < cap) { recpath[p] = dir[p]; p++; }
+    if (p + 1 < cap) recpath[p++] = '/';
+    while (tag[k] && p + 1 < cap) recpath[p++] = tag[k++];
+    recpath[p] = 0;
+    memset(rec, 0, sizeof(rec));
+    for (i = 0; target[i] && n < 175; i++) rec[n++] = target[i];
+    rec[n++] = 0;
+    for (i = 0; bak && bak[i] && n < 360; i++) rec[n++] = bak[i];
+    rec[n++] = 0;
+    if (plat_fs_write_all(recpath, (const uint8_t *)rec, (uint32_t)n) < 0) {
+        recpath[0] = 0;
+        return -1;
+    }
+    return 0;
+}
+
+void mcp_fs_recover(void)
+{
+    const char *drives[2] = {"A", "B"};
+    int di;
+    for (di = 0; di < 2; di++) {
+        char dir[16];
+        int is_dir = 0;
+        uint32_t size = 0, mtime = 0, attr = 0;
+        journal_dir(drives[di][0], dir);
+        if (plat_fs_stat(dir, &is_dir, &size, &mtime, &attr) < 0) continue;
+        if (!is_dir) {
+            journal_apply(dir, drives[di][0], 1);
+            continue;
+        }
+        {
+            int skips = 0;
+            int steps = 0;
+            while (steps < 128 && skips < 128) {
+                char name[16];
+                char child[32];
+                int child_dir = 0;
+                uint32_t csz = 0, cmt = 0;
+                int p = 0, k = 0;
+                if (plat_fs_list(dir, skips, name, 16, &child_dir, &csz, &cmt) <= 0) break;
+                steps++;
+                if (child_dir || !name[0] || name[0] == '.') { skips++; continue; }
+                while (dir[p] && p + 1 < (int)sizeof(child)) { child[p] = dir[p]; p++; }
+                if (p + 1 < (int)sizeof(child)) child[p++] = '/';
+                while (name[k] && p + 1 < (int)sizeof(child)) child[p++] = name[k++];
+                child[p] = 0;
+                journal_apply(child, drives[di][0], 0);
+                if (plat_fs_exists(child)) skips++;
+            }
+        }
+    }
+}
+
+int mcp_path_normalize(const char *volume, const char *path, char *out, int cap, mcp_err *err)
+{
+    int i, o = 0;
+    if (!volume || (strcmp(volume, "sd") && strcmp(volume, "cf"))) {
+        mcp_err_set(err, "INVALID_ARGUMENT", "volume must be sd or cf", 0, "not_applied");
+        return -1;
+    }
+    if (!path || path[0] != '/') {
+        mcp_err_set(err, "INVALID_ARGUMENT", "path must be absolute logical /...", 0, "not_applied");
+        return -1;
+    }
+    if (strchr(path, '\\') || strstr(path, "..") || strchr(path, ':') || strchr(path, '~')) {
+        mcp_err_set(err, "INVALID_ARGUMENT", "path traversal or drive prefix rejected", 0, "not_applied");
+        return -1;
+    }
+    if (strstr(path, "/./") || (strlen(path) >= 2 && path[strlen(path) - 2] == '/' && path[strlen(path) - 1] == '.') ||
+        strcmp(path, "/.") == 0 || strncmp(path, "./", 2) == 0) {
+        mcp_err_set(err, "INVALID_ARGUMENT", "dot path segments rejected", 0, "not_applied");
+        return -1;
+    }
+    for (i = 0; path[i]; i++) {
+        unsigned char c = (unsigned char)path[i];
+        if (c < 0x20 || c == 0x7f) {
+            mcp_err_set(err, "INVALID_ARGUMENT", "invalid filename encoding", 0, "not_applied");
+            return -1;
+        }
+    }
+    if ((int)strlen(path) >= MCP_PATH_MAX) {
+        mcp_err_set(err, "INVALID_ARGUMENT", "path too long", 0, "not_applied");
+        return -1;
+    }
+    for (i = 0; path[i] && o + 1 < cap; i++) {
+        char c = path[i];
+        if (c == '/' && o > 0 && out[o-1] == '/') continue;
+        if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+        out[o++] = c;
+    }
+    out[o] = 0;
+    if (o > 1 && out[o-1] == '/') out[o-1] = 0;
+    if (o > 0 && (out[o-1] == ' ' || out[o-1] == '.')) {
+        mcp_err_set(err, "INVALID_ARGUMENT", "trailing space or dot rejected", 0, "not_applied");
+        return -1;
+    }
+    {
+        const char *base = strrchr(out, '/');
+        base = base ? base + 1 : out;
+        if (strcmp(base, "CON") == 0 || strcmp(base, "PRN") == 0 || strcmp(base, "AUX") == 0 || strcmp(base, "NUL") == 0 ||
+            (strncmp(base, "COM", 3) == 0 && base[3] >= '1' && base[3] <= '9' && base[4] == 0) ||
+            (strncmp(base, "LPT", 3) == 0 && base[3] >= '1' && base[3] <= '9' && base[4] == 0) ||
+            strstr(base, "~")) {
+            mcp_err_set(err, "INVALID_ARGUMENT", "reserved name rejected", 0, "not_applied");
+            return -1;
+        }
+        {
+            int si;
+            for (si = 0; out[si]; si++) {
+                if (out[si] == '/' && si > 0 && (out[si-1] == ' ' || out[si-1] == '.')) {
+                    mcp_err_set(err, "INVALID_ARGUMENT", "trailing space or dot rejected", 0, "not_applied");
+                    return -1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+int mcp_path_protected(const char *path)
+{
+    if (strcmp(path, "/AUTOEXEC.BIN") == 0) return 1;
+    if (strcmp(path, "/ML/MODULES") == 0 || strncmp(path, "/ML/MODULES/", 12) == 0) return 1;
+    if (strcmp(path, "/ML/SETTINGS") == 0 || strncmp(path, "/ML/SETTINGS/", 13) == 0) return 1;
+    if (strcmp(path, "/ML/MCP") == 0 || strncmp(path, "/ML/MCP/", 8) == 0) return 1;
+    {
+        size_t n = strlen(path);
+        if (n >= 4 && strcmp(path + n - 4, ".FIR") == 0) return 1;
+    }
+    if (strcmp(path, "/MCPJRN") == 0 || strncmp(path, "/MCPJRN/", 8) == 0) return 1;
+    if (strcmp(path, "/MCPSTG") == 0 || strncmp(path, "/MCPSTG/", 8) == 0) return 1;
+    return 0;
+}
+
+int mcp_path_to_native(const char *volume, const char *logical, char *out, int cap, mcp_err *err)
+{
+    char drive[3];
+    int i, o = 0;
+    drive[0] = plat_drive_letter(volume);
+    drive[1] = ':';
+    drive[2] = 0;
+    if (cap < 8) {
+        mcp_err_set(err, "INTERNAL", "path buffer too small", 0, "not_applied");
+        return -1;
+    }
+    out[o++] = drive[0];
+    out[o++] = ':';
+    if (logical[0] == '/' && logical[1] == 0) {
+        out[o++] = '/';
+        out[o] = 0;
+        return 0;
+    }
+    for (i = 0; logical[i] && o + 1 < cap; i++) out[o++] = logical[i];
+    out[o] = 0;
+    return 0;
+}
+
+static void mix_bytes(uint32_t *mix, const uint8_t *p, int n)
+{
+    int i;
+    for (i = 0; i < n; i++) *mix = (*mix * 16777619u) ^ p[i];
+}
+
+static void mix_span(const char *native, uint32_t off, uint32_t n, uint32_t *mix)
+{
+    uint8_t buf[256];
+    uint32_t got = 0;
+    if (!n) return;
+    if (n > sizeof(buf)) n = sizeof(buf);
+    if (plat_fs_read(native, off, buf, n, &got) != 0) return;
+    mix_bytes(mix, buf, (int)got);
+}
+
+static void etag_of_file(const char *native, uint32_t size, uint32_t mtime, int is_dir, char *out, int cap)
+{
+    uint32_t mix = size ^ (mtime * 16777619u);
+    mcp_out o;
+    mix_bytes(&mix, (const uint8_t *)native, (int)strlen(native));
+    if (is_dir) {
+        char nm[64];
+        int child_dir = 0, li = 0;
+        uint32_t csz = 0, cmt = 0;
+        while (li < 32 && plat_fs_list(native, li, nm, (int)sizeof(nm), &child_dir, &csz, &cmt) > 0) {
+            mix_bytes(&mix, (const uint8_t *)nm, (int)strlen(nm));
+            mix ^= csz * 131u;
+            mix ^= cmt;
+            if (child_dir) mix ^= 0x80000000u;
+            li++;
+        }
+        if (li == 32 && plat_fs_list(native, li, nm, (int)sizeof(nm), &child_dir, &csz, &cmt) > 0)
+            mix ^= 0x33333333u;
+        mix ^= (uint32_t)li * 17u;
+    } else if (size) {
+        if (size <= 4096) {
+            uint32_t off = 0;
+            while (off < size) {
+                uint32_t n = size - off;
+                if (n > 256) n = 256;
+                mix_span(native, off, n, &mix);
+                off += n;
+            }
+        } else {
+            mix_span(native, 0, 256, &mix);
+            mix_span(native, size / 2, 256, &mix);
+            if (size > 256) mix_span(native, size - 256, 256, &mix);
+        }
+    }
+    mcp_out_init(&o, out, cap);
+    mcp_puts(&o, "e");
+    mcp_put_u32(&o, size);
+    mcp_putc(&o, '-');
+    mcp_put_u32(&o, mtime);
+    mcp_putc(&o, '-');
+    mcp_put_u32(&o, mix);
+}
+
+static int need_media(const char *volume, mcp_err *err)
+{
+    if (!plat_fs_present(volume)) {
+        mcp_err_set(err, "NO_MEDIA", "volume not present", 0, "not_applied");
+        return -1;
+    }
+    return 0;
+}
+
+static int refuse_if_recording(mcp_err *err)
+{
+    if (plat_is_recording() || mcp_capture_busy) {
+        mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "filesystem mutation refused while recording or capture is active", 0, "not_applied");
+        return -1;
+    }
+    return 0;
+}
+
+#ifdef MCP_HOST
+int mcp_host_failpoint;
+int mcp_host_fail_skip;
+#endif
+
+static void stage_unique(const char *native, char prefix, char *out, int cap);
+
+static int preserve_dest(const char *native, char *bak, int bakcap, char *jpath, int jcap, mcp_err *err)
+{
+    jpath[0] = 0;
+    mcp_fs_recover();
+    stage_unique(native, 'B', bak, bakcap);
+    if (journal_store(native[0], native, bak, jpath, jcap) < 0) {
+        mcp_err_set(err, "IO_ERROR", "replacement journal write failed", 0, "not_applied");
+        return -1;
+    }
+    if (plat_fs_rename(native, bak) < 0) {
+        journal_clear_path(jpath);
+        mcp_err_set(err, "IO_ERROR", "could not preserve destination", 0, "not_applied");
+        return -1;
+    }
+    return 0;
+}
+
+static int preserved_interrupted(mcp_err *err)
+{
+#ifdef MCP_HOST
+    if (mcp_host_failpoint == 1) {
+        mcp_host_failpoint = 0;
+        mcp_err_set(err, "IO_ERROR", "injected interruption after destination was preserved", 0, "unknown");
+        return -1;
+    }
+#else
+    (void)err;
+#endif
+    return 0;
+}
+
+static int release_preserved(const char *native, const char *bak, const char *jpath, int restore, mcp_err *err, const char *msg, const char *outcome)
+{
+    if (!restore) {
+        plat_fs_remove(bak);
+        journal_clear_path(jpath);
+        return 0;
+    }
+    if (plat_fs_exists(native)) plat_fs_remove(native);
+    if (plat_fs_exists(bak) && plat_fs_rename(bak, native) < 0) {
+        mcp_err_set(err, "RECOVERY_REQUIRED", "destination restore failed", 0, "unknown");
+        return -1;
+    }
+    if (plat_fs_exists(native)) journal_clear_path(jpath);
+    mcp_err_set(err, "IO_ERROR", msg, 0, outcome);
+    return -1;
+}
+
+static void stage_name(const char *native, const char *tag, char *out, int cap)
+{
+    mcp_out o;
+    mcp_out_init(&o, out, cap);
+    out[0] = native[0];
+    out[1] = ':';
+    out[2] = 0;
+    mcp_out_init(&o, out, cap);
+    mcp_putc(&o, native[0]);
+    mcp_puts(&o, ":/MCPSTG/");
+    mcp_puts(&o, tag);
+    {
+        char dir[16];
+        dir[0] = native[0];
+        dir[1] = ':';
+        memcpy(dir + 2, "/MCPSTG", 8);
+        if (!plat_fs_exists(dir)) plat_fs_mkdir(dir);
+    }
+}
+
+static void stage_unique(const char *native, char prefix, char *out, int cap)
+{
+    char tag[16];
+    mcp_out o;
+    mcp_out_init(&o, tag, sizeof(tag));
+    mcp_putc(&o, prefix);
+    mcp_put_u32(&o, mcp_alloc_id());
+    stage_name(native, tag, out, cap);
+}
+
+static int journal_failpoint(int point, const char *tmp, const char *jpath, int moved, mcp_err *err)
+{
+#ifdef MCP_HOST
+    if (mcp_host_failpoint != point) return 0;
+    mcp_host_failpoint = 0;
+    if (!moved) {
+        if (tmp && tmp[0]) plat_fs_remove(tmp);
+        journal_clear_path(jpath);
+        mcp_err_set(err, "IO_ERROR", "injected journal boundary", 0, "not_applied");
+        return -1;
+    }
+    mcp_err_set(err, "IO_ERROR", "injected journal boundary", 0, "unknown");
+    return -1;
+#else
+    (void)point;
+    (void)tmp;
+    (void)jpath;
+    (void)moved;
+    (void)err;
+    return 0;
+#endif
+}
+
+static int staged_replace(const char *native, const uint8_t *buf, uint32_t len, mcp_err *err)
+{
+    char tmp[176];
+    char bak[176];
+    char hex[65];
+    char jpath[40];
+    uint8_t *check;
+    uint32_t got = 0;
+    int n;
+    jpath[0] = 0;
+    {
+        char dir[16];
+        dir[0] = native[0];
+        dir[1] = ':';
+        memcpy(dir + 2, "/MCPSTG", 8);
+        if (!plat_fs_exists(dir) && plat_fs_mkdir(dir) < 0) {
+            mcp_err_set(err, "IO_ERROR", "staging directory create failed", 0, "not_applied");
+            return -1;
+        }
+        mcp_fs_recover();
+        stage_unique(native, 'T', tmp, sizeof(tmp));
+        stage_unique(native, 'B', bak, sizeof(bak));
+        if (plat_fs_exists(tmp)) {
+            mcp_err_set(err, "CONFLICT", "staging name already exists", 0, "not_applied");
+            return -1;
+        }
+    }
+    (void)n;
+    {
+        uint64_t freeb = 0, total = 0;
+        int writable = 0;
+        uint32_t gen = 0;
+        const char *vol = (native[0] == 'A') ? "cf" : "sd";
+        plat_fs_space(vol, &freeb, &total, &writable, &gen);
+        if (freeb != ~(uint64_t)0 && freeb && freeb < (uint64_t)len + 4096u) {
+            mcp_err_set(err, "NO_SPACE", "insufficient free space for staged replacement", 0, "not_applied");
+            return -1;
+        }
+        if (journal_store(native[0], native, bak, jpath, (int)sizeof(jpath)) < 0) {
+            mcp_err_set(err, "IO_ERROR", "replacement journal write failed", 0, "not_applied");
+            return -1;
+        }
+    }
+    if (journal_failpoint(2, tmp, jpath, 0, err) < 0) return -1;
+    if (plat_fs_write_all(tmp, buf, len) < 0) {
+        plat_fs_remove(tmp);
+        journal_clear_path(jpath);
+        mcp_err_set(err, "IO_ERROR", "staging write failed", 0, "not_applied");
+        return -1;
+    }
+    check = plat_alloc(len ? len : 1);
+    if (!check) {
+        plat_fs_remove(tmp);
+        journal_clear_path(jpath);
+        mcp_err_set(err, "QUOTA_EXCEEDED", "verify buffer failed", 1, "not_applied");
+        return -1;
+    }
+    if (len && (plat_fs_read(tmp, 0, check, len, &got) < 0 || got != len || memcmp(check, buf, len) != 0)) {
+        plat_free(check);
+        plat_fs_remove(tmp);
+        journal_clear_path(jpath);
+        mcp_err_set(err, "IO_ERROR", "staging verify failed", 0, "not_applied");
+        return -1;
+    }
+    plat_free(check);
+    (void)hex;
+    if (journal_failpoint(3, tmp, jpath, 0, err) < 0) return -1;
+    if (plat_fs_exists(native)) {
+        plat_fs_remove(bak);
+        if (plat_fs_rename(native, bak) < 0) {
+            plat_fs_remove(tmp);
+            journal_clear_path(jpath);
+            mcp_err_set(err, "IO_ERROR", "could not preserve original", 0, "not_applied");
+            return -1;
+        }
+    }
+    if (journal_failpoint(4, tmp, jpath, 1, err) < 0) return -1;
+    if (plat_fs_rename(tmp, native) < 0) {
+        if (plat_fs_exists(bak)) plat_fs_rename(bak, native);
+        plat_fs_remove(tmp);
+        if (plat_fs_exists(native)) journal_clear_path(jpath);
+        mcp_err_set(err, "IO_ERROR", "replace failed; original kept", 0, "not_applied");
+        return -1;
+    }
+    if (journal_failpoint(5, tmp, jpath, 1, err) < 0) return -1;
+    plat_fs_remove(bak);
+    journal_clear_path(jpath);
+    return 0;
+}
+
+static int staged_replace_file(const char *native, const char *stage, mcp_err *err)
+{
+    char bak[176];
+    char jpath[40];
+    int n = 0;
+    uint32_t size = 0, mtime = 0, attr = 0, got = 0, off = 0;
+    jpath[0] = 0;
+    int is_dir = 0;
+    uint8_t buf[256];
+    {
+        char dir[16];
+        dir[0] = native[0];
+        dir[1] = ':';
+        memcpy(dir + 2, "/MCPSTG", 8);
+        if (!plat_fs_exists(dir)) plat_fs_mkdir(dir);
+        mcp_fs_recover();
+        stage_unique(native, 'B', bak, sizeof(bak));
+    }
+    (void)n;
+    {
+        uint64_t freeb = 0, total = 0;
+        int writable = 0;
+        uint32_t gen = 0;
+        const char *vol = (native[0] == 'A') ? "cf" : "sd";
+        plat_fs_space(vol, &freeb, &total, &writable, &gen);
+        if (plat_fs_stat(stage, &is_dir, &size, &mtime, &attr) < 0) {
+            mcp_err_set(err, "IO_ERROR", "staging file missing", 0, "not_applied");
+            return -1;
+        }
+        if (freeb != ~(uint64_t)0 && freeb && freeb < (uint64_t)size + 4096u) {
+            mcp_err_set(err, "NO_SPACE", "insufficient free space for staged replacement", 0, "not_applied");
+            return -1;
+        }
+        if (journal_store(native[0], native, bak, jpath, (int)sizeof(jpath)) < 0) {
+            mcp_err_set(err, "IO_ERROR", "replacement journal write failed", 0, "not_applied");
+            return -1;
+        }
+    }
+    if (journal_failpoint(2, NULL, jpath, 0, err) < 0) return -1;
+    while (off < size) {
+        uint32_t chunk = size - off;
+        if (chunk > sizeof(buf)) chunk = sizeof(buf);
+        if (plat_fs_read(stage, off, buf, chunk, &got) < 0 || got != chunk) {
+            journal_clear_path(jpath);
+            mcp_err_set(err, "IO_ERROR", "staging verify failed", 0, "not_applied");
+            return -1;
+        }
+        off += chunk;
+    }
+    if (journal_failpoint(3, stage, jpath, 0, err) < 0) return -1;
+    if (plat_fs_exists(native)) {
+        plat_fs_remove(bak);
+        if (plat_fs_rename(native, bak) < 0) {
+            journal_clear_path(jpath);
+            mcp_err_set(err, "IO_ERROR", "could not preserve original", 0, "not_applied");
+            return -1;
+        }
+    }
+    if (journal_failpoint(4, stage, jpath, 1, err) < 0) return -1;
+    if (plat_fs_rename(stage, native) < 0) {
+        if (plat_fs_exists(bak)) plat_fs_rename(bak, native);
+        if (plat_fs_exists(native)) journal_clear_path(jpath);
+        mcp_err_set(err, "IO_ERROR", "replace failed; original kept", 0, "not_applied");
+        return -1;
+    }
+    if (journal_failpoint(5, stage, jpath, 1, err) < 0) return -1;
+    plat_fs_remove(bak);
+    journal_clear_path(jpath);
+    return 0;
+}
+
+static int copy_chunks(const char *src, const char *dst, uint32_t start, uint32_t len, uint32_t dst_off)
+{
+    uint8_t buf[256];
+    uint32_t done = 0, got = 0;
+    while (done < len) {
+        uint32_t chunk = len - done;
+        if (chunk > sizeof(buf)) chunk = sizeof(buf);
+        if (plat_fs_read(src, start + done, buf, chunk, &got) < 0 || got != chunk) return -1;
+        if (plat_fs_write_chunk(dst, dst_off + done, buf, chunk) < 0) return -1;
+        done += chunk;
+    }
+    return 0;
+}
+
+static int files_match(const char *a, const char *b)
+{
+    uint32_t sa = 0, sb = 0, ma = 0, mb = 0, aa = 0, ab = 0, off = 0, ga = 0, gb = 0;
+    int da = 0, db = 0;
+    uint8_t ba[256], bb[256];
+    if (plat_fs_stat(a, &da, &sa, &ma, &aa) < 0 || plat_fs_stat(b, &db, &sb, &mb, &ab) < 0) return 0;
+    if (sa != sb) return 0;
+    while (off < sa) {
+        uint32_t chunk = sa - off;
+        if (chunk > 256) chunk = 256;
+        if (plat_fs_read(a, off, ba, chunk, &ga) < 0 || plat_fs_read(b, off, bb, chunk, &gb) < 0) return 0;
+        if (ga != chunk || gb != chunk || memcmp(ba, bb, chunk) != 0) return 0;
+        off += chunk;
+    }
+    return 1;
+}
+
+static int resolve(const jobject *args, const char *vkey, const char *pkey, char *volume, char *logical, char *native, int write, mcp_err *err)
+{
+    if (json_get_str(args, vkey, volume, 4, 1, err) < 0) return -1;
+    if (json_get_str(args, pkey, logical, MCP_PATH_MAX, 1, err) < 0) return -1;
+    {
+        char tmp[MCP_PATH_MAX];
+        strncpy(tmp, logical, MCP_PATH_MAX - 1);
+        tmp[MCP_PATH_MAX - 1] = 0;
+        if (mcp_path_normalize(volume, tmp, logical, MCP_PATH_MAX, err) < 0) return -1;
+    }
+    if (need_media(volume, err) < 0) return -1;
+    if (write && mcp_path_protected(logical)) {
+        mcp_err_set(err, "PERMISSION_DENIED", "protected path", 0, "not_applied");
+        return -1;
+    }
+    return mcp_path_to_native(volume, logical, native, 160, err);
+}
+
+static int parse_u64s(const jobject *args, const char *key, uint64_t *out, int required, mcp_err *err)
+{
+    char buf[24];
+    int i;
+    uint64_t v = 0;
+    int r = json_get_str(args, key, buf, sizeof(buf), required, err);
+    if (r <= 0) { *out = 0; return r; }
+    if (!buf[0]) { *out = 0; return 1; }
+    for (i = 0; buf[i]; i++) {
+        if (buf[i] < '0' || buf[i] > '9') {
+            mcp_err_set(err, "INVALID_ARGUMENT", "u64s must be decimal digits", 0, "not_applied");
+            return -1;
+        }
+        if (v > (UINT64_MAX - (uint64_t)(buf[i]-'0')) / 10u) {
+            mcp_err_set(err, "OUT_OF_RANGE", "u64s overflow", 0, "not_applied");
+            return -1;
+        }
+        v = v * 10u + (uint64_t)(buf[i]-'0');
+    }
+    *out = v;
+    return 1;
+}
+
+static void put_handle_id(mcp_out *r, const char *prefix, mcp_handle *h)
+{
+    char id[MCP_ID_MAX];
+    mcp_id_from_u32(id, prefix, h->id, h->generation);
+    mcp_put_json_str(r, id);
+}
+
+static int hash_file(const char *native, char hex[65], uint32_t *size_out, mcp_err *err)
+{
+    uint8_t *buf;
+    uint32_t size = 0, got = 0, off = 0;
+    int is_dir = 0, attr = 0;
+    uint32_t mtime = 0;
+    if (plat_fs_stat(native, &is_dir, &size, &mtime, (uint32_t *)&attr) < 0) {
+        mcp_err_set(err, "NOT_FOUND", "file not found", 0, "not_applied");
+        return -1;
+    }
+    if (is_dir) {
+        mcp_err_set(err, "INVALID_ARGUMENT", "path is a directory", 0, "not_applied");
+        return -1;
+    }
+    {
+        sha256_ctx ctx;
+        uint8_t digest[32];
+        static const char *hexd = "0123456789abcdef";
+        int hi;
+        buf = plat_alloc(1024);
+        if (!buf) {
+            mcp_err_set(err, "QUOTA_EXCEEDED", "hash buffer allocation failed", 1, "not_applied");
+            return -1;
+        }
+        sha256_init(&ctx);
+        while (off < size) {
+            uint32_t chunk = size - off;
+            if (chunk > 1024) chunk = 1024;
+            if (plat_fs_read(native, off, buf, chunk, &got) < 0 || got != chunk) {
+                plat_free(buf);
+                mcp_err_set(err, "IO_ERROR", "read failed", 1, "unknown");
+                return -1;
+            }
+            sha256_update(&ctx, buf, got);
+            off += got;
+        }
+        sha256_final(&ctx, digest);
+        for (hi = 0; hi < 32; hi++) {
+            hex[hi * 2] = hexd[digest[hi] >> 4];
+            hex[hi * 2 + 1] = hexd[digest[hi] & 15];
+        }
+        hex[64] = 0;
+        plat_free(buf);
+    }
+    if (size_out) *size_out = size;
+    return 0;
+}
+
+static int check_etag(const char *native, const char *expected, mcp_err *err)
+{
+    int is_dir = 0;
+    uint32_t size = 0, mtime = 0, attr = 0;
+    char etag[48];
+    if (!expected || !expected[0]) return 0;
+    if (plat_fs_stat(native, &is_dir, &size, &mtime, &attr) < 0) {
+        mcp_err_set(err, "NOT_FOUND", "file not found", 0, "not_applied");
+        return -1;
+    }
+    etag_of_file(native, size, mtime, is_dir, etag, sizeof(etag));
+    if (strcmp(etag, expected) != 0) {
+        mcp_err_set(err, "CONFLICT", "etag mismatch", 0, "not_applied");
+        return -1;
+    }
+    return 0;
+}
+
+static int need_space(const char *volume, uint64_t bytes, mcp_err *err)
+{
+    uint64_t freeb = 0, total = 0;
+    int writable = 0;
+    uint32_t gen = 0;
+    plat_fs_space(volume, &freeb, &total, &writable, &gen);
+    if (freeb != ~(uint64_t)0 && freeb < bytes) {
+        mcp_err_set(err, "NO_SPACE", "insufficient free space", 0, "not_applied");
+        return -1;
+    }
+    return 0;
+}
+
+int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
+{
+    char volume[8], logical[MCP_PATH_MAX + 1], native[160];
+    if (strcmp(name, "fs_volumes") == 0) {
+        const char *vols[2] = {"cf", "sd"};
+        int i, first = 1;
+        mcp_write_ok_prefix(r);
+        mcp_puts(r, "{\"volumes\":[");
+        for (i = 0; i < 2; i++) {
+            uint64_t freeb = 0, total = 0;
+            int writable = 0;
+            uint32_t gen = 0;
+            int present = plat_fs_present(vols[i]);
+            if (present) plat_fs_space(vols[i], &freeb, &total, &writable, &gen);
+            if (!first) mcp_putc(r, ',');
+            first = 0;
+            mcp_puts(r, "{\"id\":");
+            mcp_put_json_str(r, vols[i]);
+            mcp_puts(r, ",\"present\":");
+            mcp_puts(r, present ? "true" : "false");
+            mcp_puts(r, ",\"filesystem\":null,\"capacity\":");
+            if (total) mcp_put_u64s(r, total); else mcp_puts(r, "null");
+            mcp_puts(r, ",\"free\":");
+            if (freeb == ~(uint64_t)0) mcp_puts(r, "null"); else mcp_put_u64s(r, freeb);
+            mcp_puts(r, ",\"writable\":");
+            if (writable < 0) mcp_puts(r, "null"); else mcp_puts(r, writable ? "true" : "false");
+            mcp_puts(r, ",\"media_generation\":");
+            mcp_put_u32(r, gen);
+            mcp_puts(r, ",\"max_file_bytes\":");
+            mcp_put_u64s(r, MCP_FILE_STAGE_MAX);
+            mcp_puts(r, ",\"seek\":\"32-bit-sequential\"");
+            mcp_putc(r, '}');
+        }
+        mcp_puts(r, "]}");
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "fs_list") == 0) {
+        int32_t limit = 32;
+        char cursor[32];
+        int start = 0, idx = 0, emitted = 0;
+        if (resolve(args, "volume", "path", volume, logical, native, 0, err) < 0) return -1;
+        {
+            int is_dir = 0;
+            uint32_t size = 0, mtime = 0, attr = 0;
+            if (plat_fs_stat(native, &is_dir, &size, &mtime, &attr) < 0) {
+                mcp_err_set(err, "NOT_FOUND", "path not found", 0, "not_applied");
+                return -1;
+            }
+            if (!is_dir) {
+                mcp_err_set(err, "INVALID_ARGUMENT", "path is not a directory", 0, "not_applied");
+                return -1;
+            }
+        }
+        json_get_i32(args, "limit", &limit, 0, err);
+        if (limit <= 0 || limit > 32) limit = 32;
+        json_get_str(args, "cursor", cursor, sizeof(cursor), 0, err);
+        if (cursor[0]) {
+            const char *p = cursor;
+            uint32_t idx = 0, cgen = 0, gen = 0;
+            uint64_t fb = 0, tb = 0;
+            int wr = 0, saw_gen = 0;
+            if (*p < '0' || *p > '9') {
+                mcp_err_set(err, "INVALID_ARGUMENT", "directory cursor is not a generation index", 0, "not_applied");
+                return -1;
+            }
+            while (*p >= '0' && *p <= '9') {
+                uint32_t digit = (uint32_t)(*p++ - '0');
+                if (idx > 409u || (idx == 409u && digit > 6)) {
+                    mcp_err_set(err, "OUT_OF_RANGE", "directory cursor index is too large", 0, "not_applied");
+                    return -1;
+                }
+                idx = idx * 10u + digit;
+            }
+            if (*p != ':') {
+                mcp_err_set(err, "INVALID_ARGUMENT", "directory cursor must include media generation", 0, "not_applied");
+                return -1;
+            }
+            p++;
+            if (*p < '0' || *p > '9') {
+                mcp_err_set(err, "INVALID_ARGUMENT", "directory cursor generation is missing", 0, "not_applied");
+                return -1;
+            }
+            while (*p >= '0' && *p <= '9') {
+                uint32_t digit = (uint32_t)(*p++ - '0');
+                if (cgen > 429496729u || (cgen == 429496729u && digit > 5)) {
+                    mcp_err_set(err, "OUT_OF_RANGE", "directory cursor generation is too large", 0, "not_applied");
+                    return -1;
+                }
+                cgen = cgen * 10u + digit;
+                saw_gen = 1;
+            }
+            if (*p || !saw_gen) {
+                mcp_err_set(err, "INVALID_ARGUMENT", "directory cursor has trailing characters", 0, "not_applied");
+                return -1;
+            }
+            plat_fs_space(volume, &fb, &tb, &wr, &gen);
+            if (cgen != gen) {
+                mcp_err_set(err, "CONFLICT", "directory cursor media generation changed", 0, "not_applied");
+                return -1;
+            }
+            start = (int)idx;
+        }
+        mcp_write_ok_prefix(r);
+        mcp_puts(r, "{\"entries\":[");
+        for (;;) {
+            char nm[128];
+            int is_dir = 0;
+            uint32_t size = 0, mtime = 0;
+            int rc = plat_fs_list(native, idx, nm, sizeof(nm), &is_dir, &size, &mtime);
+            if (rc <= 0) break;
+            if (idx >= start && emitted < limit) {
+                char etag[48];
+                char child[176];
+                int cn = 0;
+                if (emitted) mcp_putc(r, ',');
+                while (native[cn] && cn + 1 < (int)sizeof(child)) {
+                    child[cn] = native[cn];
+                    cn++;
+                }
+                if (cn > 0 && child[cn-1] != '/' && cn + 1 < (int)sizeof(child)) child[cn++] = '/';
+                {
+                    int ni = 0;
+                    while (nm[ni] && cn + 1 < (int)sizeof(child)) child[cn++] = nm[ni++];
+                }
+                child[cn] = 0;
+                if (cn > 127) {
+                    mcp_err_set(err, "INVALID_ARGUMENT", "listed path exceeds filesystem limit", 0, "not_applied");
+                    return -1;
+                }
+                {
+                    int sd = 0;
+                    uint32_t ss = 0, sm = 0, sa = 0;
+                    if (plat_fs_stat(child, &sd, &ss, &sm, &sa) == 0) {
+                        is_dir = sd;
+                        size = ss;
+                        mtime = sm;
+                    }
+                }
+                etag_of_file(child, size, mtime, is_dir, etag, sizeof(etag));
+                mcp_puts(r, "{\"name\":");
+                mcp_put_json_str(r, nm);
+                mcp_puts(r, ",\"type\":");
+                mcp_put_json_str(r, is_dir ? "dir" : "file");
+                mcp_puts(r, ",\"size\":");
+                mcp_put_u64s(r, size);
+                mcp_puts(r, ",\"mtime\":");
+                mcp_put_u32(r, mtime);
+                mcp_puts(r, ",\"etag\":");
+                mcp_put_json_str(r, etag);
+                mcp_putc(r, '}');
+                emitted++;
+            }
+            idx++;
+            if (idx > 4096) break;
+        }
+        mcp_puts(r, "],\"next_cursor\":");
+        if (start + emitted < idx) {
+            char cbuf[32];
+            mcp_out co;
+            uint32_t gen = 0;
+            uint64_t fb = 0, tb = 0;
+            int wr = 0;
+            plat_fs_space(volume, &fb, &tb, &wr, &gen);
+            mcp_out_init(&co, cbuf, sizeof(cbuf));
+            mcp_put_i32(&co, start + emitted);
+            mcp_putc(&co, ':');
+            mcp_put_u32(&co, gen);
+            mcp_put_json_str(r, cbuf);
+        } else mcp_puts(r, "null");
+        mcp_putc(r, '}');
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "fs_stat") == 0) {
+        int is_dir = 0;
+        uint32_t size = 0, mtime = 0, attr = 0;
+        char etag[48];
+        if (resolve(args, "volume", "path", volume, logical, native, 0, err) < 0) return -1;
+        if (plat_fs_stat(native, &is_dir, &size, &mtime, &attr) < 0) {
+            mcp_err_set(err, "NOT_FOUND", "path not found", 0, "not_applied");
+            return -1;
+        }
+        etag_of_file(native, size, mtime, is_dir, etag, sizeof(etag));
+        mcp_write_ok_prefix(r);
+        mcp_puts(r, "{\"identity\":");
+        mcp_put_json_str(r, native);
+        mcp_puts(r, ",\"size\":");
+        mcp_put_u64s(r, size);
+        mcp_puts(r, ",\"type\":");
+        mcp_put_json_str(r, is_dir ? "dir" : "file");
+        mcp_puts(r, ",\"mtime\":");
+        mcp_put_u32(r, mtime);
+        mcp_puts(r, ",\"attributes\":");
+        mcp_put_u32(r, attr);
+        mcp_puts(r, ",\"etag\":");
+        mcp_put_json_str(r, etag);
+        mcp_putc(r, '}');
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "fs_mkdir") == 0) {
+        int parents = 0;
+        if (resolve(args, "volume", "path", volume, logical, native, 1, err) < 0) return -1;
+        if (refuse_if_recording(err) < 0) return -1;
+        if (need_space(volume, 4096, err) < 0) return -1;
+        json_get_bool(args, "parents", &parents, 0, 0, err);
+        {
+            char made[8][120];
+            int made_n = 0;
+            int i;
+            if (parents) {
+                char acc[160];
+                int slash = 0;
+                strncpy(acc, native, sizeof(acc) - 1);
+                acc[sizeof(acc)-1] = 0;
+                for (i = 0; acc[i]; i++) {
+                    if (acc[i] == '/' && slash++ >= 1) {
+                        char save = acc[i];
+                        const char *shown;
+                        acc[i] = 0;
+                        if (!plat_fs_exists(acc)) {
+                            if (made_n >= 8 || plat_fs_mkdir(acc) < 0) {
+                                mcp_err_set(err, made_n ? "PARTIAL" : "IO_ERROR",
+                                    made_n ? "a later parent directory was not created" : "parent directory create failed",
+                                    0, made_n ? "partially_applied" : "not_applied");
+                                if (made_n) {
+                                    mcp_out d;
+                                    int k;
+                                    mcp_out_init(&d, err->details, (int)sizeof(err->details));
+                                    mcp_puts(&d, "{\"created\":[");
+                                    for (k = 0; k < made_n; k++) {
+                                        if (k) mcp_putc(&d, ',');
+                                        mcp_put_json_str(&d, made[k]);
+                                    }
+                                    mcp_puts(&d, "]}");
+                                }
+                                return -1;
+                            }
+                            shown = (acc[1] == ':') ? acc + 2 : acc;
+                            strncpy(made[made_n], shown, sizeof(made[0]) - 1);
+                            made[made_n][sizeof(made[0]) - 1] = 0;
+                            made_n++;
+                        }
+                        acc[i] = save;
+                    }
+                }
+            }
+            if (plat_fs_exists(native)) {
+                mcp_err_set(err, "CONFLICT", "directory already exists", 0, "not_applied");
+                return -1;
+            }
+            if (made_n >= 8 || plat_fs_mkdir(native) < 0) {
+                mcp_err_set(err, made_n ? "PARTIAL" : "IO_ERROR", "mkdir failed", 0,
+                    made_n ? "partially_applied" : "not_applied");
+                return -1;
+            }
+            strncpy(made[made_n], logical, sizeof(made[0]) - 1);
+            made[made_n][sizeof(made[0]) - 1] = 0;
+            made_n++;
+            mcp_bump_revision();
+            mcp_write_ok_prefix(r);
+            mcp_puts(r, "{\"created\":[");
+            for (i = 0; i < made_n; i++) {
+                if (i) mcp_putc(r, ',');
+                mcp_put_json_str(r, made[i]);
+            }
+            mcp_puts(r, "]}");
+            mcp_write_ok_suffix(r);
+            return 0;
+        }
+    }
+    if (strcmp(name, "fs_create") == 0) {
+        int exclusive = 1;
+        if (resolve(args, "volume", "path", volume, logical, native, 1, err) < 0) return -1;
+        if (refuse_if_recording(err) < 0) return -1;
+        json_get_bool(args, "exclusive", &exclusive, 0, 1, err);
+        if (plat_fs_exists(native)) {
+            int is_dir = 0;
+            uint32_t size = 0, mt = 0, at = 0;
+            if (plat_fs_stat(native, &is_dir, &size, &mt, &at) < 0 || is_dir) {
+                mcp_err_set(err, "INVALID_ARGUMENT", "path is a directory", 0, "not_applied");
+                return -1;
+            }
+            if (exclusive) {
+                mcp_err_set(err, "CONFLICT", "file exists", 0, "not_applied");
+                return -1;
+            }
+            mcp_write_ok_prefix(r);
+            mcp_puts(r, "{\"path\":");
+            mcp_put_json_str(r, logical);
+            mcp_puts(r, ",\"created\":false,\"size\":");
+            mcp_put_u64s(r, size);
+            mcp_putc(r, '}');
+            mcp_write_ok_suffix(r);
+            return 0;
+        }
+        if (need_space(volume, 4096, err) < 0) return -1;
+        if (plat_fs_create(native, 1) < 0) {
+            mcp_err_set(err, "IO_ERROR", "create failed", 0, "not_applied");
+            return -1;
+        }
+        mcp_bump_revision();
+        mcp_write_ok_prefix(r);
+        mcp_puts(r, "{\"path\":");
+        mcp_put_json_str(r, logical);
+        mcp_puts(r, ",\"created\":true,\"size\":\"0\"}");
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "fs_read") == 0) {
+        uint64_t offset = 0;
+        uint32_t length = 256;
+        uint32_t size = 0, mtime = 0, attr = 0, got = 0;
+        int is_dir = 0;
+        uint8_t buf[257];
+        char expected[129];
+        if (resolve(args, "volume", "path", volume, logical, native, 0, err) < 0) return -1;
+        if (parse_u64s(args, "offset", &offset, 0, err) < 0) return -1;
+        json_get_u32(args, "length", &length, 0, err);
+        if (json_get_str(args, "expected_etag", expected, sizeof(expected), 0, err) < 0) return -1;
+        if (check_etag(native, expected, err) < 0) return -1;
+        if (plat_fs_stat(native, &is_dir, &size, &mtime, &attr) < 0) {
+            mcp_err_set(err, "NOT_FOUND", "path not found", 0, "not_applied");
+            return -1;
+        }
+        if (is_dir) {
+            mcp_err_set(err, "INVALID_ARGUMENT", "path is a directory", 0, "not_applied");
+            return -1;
+        }
+        if (length > 256) length = 256;
+        if (offset > size) {
+            mcp_err_set(err, "OUT_OF_RANGE", "offset past end", 0, "not_applied");
+            return -1;
+        }
+        if (offset + length > size) length = size - (uint32_t)offset;
+        if (plat_fs_read(native, (uint32_t)offset, buf, length, &got) < 0) {
+            mcp_err_set(err, "IO_ERROR", "read failed", 1, "unknown");
+            return -1;
+        }
+        mcp_write_ok_prefix(r);
+        mcp_puts(r, "{\"size\":");
+        mcp_put_u64s(r, size);
+        mcp_puts(r, ",\"etag\":");
+        {
+            char etag[48];
+            etag_of_file(native, size, mtime, is_dir, etag, sizeof(etag));
+            mcp_put_json_str(r, etag);
+        }
+        {
+            mcp_handle *h = mcp_handle_alloc(1);
+            if (!h) {
+                int hi;
+                for (hi = 0; hi < MCP_HANDLES; hi++) {
+                    if (mcp_handles[hi].used && mcp_handles[hi].kind == 1 && mcp_handles[hi].closed) {
+                        mcp_handle_release(&mcp_handles[hi]);
+                        break;
+                    }
+                }
+                h = mcp_handle_alloc(1);
+            }
+            if (!h) {
+                mcp_err_set(err, "QUOTA_EXCEEDED", "no free handles", 1, "not_applied");
+                return -1;
+            }
+            strncpy(h->volume, volume, 3);
+            strncpy(h->path, native, sizeof(h->path) - 1);
+            h->size = size;
+            h->offset = (uint32_t)offset;
+            if (size > MCP_FILE_STAGE_MAX) {
+                mcp_handle_release(h);
+                mcp_err_set(err, "UNSUPPORTED", "file is larger than the snapshot limit", 0, "not_applied");
+                return -1;
+            }
+            if (plat_writes_unlocked()) {
+                char tag[16];
+                char snap[176];
+                mcp_out to;
+                mcp_out_init(&to, tag, sizeof(tag));
+                mcp_putc(&to, 'S');
+                mcp_put_u32(&to, h->id);
+                stage_name(native, tag, snap, sizeof(snap));
+                if (plat_fs_copy(native, snap) < 0) {
+                    mcp_handle_release(h);
+                    mcp_err_set(err, "IO_ERROR", "snapshot copy failed", 1, "not_applied");
+                    return -1;
+                }
+                strncpy(h->path, snap, sizeof(h->path) - 1);
+                strncpy(h->stage_path, snap, sizeof(h->stage_path) - 1);
+            }
+            if (got <= 128) h->closed = 1;
+            mcp_puts(r, ",\"object_id\":");
+            put_handle_id(r, "obj-", h);
+            mcp_puts(r, ",\"bulk_handle\":");
+            mcp_put_u32(r, h->id);
+            mcp_puts(r, ",\"handle_size\":");
+            mcp_put_u32(r, size > (uint32_t)offset ? size - (uint32_t)offset : 0);
+        }
+        if (got <= 128) {
+            if (json_utf8_ok((char *)buf, (int)got)) {
+                int zi, has_nul = 0;
+                for (zi = 0; zi < (int)got; zi++) if (buf[zi] == 0) has_nul = 1;
+                if (!has_nul) {
+                    mcp_puts(r, ",\"text\":");
+                    buf[got] = 0;
+                    mcp_put_json_str(r, (char *)buf);
+                }
+            }
+            mcp_puts(r, ",\"hex\":");
+            mcp_put_hex(r, buf, (int)got);
+        }
+        if (got <= 128) {
+            mcp_handle *done = NULL;
+            int hi;
+            for (hi = 0; hi < MCP_HANDLES; hi++) {
+                if (mcp_handles[hi].used && mcp_handles[hi].kind == 1 && strcmp(mcp_handles[hi].volume, volume) == 0)
+                    done = &mcp_handles[hi];
+            }
+            (void)done;
+        }
+        mcp_putc(r, '}');
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "fs_write_begin") == 0) {
+        char mode[12];
+        uint64_t size = 0;
+        mcp_handle *h;
+        char sha[65];
+        char expected[129];
+        if (resolve(args, "volume", "path", volume, logical, native, 1, err) < 0) return -1;
+        if (refuse_if_recording(err) < 0) return -1;
+        if (json_get_str(args, "mode", mode, sizeof(mode), 1, err) < 0) return -1;
+        if (parse_u64s(args, "size", &size, 1, err) < 0) return -1;
+        if (size > MCP_FILE_STAGE_MAX) {
+            mcp_err_set(err, "QUOTA_EXCEEDED", "upload exceeds staging limit", 0, "not_applied");
+            return -1;
+        }
+        if (need_space(volume, size + 4096u, err) < 0) return -1;
+        json_get_str(args, "sha256", sha, sizeof(sha), 0, err);
+        if (json_get_str(args, "expected_etag", expected, sizeof(expected), 0, err) < 0) return -1;
+        if (strcmp(mode, "create") && strcmp(mode, "replace") && strcmp(mode, "append") && strcmp(mode, "patch")) {
+            mcp_err_set(err, "INVALID_ARGUMENT", "unknown write mode", 0, "not_applied");
+            return -1;
+        }
+        if ((strcmp(mode, "replace") == 0 || strcmp(mode, "append") == 0 || strcmp(mode, "patch") == 0)) {
+            if (!expected[0]) {
+                mcp_err_set(err, "INVALID_ARGUMENT", "expected_etag is required for replace, append and patch", 0, "not_applied");
+                return -1;
+            }
+            if (check_etag(native, expected, err) < 0) return -1;
+        }
+        if (strcmp(mode, "create") == 0 && plat_fs_exists(native)) {
+            mcp_err_set(err, "CONFLICT", "file exists", 0, "not_applied");
+            return -1;
+        }
+        {
+            int hi;
+            for (hi = 0; hi < MCP_HANDLES; hi++) {
+                if (mcp_handles[hi].used && mcp_handles[hi].kind == 2 && strcmp(mcp_handles[hi].path, native) == 0) {
+                    mcp_err_set(err, "BUSY", "upload already open for this path", 1, "not_applied");
+                    return -1;
+                }
+            }
+        }
+        if ((int)strlen(native) + 12 > 127) {
+            mcp_err_set(err, "INVALID_ARGUMENT", "path too long for staging", 0, "not_applied");
+            return -1;
+        }
+        h = mcp_handle_alloc(2);
+        if (!h) {
+            mcp_err_set(err, "QUOTA_EXCEEDED", "no free handles", 1, "not_applied");
+            return -1;
+        }
+        strncpy(h->volume, volume, 3);
+        strncpy(h->path, native, sizeof(h->path) - 1);
+        {
+            char dir[16];
+            char tag[16];
+            mcp_out to;
+            dir[0] = native[0];
+            dir[1] = ':';
+            memcpy(dir + 2, "/MCPSTG", 8);
+            if (!plat_fs_exists(dir) && plat_fs_mkdir(dir) < 0) {
+                mcp_handle_release(h);
+                mcp_err_set(err, "IO_ERROR", "staging directory create failed", 0, "not_applied");
+                return -1;
+            }
+            mcp_out_init(&to, tag, sizeof(tag));
+            mcp_putc(&to, 'U');
+            mcp_put_u32(&to, h->id);
+            stage_name(native, tag, h->stage_path, sizeof(h->stage_path));
+            if (plat_fs_exists(h->stage_path)) {
+                mcp_handle_release(h);
+                mcp_err_set(err, "CONFLICT", "staging name already exists", 0, "not_applied");
+                return -1;
+            }
+            if ((int)strlen(h->stage_path) > 127) {
+                mcp_handle_release(h);
+                mcp_err_set(err, "INVALID_ARGUMENT", "path too long for staging", 0, "not_applied");
+                return -1;
+            }
+            if (plat_fs_write_all(h->stage_path, (const uint8_t *)"", 0) < 0) {
+                mcp_handle_release(h);
+                mcp_err_set(err, "IO_ERROR", "staging file create failed", 0, "not_applied");
+                return -1;
+            }
+        }
+        strncpy(h->mode, mode, sizeof(h->mode) - 1);
+        strncpy(h->expected_etag, expected, sizeof(h->expected_etag) - 1);
+        h->size = (uint32_t)size;
+        strncpy(h->sha256, sha, 64);
+        if (strcmp(mode, "patch") == 0) {
+            const jfield *ranges = json_get(args, "ranges");
+            if (!ranges || ranges->type != JV_ARR) {
+                mcp_handle_release(h);
+                mcp_err_set(err, "INVALID_ARGUMENT", "patch requires ranges", 0, "not_applied");
+                return -1;
+            }
+            {
+                const char *p = ranges->raw;
+                int n = ranges->rawlen, i = 0;
+                h->range_n = 0;
+                while (i < n) {
+                    if (p[i] == '{') {
+                        if (h->range_n >= 16) {
+                            mcp_handle_release(h);
+                            mcp_err_set(err, "OUT_OF_RANGE", "too many patch ranges", 0, "not_applied");
+                            return -1;
+                        }
+                        const char *offp = strstr(p + i, "\"offset\"");
+                        const char *lenp = strstr(p + i, "\"length\"");
+                        uint32_t offv = 0, lenv = 0;
+                        if (offp) {
+                            offp = strchr(offp, ':');
+                            if (offp) {
+                                offp++;
+                                while (*offp == ' ' || *offp == '"') offp++;
+                                while (*offp >= '0' && *offp <= '9') {
+                                    uint32_t digit = (uint32_t)(*offp++ - '0');
+                                    if (offv > 429496729u || (offv == 429496729u && digit > 5)) {
+                                        mcp_handle_release(h);
+                                        mcp_err_set(err, "OUT_OF_RANGE", "patch offset overflow", 0, "not_applied");
+                                        return -1;
+                                    }
+                                    offv = offv * 10u + digit;
+                                }
+                            }
+                        }
+                        if (lenp) {
+                            lenp = strchr(lenp, ':');
+                            if (lenp) {
+                                lenp++;
+                                while (*lenp == ' ' || *lenp == '"') lenp++;
+                                while (*lenp >= '0' && *lenp <= '9') {
+                                    uint32_t digit = (uint32_t)(*lenp++ - '0');
+                                    if (lenv > 429496729u || (lenv == 429496729u && digit > 5)) {
+                                        mcp_handle_release(h);
+                                        mcp_err_set(err, "OUT_OF_RANGE", "patch length overflow", 0, "not_applied");
+                                        return -1;
+                                    }
+                                    lenv = lenv * 10u + digit;
+                                }
+                            }
+                        }
+                        if (lenv == 0 || offv > 0xfffffff0u || lenv > MCP_STAGE_MAX) {
+                            mcp_handle_release(h);
+                            mcp_err_set(err, "OUT_OF_RANGE", "patch range rejected", 0, "not_applied");
+                            return -1;
+                        }
+                        h->range_off[h->range_n] = offv;
+                        h->range_len[h->range_n] = lenv;
+                        h->range_n++;
+                        while (i < n && p[i] != '}') i++;
+                    }
+                    i++;
+                }
+            }
+            if (h->range_n == 0) {
+                mcp_handle_release(h);
+                mcp_err_set(err, "INVALID_ARGUMENT", "patch ranges empty", 0, "not_applied");
+                return -1;
+            }
+        }
+        mcp_write_ok_prefix(r);
+        mcp_puts(r, "{\"upload_id\":");
+        put_handle_id(r, "up-", h);
+        mcp_puts(r, ",\"bulk_handle\":");
+        mcp_put_u32(r, h->id);
+        mcp_puts(r, ",\"offset\":\"0\",\"quota\":");
+        mcp_put_u32(r, MCP_FILE_STAGE_MAX);
+        mcp_putc(r, '}');
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "fs_write_status") == 0) {
+        char id[MCP_ID_MAX];
+        mcp_handle *h;
+        if (json_get_str(args, "upload_id", id, sizeof(id), 1, err) < 0) return -1;
+        h = mcp_handle_find_str(id);
+        if (!h || (h->kind != 2 && h->kind != 3)) {
+            mcp_err_set(err, "STALE_HANDLE", "upload not found", 0, "not_applied");
+            return -1;
+        }
+        mcp_write_ok_prefix(r);
+        mcp_puts(r, "{\"received\":");
+        mcp_put_u32(r, h->received);
+        mcp_puts(r, ",\"size\":");
+        mcp_put_u32(r, h->size);
+        mcp_puts(r, ",\"next_offset\":");
+        mcp_put_u32(r, h->received);
+        mcp_puts(r, ",\"state\":\"");
+        mcp_puts(r, h->received == h->size ? "complete" : "staging");
+        mcp_puts(r, "\"}");
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "fs_write_commit") == 0) {
+        char id[MCP_ID_MAX];
+        char sha[65];
+        char hex[65];
+        char file_hex[65];
+        mcp_handle *h;
+        char job[MCP_ID_MAX];
+        uint8_t *finalb = NULL;
+        uint32_t finaln = 0;
+        uint32_t prior_size = 0, staged_size = 0, final_size = 0;
+        uint64_t free_before = 0, free_after = 0, space_total = 0;
+        int space_writable = 0, have_free_before = 0, have_free_after = 0, free_ok = 0;
+        uint32_t space_gen = 0;
+        if (json_get_str(args, "upload_id", id, sizeof(id), 1, err) < 0) return -1;
+        json_get_str(args, "sha256", sha, sizeof(sha), 0, err);
+        h = mcp_handle_find_str(id);
+        if (!h || h->kind != 2) {
+            mcp_err_set(err, "STALE_HANDLE", "upload not found", 0, "not_applied");
+            return -1;
+        }
+        if (refuse_if_recording(err) < 0) return -1;
+        if (h->expected_etag[0] && check_etag(h->path, h->expected_etag, err) < 0) return -1;
+        if (h->received != h->size) {
+            mcp_err_set(err, "INVALID_ARGUMENT", "upload incomplete", 0, "not_applied");
+            return -1;
+        }
+        if (hash_file(h->stage_path, hex, &finaln, err) < 0) return -1;
+        if (finaln != h->received) {
+            mcp_err_set(err, "INVALID_ARGUMENT", "staging size mismatch", 0, "not_applied");
+            return -1;
+        }
+        if ((sha[0] && strcmp(sha, hex) != 0) || (h->sha256[0] && strcmp(h->sha256, hex) != 0)) {
+            mcp_err_set(err, "CHECKSUM_MISMATCH", "payload digest mismatch", 0, "not_applied");
+            return -1;
+        }
+        if (strcmp(h->mode, "create") == 0 && plat_fs_exists(h->path)) {
+            mcp_err_set(err, "CONFLICT", "file exists", 0, "not_applied");
+            return -1;
+        }
+        if (strcmp(h->mode, "append") == 0 && !plat_fs_exists(h->path)) {
+            mcp_err_set(err, "NOT_FOUND", "append target missing", 0, "not_applied");
+            return -1;
+        }
+        {
+            int was_dir = 0;
+            uint32_t mt = 0, at = 0;
+            if (plat_fs_stat(h->path, &was_dir, &prior_size, &mt, &at) < 0 || was_dir) prior_size = 0;
+            if (plat_fs_stat(h->stage_path, &was_dir, &staged_size, &mt, &at) < 0 || was_dir) staged_size = 0;
+            have_free_before = plat_fs_space(h->volume, &free_before, &space_total, &space_writable, &space_gen) == 0;
+        }
+        if (strcmp(h->mode, "append") == 0 && plat_fs_exists(h->path)) {
+            uint32_t oldsz = 0, mt = 0, at = 0;
+            int isd = 0;
+            char combined[176];
+            int cn = 0;
+            plat_fs_stat(h->path, &isd, &oldsz, &mt, &at);
+            (void)cn;
+            if (isd) {
+                mcp_err_set(err, "INVALID_ARGUMENT", "append target is a directory", 0, "not_applied");
+                return -1;
+            }
+            if (oldsz + h->received > MCP_FILE_STAGE_MAX) {
+                mcp_err_set(err, "QUOTA_EXCEEDED", "append result too large", 0, "not_applied");
+                return -1;
+            }
+            stage_name(h->path, "NEW", combined, sizeof(combined));
+            if (plat_fs_exists(combined)) plat_fs_remove(combined);
+            if (plat_fs_write_all(combined, (const uint8_t *)"", 0) < 0 ||
+                (oldsz && copy_chunks(h->path, combined, 0, oldsz, 0) < 0) ||
+                (h->received && copy_chunks(h->stage_path, combined, 0, h->received, oldsz) < 0) ||
+                staged_replace_file(h->path, combined, err) < 0) {
+                plat_fs_remove(combined);
+                if (!err->code[0]) mcp_err_set(err, "IO_ERROR", "append staging failed", 0, "not_applied");
+                return -1;
+            }
+        } else if (strcmp(h->mode, "patch") == 0) {
+            uint32_t oldsz = 0, mt = 0, at = 0, consumed = 0;
+            int isd = 0, ri, rj;
+            char combined[176];
+            int cn = 0;
+            (void)cn;
+            if (plat_fs_stat(h->path, &isd, &oldsz, &mt, &at) < 0) {
+                mcp_err_set(err, "NOT_FOUND", "patch target missing", 0, "not_applied");
+                return -1;
+            }
+            if (isd) {
+                mcp_err_set(err, "INVALID_ARGUMENT", "patch target is a directory", 0, "not_applied");
+                return -1;
+            }
+            finaln = oldsz;
+            for (ri = 0; ri < h->range_n; ri++) {
+                uint64_t end = (uint64_t)h->range_off[ri] + (uint64_t)h->range_len[ri];
+                if (h->range_off[ri] > oldsz || end < h->range_off[ri] || end > MCP_FILE_STAGE_MAX) {
+                    mcp_err_set(err, "OUT_OF_RANGE", "patch range outside file", 0, "not_applied");
+                    return -1;
+                }
+                for (rj = 0; rj < ri; rj++) {
+                    uint32_t a0 = h->range_off[ri], a1 = h->range_off[ri] + h->range_len[ri];
+                    uint32_t b0 = h->range_off[rj], b1 = h->range_off[rj] + h->range_len[rj];
+                    if (a0 < b1 && b0 < a1) {
+                        mcp_err_set(err, "INVALID_ARGUMENT", "patch ranges overlap", 0, "not_applied");
+                        return -1;
+                    }
+                }
+                if (end > finaln) finaln = (uint32_t)end;
+                consumed += h->range_len[ri];
+            }
+            if (consumed != h->received || finaln > MCP_FILE_STAGE_MAX) {
+                mcp_err_set(err, "INVALID_ARGUMENT", "patch payload does not match ranges", 0, "not_applied");
+                return -1;
+            }
+            stage_name(h->path, "NEW", combined, sizeof(combined));
+            if (plat_fs_exists(combined)) plat_fs_remove(combined);
+            if (plat_fs_write_all(combined, (const uint8_t *)"", 0) < 0 ||
+                (oldsz && copy_chunks(h->path, combined, 0, oldsz, 0) < 0)) {
+                plat_fs_remove(combined);
+                mcp_err_set(err, "IO_ERROR", "patch staging failed", 0, "not_applied");
+                return -1;
+            }
+            consumed = 0;
+            for (ri = 0; ri < h->range_n; ri++) {
+                if (copy_chunks(h->stage_path, combined, consumed, h->range_len[ri], h->range_off[ri]) < 0) {
+                    plat_fs_remove(combined);
+                    mcp_err_set(err, "IO_ERROR", "patch apply failed", 0, "not_applied");
+                    return -1;
+                }
+                consumed += h->range_len[ri];
+            }
+            if (staged_replace_file(h->path, combined, err) < 0) {
+                plat_fs_remove(combined);
+                return -1;
+            }
+        } else if (staged_replace_file(h->path, h->stage_path, err) < 0) {
+            return -1;
+        }
+        (void)finalb;
+        file_hex[0] = 0;
+        if (hash_file(h->path, file_hex, &final_size, err) < 0) {
+            mcp_handle_release(h);
+            return -1;
+        }
+        {
+            char saved_path[160];
+            char saved_vol[4];
+            int isd = 0;
+            uint32_t mt = 0, at = 0;
+            saved_path[0] = 0;
+            saved_vol[0] = 0;
+            strncpy(saved_path, h->path, sizeof(saved_path) - 1);
+            strncpy(saved_vol, h->volume, sizeof(saved_vol) - 1);
+            saved_path[sizeof(saved_path) - 1] = 0;
+            saved_vol[sizeof(saved_vol) - 1] = 0;
+            mcp_handle_release(h);
+            if (plat_fs_stat(saved_path, &isd, &final_size, &mt, &at) < 0 || isd) final_size = 0;
+            have_free_after = plat_fs_space(saved_vol, &free_after, &space_total, &space_writable, &space_gen) == 0;
+            if (have_free_before && have_free_after &&
+                free_after + final_size == free_before + prior_size + staged_size) free_ok = 1;
+        }
+        mcp_bump_revision();
+        if (mcp_job_create("succeeded", hex, job) < 0) job[0] = 0;
+        mcp_write_ok_prefix(r);
+        mcp_puts(r, "{\"job_id\":");
+        mcp_put_job_id(r, job);
+        mcp_puts(r, ",\"state\":\"succeeded\",\"sha256\":");
+        mcp_put_json_str(r, hex);
+        mcp_puts(r, ",\"file_sha256\":");
+        mcp_put_json_str(r, file_hex);
+        mcp_puts(r, ",\"previous_size\":");
+        mcp_put_u64s(r, prior_size);
+        mcp_puts(r, ",\"size\":");
+        mcp_put_u64s(r, final_size);
+        mcp_puts(r, ",\"free_before\":");
+        if (have_free_before) mcp_put_u64s(r, free_before); else mcp_puts(r, "null");
+        mcp_puts(r, ",\"free_after\":");
+        if (have_free_after) mcp_put_u64s(r, free_after); else mcp_puts(r, "null");
+        if (!free_ok) mcp_puts(r, ",\"reason\":\"card free space did not match the committed size\"");
+        mcp_putc(r, '}');
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "fs_write_abort") == 0) {
+        char id[MCP_ID_MAX];
+        mcp_handle *h;
+        if (json_get_str(args, "upload_id", id, sizeof(id), 1, err) < 0) return -1;
+        h = mcp_handle_find_str(id);
+        if (!h || h->kind != 2) {
+            mcp_err_set(err, "STALE_HANDLE", "upload not found", 0, "not_applied");
+            return -1;
+        }
+        {
+            uint32_t staged = 0, mt = 0, at = 0, gen = 0;
+            uint64_t free_before = 0, free_after = 0, total = 0;
+            int isd = 0, writable = 0, have_before, have_after, free_ok = 0;
+            char vol[4];
+            vol[0] = 0;
+            strncpy(vol, h->volume, sizeof(vol) - 1);
+            vol[sizeof(vol) - 1] = 0;
+            if (plat_fs_stat(h->stage_path, &isd, &staged, &mt, &at) < 0 || isd) staged = 0;
+            have_before = plat_fs_space(vol, &free_before, &total, &writable, &gen) == 0;
+            mcp_handle_release(h);
+            have_after = plat_fs_space(vol, &free_after, &total, &writable, &gen) == 0;
+            if (have_before && have_after && free_after == free_before + staged) free_ok = 1;
+            mcp_write_ok_prefix(r);
+            mcp_puts(r, "{\"aborted\":true,\"bytes_released\":");
+            mcp_put_u64s(r, staged);
+            mcp_puts(r, ",\"free_before\":");
+            if (have_before) mcp_put_u64s(r, free_before); else mcp_puts(r, "null");
+            mcp_puts(r, ",\"free_after\":");
+            if (have_after) mcp_put_u64s(r, free_after); else mcp_puts(r, "null");
+            if (!free_ok) mcp_puts(r, ",\"reason\":\"card free space did not rise by the discarded staging bytes\"");
+            mcp_putc(r, '}');
+        }
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "fs_truncate") == 0) {
+        uint64_t size = 0;
+        char expected[129];
+        uint32_t oldsz = 0, mt = 0, at = 0, got = 0, n;
+        int isd = 0;
+        uint8_t *buf;
+        char job[MCP_ID_MAX];
+        if (resolve(args, "volume", "path", volume, logical, native, 1, err) < 0) return -1;
+        if (refuse_if_recording(err) < 0) return -1;
+        if (parse_u64s(args, "size", &size, 1, err) < 0) return -1;
+        if (json_get_str(args, "expected_etag", expected, sizeof(expected), 1, err) < 0) return -1;
+        if (check_etag(native, expected, err) < 0) return -1;
+        if (size > MCP_STAGE_MAX) {
+            mcp_err_set(err, "QUOTA_EXCEEDED", "truncate size exceeds limit", 0, "not_applied");
+            return -1;
+        }
+        if (plat_fs_stat(native, &isd, &oldsz, &mt, &at) < 0) {
+            mcp_err_set(err, "NOT_FOUND", "file not found", 0, "not_applied");
+            return -1;
+        }
+        if (isd) {
+            mcp_err_set(err, "INVALID_ARGUMENT", "truncate target is a directory", 0, "not_applied");
+            return -1;
+        }
+        n = (uint32_t)size;
+        buf = plat_alloc(n ? n : 1);
+        if (!buf) {
+            mcp_err_set(err, "QUOTA_EXCEEDED", "truncate buffer failed", 1, "not_applied");
+            return -1;
+        }
+        memset(buf, 0, n);
+        if (oldsz && n) {
+            uint32_t copy = oldsz < n ? oldsz : n;
+            if (plat_fs_read(native, 0, buf, copy, &got) < 0 || got != copy) {
+                plat_free(buf);
+                mcp_err_set(err, "IO_ERROR", "truncate source read failed", 1, "not_applied");
+                return -1;
+            }
+        }
+        {
+            uint64_t free_before = 0, free_after = 0, total = 0;
+            int writable = 0, have_before, have_after, free_ok = 0;
+            uint32_t generation = 0;
+            have_before = plat_fs_space(volume, &free_before, &total, &writable, &generation) == 0;
+            if (staged_replace(native, buf, n, err) < 0) {
+                plat_free(buf);
+                return -1;
+            }
+            have_after = plat_fs_space(volume, &free_after, &total, &writable, &generation) == 0;
+            if (have_before && have_after && free_after + n == free_before + oldsz) free_ok = 1;
+            plat_free(buf);
+            mcp_bump_revision();
+            if (mcp_job_create("succeeded", logical, job) < 0) job[0] = 0;
+            mcp_write_ok_prefix(r);
+            mcp_puts(r, "{\"job_id\":");
+            mcp_put_job_id(r, job);
+            mcp_puts(r, ",\"state\":\"succeeded\",\"size\":");
+            mcp_put_u64s(r, size);
+            mcp_puts(r, ",\"previous_size\":");
+            mcp_put_u64s(r, oldsz);
+            mcp_puts(r, ",\"free_before\":");
+            if (have_before) mcp_put_u64s(r, free_before); else mcp_puts(r, "null");
+            mcp_puts(r, ",\"free_after\":");
+            if (have_after) mcp_put_u64s(r, free_after); else mcp_puts(r, "null");
+            if (!free_ok) mcp_puts(r, ",\"reason\":\"card free space did not change by the truncated size\"");
+            mcp_putc(r, '}');
+        }
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "fs_rename") == 0) {
+        char newp[MCP_PATH_MAX], newn[160], expected[129];
+        int overwrite = 0;
+        if (resolve(args, "volume", "path", volume, logical, native, 1, err) < 0) return -1;
+        if (refuse_if_recording(err) < 0) return -1;
+        json_get_str(args, "new_path", newp, sizeof(newp), 1, err);
+        json_get_bool(args, "overwrite", &overwrite, 0, 0, err);
+        if (json_get_str(args, "expected_etag", expected, sizeof(expected), 1, err) < 0) return -1;
+        if (mcp_path_normalize(volume, newp, newp, MCP_PATH_MAX, err) < 0) return -1;
+        if (mcp_path_protected(newp)) {
+            mcp_err_set(err, "PERMISSION_DENIED", "protected path", 0, "not_applied");
+            return -1;
+        }
+        if (check_etag(native, expected, err) < 0) return -1;
+        mcp_path_to_native(volume, newp, newn, sizeof(newn), err);
+        if (!overwrite && plat_fs_exists(newn)) {
+            mcp_err_set(err, "CONFLICT", "destination exists", 0, "not_applied");
+            return -1;
+        }
+        {
+            int src_dir = 0, dst_dir = 0;
+            uint32_t src_size = 0, replaced = 0, mt = 0, at = 0, gen = 0;
+            uint64_t free_before = 0, free_after = 0, total = 0;
+            int writable = 0, have_before, have_after, free_ok = 0;
+            if (plat_fs_stat(native, &src_dir, &src_size, &mt, &at) < 0 || src_dir) src_size = 0;
+            if (overwrite && plat_fs_exists(newn) &&
+                (plat_fs_stat(newn, &dst_dir, &replaced, &mt, &at) < 0 || dst_dir)) replaced = 0;
+            have_before = plat_fs_space(volume, &free_before, &total, &writable, &gen) == 0;
+            if (overwrite && plat_fs_exists(newn)) {
+                char bak[176];
+                char jpath[40];
+                if (preserve_dest(newn, bak, (int)sizeof(bak), jpath, (int)sizeof(jpath), err) < 0) return -1;
+                if (preserved_interrupted(err) < 0) return -1;
+                if (plat_fs_rename(native, newn) < 0)
+                    return release_preserved(newn, bak, jpath, 1, err, "rename failed; destination kept", "not_applied");
+                release_preserved(newn, bak, jpath, 0, err, "", "");
+            } else if (plat_fs_rename(native, newn) < 0) {
+                mcp_err_set(err, "IO_ERROR", "rename failed", 0, "unknown");
+                return -1;
+            }
+            have_after = plat_fs_space(volume, &free_after, &total, &writable, &gen) == 0;
+            if (have_before && have_after && free_after == free_before + replaced) free_ok = 1;
+            mcp_bump_revision();
+            mcp_write_ok_prefix(r);
+            mcp_puts(r, "{\"path\":");
+            mcp_put_json_str(r, newp);
+            mcp_puts(r, ",\"bytes\":");
+            mcp_put_u64s(r, src_size);
+            mcp_puts(r, ",\"replaced_bytes\":");
+            mcp_put_u64s(r, replaced);
+            mcp_puts(r, ",\"free_before\":");
+            if (have_before) mcp_put_u64s(r, free_before); else mcp_puts(r, "null");
+            mcp_puts(r, ",\"free_after\":");
+            if (have_after) mcp_put_u64s(r, free_after); else mcp_puts(r, "null");
+            if (!free_ok) mcp_puts(r, ",\"reason\":\"free space did not follow the rename\"");
+            mcp_putc(r, '}');
+            mcp_write_ok_suffix(r);
+            return 0;
+        }
+    }
+    if (strcmp(name, "fs_copy") == 0) {
+        char sv[8], sp[MCP_PATH_MAX], sn[160], dv[8], dp[MCP_PATH_MAX], dn[160];
+        int overwrite = 0;
+        char job[MCP_ID_MAX];
+        if (resolve(args, "src_volume", "src_path", sv, sp, sn, 0, err) < 0) return -1;
+        if (resolve(args, "dst_volume", "dst_path", dv, dp, dn, 1, err) < 0) return -1;
+        if (refuse_if_recording(err) < 0) return -1;
+        json_get_bool(args, "overwrite", &overwrite, 0, 0, err);
+        if (!overwrite && plat_fs_exists(dn)) {
+            mcp_err_set(err, "CONFLICT", "destination exists", 0, "not_applied");
+            return -1;
+        }
+        {
+            int is_dir = 0;
+            uint32_t size = 0, mt = 0, at = 0;
+            if (plat_fs_stat(sn, &is_dir, &size, &mt, &at) == 0 && !is_dir &&
+                need_space(dv, (uint64_t)size + 4096u, err) < 0) return -1;
+        }
+        if (overwrite && plat_fs_exists(dn)) {
+            char bak[176];
+            char jpath[40];
+            int is_dir = 0, dst_dir = 0;
+            uint32_t size = 0, oldsz = 0, mt = 0, at = 0, gen = 0;
+            uint64_t free_before = 0, free_after = 0, total = 0;
+            int writable = 0, have_before, have_after, free_ok = 0;
+            if (plat_fs_stat(sn, &is_dir, &size, &mt, &at) < 0 || is_dir) size = 0;
+            if (plat_fs_stat(dn, &dst_dir, &oldsz, &mt, &at) < 0 || dst_dir) oldsz = 0;
+            have_before = plat_fs_space(dv, &free_before, &total, &writable, &gen) == 0;
+            if (preserve_dest(dn, bak, (int)sizeof(bak), jpath, (int)sizeof(jpath), err) < 0) return -1;
+            if (preserved_interrupted(err) < 0) return -1;
+            if (plat_fs_copy(sn, dn) < 0 || !files_match(sn, dn))
+                return release_preserved(dn, bak, jpath, 1, err, "copy failed; destination kept", "not_applied");
+            release_preserved(dn, bak, jpath, 0, err, "", "");
+            have_after = plat_fs_space(dv, &free_after, &total, &writable, &gen) == 0;
+            if (have_before && have_after && free_after + size == free_before + oldsz) free_ok = 1;
+            mcp_bump_revision();
+            if (mcp_job_create("succeeded", dp, job) < 0) job[0] = 0;
+            mcp_write_ok_prefix(r);
+            mcp_puts(r, "{\"job_id\":");
+            mcp_put_job_id(r, job);
+            mcp_puts(r, ",\"state\":\"succeeded\",\"bytes\":");
+            mcp_put_u64s(r, size);
+            mcp_puts(r, ",\"replaced_bytes\":");
+            mcp_put_u64s(r, oldsz);
+            mcp_puts(r, ",\"free_before\":");
+            if (have_before) mcp_put_u64s(r, free_before); else mcp_puts(r, "null");
+            mcp_puts(r, ",\"free_after\":");
+            if (have_after) mcp_put_u64s(r, free_after); else mcp_puts(r, "null");
+            if (!free_ok) mcp_puts(r, ",\"reason\":\"destination free space did not follow the replaced copy\"");
+            mcp_putc(r, '}');
+            mcp_write_ok_suffix(r);
+            return 0;
+        }
+        {
+            int is_dir = 0;
+            uint32_t size = 0, mt = 0, at = 0, gen = 0;
+            uint64_t free_before = 0, free_after = 0, total = 0;
+            int writable = 0, have_before, have_after, free_ok = 0;
+            if (plat_fs_stat(sn, &is_dir, &size, &mt, &at) < 0 || is_dir) size = 0;
+            have_before = plat_fs_space(dv, &free_before, &total, &writable, &gen) == 0;
+            if (plat_fs_copy(sn, dn) < 0) {
+                mcp_err_set(err, "IO_ERROR", "copy failed", 0, "unknown");
+                return -1;
+            }
+            if (!files_match(sn, dn)) {
+                plat_fs_remove(dn);
+                mcp_err_set(err, "IO_ERROR", "copy verify failed", 0, "partially_applied");
+                return -1;
+            }
+            have_after = plat_fs_space(dv, &free_after, &total, &writable, &gen) == 0;
+            if (have_before && have_after && free_after + size == free_before) free_ok = 1;
+            mcp_bump_revision();
+            if (mcp_job_create("succeeded", dp, job) < 0) job[0] = 0;
+            mcp_write_ok_prefix(r);
+            mcp_puts(r, "{\"job_id\":");
+            mcp_put_job_id(r, job);
+            mcp_puts(r, ",\"state\":\"succeeded\",\"bytes\":");
+            mcp_put_u64s(r, size);
+            mcp_puts(r, ",\"free_before\":");
+            if (have_before) mcp_put_u64s(r, free_before); else mcp_puts(r, "null");
+            mcp_puts(r, ",\"free_after\":");
+            if (have_after) mcp_put_u64s(r, free_after); else mcp_puts(r, "null");
+            if (!free_ok) mcp_puts(r, ",\"reason\":\"destination free space did not fall by the copied size\"");
+            mcp_putc(r, '}');
+        }
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "fs_move") == 0) {
+        char sv[8], sp[MCP_PATH_MAX], sn[160], dv[8], dp[MCP_PATH_MAX], dn[160], expected[129];
+        int overwrite = 0;
+        char job[MCP_ID_MAX];
+        if (resolve(args, "src_volume", "src_path", sv, sp, sn, 1, err) < 0) return -1;
+        if (resolve(args, "dst_volume", "dst_path", dv, dp, dn, 1, err) < 0) return -1;
+        if (refuse_if_recording(err) < 0) return -1;
+        json_get_bool(args, "overwrite", &overwrite, 0, 0, err);
+        if (json_get_str(args, "expected_etag", expected, sizeof(expected), 1, err) < 0) return -1;
+        if (check_etag(sn, expected, err) < 0) return -1;
+        if (!overwrite && plat_fs_exists(dn)) {
+            mcp_err_set(err, "CONFLICT", "destination exists", 0, "not_applied");
+            return -1;
+        }
+        if (strcmp(sv, dv) != 0) {
+            int is_dir = 0;
+            uint32_t size = 0, mt = 0, at = 0;
+            if (plat_fs_stat(sn, &is_dir, &size, &mt, &at) == 0 && !is_dir &&
+                need_space(dv, (uint64_t)size + 4096u, err) < 0) return -1;
+        }
+        int same_volume = strcmp(sv, dv) == 0;
+        int src_dir = 0;
+        uint32_t move_size = 0, move_mt = 0, move_at = 0, move_gen = 0;
+        uint64_t src_before = 0, dst_before = 0, src_after = 0, dst_after = 0, move_total = 0;
+        int move_writable = 0, have_src_before = 0, have_dst_before = 0, have_src_after = 0, have_dst_after = 0, move_free_ok = 1;
+        uint32_t replaced = 0;
+        int dst_dir = 0;
+        if (plat_fs_stat(sn, &src_dir, &move_size, &move_mt, &move_at) < 0 || src_dir) move_size = 0;
+        if (overwrite && plat_fs_exists(dn) && (plat_fs_stat(dn, &dst_dir, &replaced, &move_mt, &move_at) < 0 || dst_dir)) replaced = 0;
+        have_src_before = plat_fs_space(sv, &src_before, &move_total, &move_writable, &move_gen) == 0;
+        if (same_volume) {
+            dst_before = src_before;
+            have_dst_before = have_src_before;
+        } else {
+            have_dst_before = plat_fs_space(dv, &dst_before, &move_total, &move_writable, &move_gen) == 0;
+        }
+        if (same_volume) {
+            if (overwrite && plat_fs_exists(dn)) {
+                char bak[176];
+                char jpath[40];
+                if (preserve_dest(dn, bak, (int)sizeof(bak), jpath, (int)sizeof(jpath), err) < 0) return -1;
+                if (preserved_interrupted(err) < 0) return -1;
+                if (plat_fs_rename(sn, dn) < 0)
+                    return release_preserved(dn, bak, jpath, 1, err, "move failed; destination kept", "not_applied");
+                release_preserved(dn, bak, jpath, 0, err, "", "");
+            } else if (plat_fs_rename(sn, dn) < 0) {
+                mcp_err_set(err, "IO_ERROR", "move failed", 0, "unknown");
+                return -1;
+            }
+        } else {
+            char bak[176];
+            char jpath[40];
+            int had_dst = overwrite && plat_fs_exists(dn);
+            jpath[0] = 0;
+            if (had_dst) {
+                if (preserve_dest(dn, bak, (int)sizeof(bak), jpath, (int)sizeof(jpath), err) < 0) return -1;
+                if (preserved_interrupted(err) < 0) return -1;
+            }
+            if (plat_fs_copy(sn, dn) < 0) {
+                if (had_dst) return release_preserved(dn, bak, jpath, 1, err, "cross-volume copy failed", "partially_applied");
+                mcp_err_set(err, "IO_ERROR", "cross-volume copy failed", 0, "partially_applied");
+                return -1;
+            }
+            if (!files_match(sn, dn)) {
+                if (had_dst) return release_preserved(dn, bak, jpath, 1, err, "cross-volume copy verify failed; source kept", "partially_applied");
+                plat_fs_remove(dn);
+                mcp_err_set(err, "IO_ERROR", "cross-volume copy verify failed; source kept", 0, "partially_applied");
+                return -1;
+            }
+            if (had_dst) release_preserved(dn, bak, jpath, 0, err, "", "");
+            if (plat_fs_remove(sn) < 0) {
+                mcp_err_set(err, "PARTIAL", "copied but source remains", 0, "partially_applied");
+                return -1;
+            }
+        }
+        have_src_after = plat_fs_space(sv, &src_after, &move_total, &move_writable, &move_gen) == 0;
+        if (same_volume) {
+            dst_after = src_after;
+            have_dst_after = have_src_after;
+        } else {
+            have_dst_after = plat_fs_space(dv, &dst_after, &move_total, &move_writable, &move_gen) == 0;
+        }
+        if (have_src_before && have_src_after && have_dst_before && have_dst_after) {
+            if (same_volume) move_free_ok = src_after == src_before + replaced;
+            else move_free_ok = src_after == src_before + move_size && dst_after + move_size == dst_before + replaced;
+        }
+        mcp_bump_revision();
+        if (mcp_job_create("succeeded", dp, job) < 0) job[0] = 0;
+        mcp_write_ok_prefix(r);
+        mcp_puts(r, "{\"job_id\":");
+        mcp_put_job_id(r, job);
+        mcp_puts(r, ",\"state\":\"succeeded\",\"bytes\":");
+        mcp_put_u64s(r, move_size);
+        mcp_puts(r, ",\"replaced_bytes\":");
+        mcp_put_u64s(r, replaced);
+        mcp_puts(r, ",\"same_volume\":");
+        mcp_puts(r, same_volume ? "true" : "false");
+        mcp_puts(r, ",\"src_free_before\":");
+        if (have_src_before) mcp_put_u64s(r, src_before); else mcp_puts(r, "null");
+        mcp_puts(r, ",\"src_free_after\":");
+        if (have_src_after) mcp_put_u64s(r, src_after); else mcp_puts(r, "null");
+        mcp_puts(r, ",\"dst_free_before\":");
+        if (have_dst_before) mcp_put_u64s(r, dst_before); else mcp_puts(r, "null");
+        mcp_puts(r, ",\"dst_free_after\":");
+        if (have_dst_after) mcp_put_u64s(r, dst_after); else mcp_puts(r, "null");
+        if (!move_free_ok) mcp_puts(r, ",\"reason\":\"free space did not follow the move\"");
+        mcp_putc(r, '}');
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "fs_delete") == 0) {
+        char expected[129];
+        int recursive = 0;
+        char job[MCP_ID_MAX];
+        int is_dir = 0;
+        uint32_t size = 0, mt = 0, at = 0;
+        if (resolve(args, "volume", "path", volume, logical, native, 1, err) < 0) return -1;
+        if (refuse_if_recording(err) < 0) return -1;
+        json_get_bool(args, "recursive", &recursive, 0, 0, err);
+        if (json_get_str(args, "expected_etag", expected, sizeof(expected), 1, err) < 0) return -1;
+        if (check_etag(native, expected, err) < 0) return -1;
+        if (plat_fs_stat(native, &is_dir, &size, &mt, &at) < 0) {
+            mcp_err_set(err, "NOT_FOUND", "path not found", 0, "not_applied");
+            return -1;
+        }
+        if (mcp_capture_busy) {
+            mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "filesystem mutation refused while capture is active", 0, "not_applied");
+            return -1;
+        }
+        if (is_dir && recursive) {
+            int confirm = 0;
+            json_get_bool(args, "confirm_plan", &confirm, 0, 0, err);
+            if (confirm) {
+                char names[16][64];
+                int child_dir = 0, n = 0, i, nested = 0;
+                uint32_t csz = 0, cmt = 0, bytes = 0;
+                char extra[64];
+                while (n < 16 && plat_fs_list(native, n, names[n], 64, &child_dir, &csz, &cmt) > 0) {
+                    if (child_dir) nested = 1;
+                    else {
+                        if (bytes + csz < bytes) {
+                            mcp_err_set(err, "OUT_OF_RANGE", "directory contents exceed the delete plan", 0, "not_applied");
+                            return -1;
+                        }
+                        bytes += csz;
+                    }
+                    n++;
+                }
+                if (plat_fs_list(native, n, extra, sizeof(extra), &child_dir, &csz, &cmt) > 0) {
+                    mcp_err_set(err, "OUT_OF_RANGE", "directory has more than 16 direct entries", 0, "not_applied");
+                    return -1;
+                }
+                if (nested) {
+                    mcp_err_set(err, "UNSUPPORTED", "a nested directory is not deleted by one plan", 0, "not_applied");
+                    return -1;
+                }
+                for (i = 0; i < n; i++) {
+                    char child[176];
+                    int k = 0;
+                    const char *p = native;
+                    while (*p && k + 1 < (int)sizeof(child)) child[k++] = *p++;
+                    if (k + 1 < (int)sizeof(child)) child[k++] = '/';
+                    p = names[i];
+                    while (*p && k + 1 < (int)sizeof(child)) child[k++] = *p++;
+                    child[k] = 0;
+                    if (*p || plat_fs_remove(child) < 0) {
+                        mcp_err_set(err, i ? "PARTIAL" : "IO_ERROR", "a listed file was not deleted", 0, i ? "partially_applied" : "not_applied");
+                        if (i) {
+                            mcp_out d;
+                            int k;
+                            mcp_out_init(&d, err->details, (int)sizeof(err->details));
+                            mcp_puts(&d, "{\"removed\":[");
+                            for (k = 0; k < i; k++) {
+                                if (k) mcp_putc(&d, ',');
+                                mcp_put_json_str(&d, names[k]);
+                            }
+                            mcp_puts(&d, "]}");
+                        }
+                        return -1;
+                    }
+                }
+                if (!plat_is_fake()) {
+                    mcp_err_set(err, n ? "PARTIAL" : "UNSUPPORTED", "files were removed; empty directory delete is not available through FIO_RemoveFile", 0, n ? "partially_applied" : "not_applied");
+                    if (n) {
+                        mcp_out d;
+                        int k;
+                        mcp_out_init(&d, err->details, (int)sizeof(err->details));
+                        mcp_puts(&d, "{\"removed\":[");
+                        for (k = 0; k < n; k++) {
+                            if (k) mcp_putc(&d, ',');
+                            mcp_put_json_str(&d, names[k]);
+                        }
+                        mcp_puts(&d, "]}");
+                    }
+                    return -1;
+                }
+                if (plat_fs_remove(native) < 0) {
+                    mcp_err_set(err, "PARTIAL", "files were removed; the directory remains", 0, "partially_applied");
+                    {
+                        mcp_out d;
+                        int k;
+                        mcp_out_init(&d, err->details, (int)sizeof(err->details));
+                        mcp_puts(&d, "{\"removed\":[");
+                        for (k = 0; k < n; k++) {
+                            if (k) mcp_putc(&d, ',');
+                            mcp_put_json_str(&d, names[k]);
+                        }
+                        mcp_puts(&d, "]}");
+                    }
+                    return -1;
+                }
+                mcp_bump_revision();
+                if (mcp_job_create("succeeded", logical, job) < 0) job[0] = 0;
+                mcp_write_ok_prefix(r);
+                mcp_puts(r, "{\"job_id\":");
+                mcp_put_job_id(r, job);
+                mcp_puts(r, ",\"state\":\"succeeded\",\"affected\":");
+                mcp_put_i32(r, n + 1);
+                mcp_puts(r, ",\"bytes\":");
+                mcp_put_u64s(r, bytes);
+                mcp_puts(r, ",\"directory_removed\":true}");
+                mcp_write_ok_suffix(r);
+                return 0;
+            }
+            {
+            char nm[64];
+            int child_dir = 0, li = 0, first = 1;
+            uint32_t csz = 0, cmt = 0;
+            mcp_err_set(err, "APPROVAL_REQUIRED", "recursive delete requires confirm_plan", 0, "not_applied");
+            {
+                mcp_out plan;
+                plan.buf = err->details;
+                plan.cap = (int)sizeof(err->details);
+                plan.len = 0;
+                plan.err = 0;
+                mcp_puts(&plan, "{\"plan\":[");
+                while (li < 16 && plat_fs_list(native, li, nm, sizeof(nm), &child_dir, &csz, &cmt) > 0) {
+                    if (!first) mcp_putc(&plan, ',');
+                    first = 0;
+                    mcp_put_json_str(&plan, nm);
+                    li++;
+                }
+                mcp_puts(&plan, "]}");
+            }
+            return -1;
+            }
+        }
+        if (is_dir) {
+            char nm[64];
+            int child_dir = 0;
+            uint32_t csz = 0, cmt = 0;
+            if (plat_fs_list(native, 0, nm, sizeof(nm), &child_dir, &csz, &cmt) > 0) {
+                mcp_err_set(err, "CONFLICT", "directory is not empty", 0, "not_applied");
+                return -1;
+            }
+        }
+        if (is_dir && !plat_is_fake()) {
+            mcp_err_set(err, "UNSUPPORTED", "empty directory delete is not available through FIO_RemoveFile", 0, "not_applied");
+            return -1;
+        }
+        {
+            uint64_t free_before = 0, free_after = 0, total = 0;
+            int writable = 0, have_free_before, have_free_after, free_ok = 0;
+            uint32_t generation = 0;
+            have_free_before = plat_fs_space(volume, &free_before, &total, &writable, &generation) == 0;
+            if (plat_fs_remove(native) < 0) {
+                mcp_err_set(err, "IO_ERROR", "delete failed", 0, "unknown");
+                return -1;
+            }
+            have_free_after = plat_fs_space(volume, &free_after, &total, &writable, &generation) == 0;
+            if (!is_dir && have_free_before && have_free_after && free_after == free_before + size) free_ok = 1;
+            mcp_bump_revision();
+            if (mcp_job_create("succeeded", logical, job) < 0) job[0] = 0;
+            mcp_write_ok_prefix(r);
+            mcp_puts(r, "{\"job_id\":");
+            mcp_put_job_id(r, job);
+            mcp_puts(r, ",\"state\":\"succeeded\",\"affected\":1,\"bytes\":");
+            if (is_dir) mcp_puts(r, "null"); else mcp_put_u64s(r, size);
+            mcp_puts(r, ",\"free_before\":");
+            if (have_free_before) mcp_put_u64s(r, free_before); else mcp_puts(r, "null");
+            mcp_puts(r, ",\"free_after\":");
+            if (have_free_after) mcp_put_u64s(r, free_after); else mcp_puts(r, "null");
+            if (!is_dir && !free_ok) mcp_puts(r, ",\"reason\":\"card free space did not rise by the deleted size\"");
+            mcp_putc(r, '}');
+        }
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "fs_hash") == 0) {
+        char alg[16], expected[129], hex[65], job[MCP_ID_MAX];
+        uint32_t size = 0;
+        if (resolve(args, "volume", "path", volume, logical, native, 0, err) < 0) return -1;
+        json_get_str(args, "algorithm", alg, sizeof(alg), 1, err);
+        if (json_get_str(args, "expected_etag", expected, sizeof(expected), 0, err) < 0) return -1;
+        if (check_etag(native, expected, err) < 0) return -1;
+        if (hash_file(native, hex, &size, err) < 0) return -1;
+        if (mcp_job_create("succeeded", hex, job) < 0) job[0] = 0;
+        mcp_write_ok_prefix(r);
+        mcp_puts(r, "{\"job_id\":");
+        mcp_put_job_id(r, job);
+        mcp_puts(r, ",\"state\":\"succeeded\",\"digest\":");
+        mcp_put_json_str(r, hex);
+        mcp_puts(r, ",\"size\":");
+        mcp_put_u64s(r, size);
+        mcp_putc(r, '}');
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "fs_transfer_close") == 0) {
+        char id[MCP_ID_MAX];
+        mcp_handle *h;
+        if (json_get_str(args, "object_id", id, sizeof(id), 1, err) < 0) return -1;
+        h = mcp_handle_find_str(id);
+        if (!h) {
+            mcp_err_set(err, "STALE_HANDLE", "object not found", 0, "not_applied");
+            return -1;
+        }
+        if (h->kind != 1 && h->kind != 4 && h->kind != 5) {
+            mcp_err_set(err, "INVALID_ARGUMENT", "object_id is not a read handle", 0, "not_applied");
+            return -1;
+        }
+        {
+            uint32_t released = 0, mt = 0, at = 0, gen = 0;
+            uint64_t free_before = 0, free_after = 0, total = 0;
+            int isd = 0, writable = 0, have_before = 0, have_after = 0, free_ok = 0;
+            char vol[4];
+            vol[0] = 0;
+            strncpy(vol, h->volume, sizeof(vol) - 1);
+            vol[sizeof(vol) - 1] = 0;
+            if (h->stage_path[0] && plat_fs_stat(h->stage_path, &isd, &released, &mt, &at) == 0 && isd)
+                released = 0;
+            have_before = plat_fs_space(vol, &free_before, &total, &writable, &gen) == 0;
+            mcp_handle_release(h);
+            have_after = plat_fs_space(vol, &free_after, &total, &writable, &gen) == 0;
+            if (have_before && have_after && free_after == free_before + released) free_ok = 1;
+            mcp_write_ok_prefix(r);
+            mcp_puts(r, "{\"closed\":true,\"bytes_released\":");
+            mcp_put_u64s(r, released);
+            mcp_puts(r, ",\"free_before\":");
+            if (have_before) mcp_put_u64s(r, free_before); else mcp_puts(r, "null");
+            mcp_puts(r, ",\"free_after\":");
+            if (have_after) mcp_put_u64s(r, free_after); else mcp_puts(r, "null");
+            if (!free_ok) mcp_puts(r, ",\"reason\":\"card free space did not rise by the released snapshot\"");
+            mcp_putc(r, '}');
+            mcp_write_ok_suffix(r);
+            return 0;
+        }
+    }
+    mcp_err_set(err, "UNSUPPORTED", "unknown filesystem tool", 0, "not_applied");
+    return -1;
+}
