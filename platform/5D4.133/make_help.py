@@ -19,24 +19,25 @@ pages = [
         "With a 25 fps source, 12.5 fps saves alternate frames. This halves the number of frames written per second.",
         "Record a short test. Check playback and frame timing on a computer before recording a long take.",
     ]),
-    ("RAW card|Canon video|Write while recording", "Choosing a card", [
+    ("RAW card|Canon video|Write while recording|Time left", "Choosing a card", [
         "Other card sends the MLV to RAW4K on the card Canon is not using. Check both cards for free space.",
-        "Write while recording sends frames to the card during the take. A slow card can fill the frame buffers.",
+        "Time left estimates minutes and seconds for 1080p RAW-only takes. Scene detail and noise change file sizes.",
         "For 1080p on the same card, turn Canon video off to avoid writing both files at once.",
     ]),
     ("1080p format|Sound|Spare memory|Frame buffers", "1080p recording", [
-        "14-bit keeps full precision. Navy uses experimental tables at reduced 12-bit or 10-bit precision.",
+        "14-bit keeps full precision. 12-bit and 10-bit reduce precision. All three use Canon tables.",
         "Sound records 48 kHz mono audio in the lossless 1080p modes. Check a test clip for audio.",
         "Spare memory can add frame buffers. More buffers absorb brief delays but cannot increase card speed.",
     ]),
-    ("Histogram|Waveform|Global Draw|Zebras", "Checking exposure", [
-        "In Photo Live View, bright clipped areas can help estimate the RAW white level. Without a clear signal the camera port uses its default.",
-        "The Live View estimate applies to the preview. Check the captured RAW file separately when highlights matter.",
+    ("Histogram|Waveform|Global Draw|Zebras|LCD aid|Peak threshold|False color low|False color high|Shutter angle|RAW histogram", "Checking exposure", [
+        "Global Draw in idle 1080p25 LCD view shows focus detail in a center crop or false color over the luma range.",
+        "Shutter angle uses rounded shutter speed. Preview colors reflect processed brightness.",
+        "All RAW modes. Guide shows stops to clipping and blue dots near black. Packed RAW uses nominal levels. 0.1% ignores five peaks per plane.",
     ]),
-    ("Debug|Image buffers|Save RAW video status|Modules", "Collecting diagnostics", [
+    ("Debug|Image buffers|Save RAW video status|Modules|Log settings", "Collecting diagnostics", [
         "After an unexpected stop, use Save RAW video status. Keep RAWVIDEO.TXT with your notes about the mode, frame rate and cards.",
         "Image buffers helps identify the current image layout. Note whether you were in Photo or Movie Live View.",
-        "When testing modules, change one setting at a time so that you can reproduce the result.",
+        "Log settings saves sampled 1080p RAW exposure and mode changes to RAW4K.LOG after recording.",
     ]),
 ]
 
