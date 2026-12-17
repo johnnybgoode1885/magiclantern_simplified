@@ -37,7 +37,9 @@
  *
  * On pure XIMR cameras it uses XIMR functions to setup Ximr Context
  */
+#ifndef CONFIG_5D4
 extern void      refreshVrmsSurface();
+#endif
 extern uint32_t  display_refresh_needed;
 
 /**

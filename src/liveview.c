@@ -12,7 +12,7 @@
 #include "dialog.h"
 #include "config.h"
 
-extern thunk LiveViewApp_handler;
+extern canon_dialog_fn LiveViewApp_handler;
 extern thunk LiveViewApp_handler_end;
 extern thunk LiveViewApp_handler_BL_JudgeBottomInfoDispTimerState;
 
