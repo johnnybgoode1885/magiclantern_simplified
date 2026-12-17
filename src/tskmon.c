@@ -21,6 +21,51 @@ static uint32_t volatile tskmon_trace_writepos = 0;
 static uint32_t volatile tskmon_trace_readpos = 0;
 #endif /* CONFIG_TSKMON_TRACE */
 
+#ifdef CONFIG_5D4
+#include "rawbench_cpu.h"
+static struct rawbench_cpu raw_cpu;
+
+/* Optional ML symbol. Commands 0/1/2 register writer/capture/encoder,
+ * command 3 freezes counters for the writer after both workers exit. */
+static void rawbench_cpu_v1(unsigned command, unsigned *out)
+{
+    unsigned flags=cli();
+    unsigned id=get_current_task_id();
+    if (command==0)
+    {
+        raw_cpu=(struct rawbench_cpu){ .running=1, .previous=id, .last=GET_DIGIC_TIMER() };
+    }
+    if (command<3 && raw_cpu.running)
+    {
+        raw_cpu.ids[command]=id;
+        raw_cpu.registered |= 1u<<command;
+    }
+    if (command==3 && raw_cpu.running && out)
+    {
+        rawbench_switch(&raw_cpu,id,GET_DIGIC_TIMER());
+        raw_cpu.running=0;
+        for (int i=0;i<4;i++)
+        {
+            out[i]=raw_cpu.elapsed[i];
+            out[i+4]=raw_cpu.switches[i];
+        }
+    }
+    sei(flags);
+}
+
+static ml_cbr_action rawbench_connect(const char *event, void *data)
+{
+    if (data) *(void (**)(unsigned,unsigned *))data = rawbench_cpu_v1;
+    return ML_CBR_STOP;
+}
+
+static void rawbench_register(void *unused)
+{
+    ml_register_cbr("rawbench_cpu_v1", rawbench_connect, 0);
+}
+INIT_FUNC("rawbench",rawbench_register);
+#endif
+
 static struct task *tskmon_last_task = NULL;
 static uint32_t tskmon_last_timer_val = 0;
 static uint32_t tskmon_active_time = 0;
@@ -367,6 +412,10 @@ null_pointer_check()
 void __attribute__((optimize("-fno-delete-null-pointer-checks")))
 tskmon_task_dispatch(struct task * next_task)
 {
+#ifdef CONFIG_5D4
+    if (raw_cpu.running)
+        rawbench_switch(&raw_cpu,next_task->taskId,GET_DIGIC_TIMER());
+#endif
     if (RECORDING_RAW)
     {
         /* we need full speed; these checks might cause a small performance hit */

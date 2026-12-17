@@ -37,11 +37,15 @@ endif
 # Standalone source distributions still check the pinned stub inventory.
 RESEARCH_5D4 ?=
 VIEWER_DIR = $(MODULES_DIR)/dev_tools/edmac_5d4
+RAWBENCH_DIR = $(MODULES_DIR)/rawbench
 ENABLED_MODULES = adv_int arkanoid bench edmac file_man filmlook lua mfconf mlv_lite
 zip_contents:: | $(BUILD_DIR)
 	# Remove stale copies from incremental builds. Neither has a 5D4 backend.
 	rm -f $(ZIP_MODULES_DIR)/crop_rec.mo $(ZIP_MODULES_DIR)/dual_iso.mo
 	$(MAKE) -C $(VIEWER_DIR)
+	$(MAKE) -C $(RAWBENCH_DIR)
+	$(CP) $(RAWBENCH_DIR)/build/rawbench.mo $(CAM_MODULES_DIR)/
+	$(CP) $(RAWBENCH_DIR)/build/rawbench.mo $(ZIP_MODULES_DIR)/
 	$(PYTHON3) check_analysis.py $(filter %.o,$(ML_OBJS) $(ML_REBOOT_OBJ))
 	$(CP) $(VIEWER_DIR)/build/edmac.mo $(CAM_MODULES_DIR)/
 	$(CP) $(VIEWER_DIR)/build/edmac.mo $(ZIP_MODULES_DIR)/
@@ -50,4 +54,6 @@ zip_contents:: | $(BUILD_DIR)
 	    rm -f $(ZIP_MODULES_DIR)/$$mod.hid && \
 	    touch $(ZIP_DIR)/ML/SETTINGS/$$mod.en || exit 1; \
 	done
+	$(PYTHON3) -B check_recording.py
+	$(PYTHON3) -B check_rawbench.py $(BUILD_DIR)/rawbench.json
 	$(PYTHON3) check_foundation.py $(RESEARCH_5D4)
