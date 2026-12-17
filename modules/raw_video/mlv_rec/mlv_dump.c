@@ -22,6 +22,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <stdarg.h>
 #include <string.h>
@@ -457,6 +458,72 @@ uint32_t file_set_pos(FILE *stream, uint64_t offset, int whence)
 #endif
 }
 
+
+/* AUDF payload lengths can change at ring wraps and at the end of a take.
+ * Stream the ordered prefix. For a reordered/split MLV keep only locations
+ * until the frame order is known, never an entire clip's PCM in memory. */
+struct wav_frame
+{
+    FILE *input;
+    uint64_t offset;
+    uint64_t timestamp;
+    uint32_t number;
+    uint32_t bytes;
+};
+
+struct wav_stream
+{
+    uint32_t next;
+    uint32_t size;
+    uint64_t timestamp;
+    struct wav_frame *pending;
+    size_t count, capacity;
+};
+
+static int wav_compare(const void *a, const void *b)
+{
+    const struct wav_frame *x = a, *y = b;
+    return (x->number > y->number) - (x->number < y->number);
+}
+
+static int wav_defer(struct wav_stream *wav, struct wav_frame frame)
+{
+    if (wav->count == wav->capacity)
+    {
+        if (wav->capacity > SIZE_MAX / sizeof(frame) / 2) return ERR_MALLOC;
+        size_t capacity = wav->capacity ? 2 * wav->capacity : 64;
+        void *pending = realloc(wav->pending, capacity * sizeof(frame));
+        if (!pending) return ERR_MALLOC;
+        wav->pending = pending;
+        wav->capacity = capacity;
+    }
+    wav->pending[wav->count++] = frame;
+    return ERR_OK;
+}
+
+static int wav_append(struct wav_stream *wav, FILE *out, struct wav_frame frame, const void *pcm)
+{
+    if (frame.number != wav->next)
+    {
+        print_msg(MSG_ERROR, "AUDF: expected frame %u, got %u. Keeping contiguous WAV prefix only.\n",
+                  wav->next, frame.number);
+        return ERR_FILE;
+    }
+    if (frame.timestamp < wav->timestamp)
+        print_msg(MSG_ERROR, "AUDF: timestamp moved backwards at frame %u, using frame order.\n", frame.number);
+    uint64_t size = (uint64_t)wav->size + frame.bytes;
+    if (size + (size & 1) + sizeof(struct wav_header) - 8 > UINT32_MAX)
+    {
+        print_msg(MSG_ERROR, "AUDF: audio exceeds RIFF size limit.\n");
+        return ERR_FILE;
+    }
+    if (fwrite(pcm, 1, frame.bytes, out) != frame.bytes)
+        return ERR_FILE;
+    wav->size += frame.bytes;
+    wav->next++;
+    wav->timestamp = frame.timestamp;
+    return ERR_OK;
+}
 
 /* this structure is used to build the mlv_xref_t table */
 typedef struct
@@ -1336,15 +1403,6 @@ int main (int argc, char *argv[])
         AUTOPSY_DUMP_ASCII = 2
     };
 
-    /* return/status codes for block handler functions */
-    typedef enum 
-    {
-        PROCESS_MISSING,
-        PROCESS_OK,
-        PROCESS_SKIP,
-        PROCESS_ERROR
-    } process_result_e;
-    
     int autopsy_mode = AUTOPSY_OFF;
     int autopsy_content = AUTOPSY_BLOCK;
     int autopsy_block = 0;
@@ -1964,8 +2022,9 @@ int main (int argc, char *argv[])
     int in_file_count = 0;
     int in_file_num = 0;
 
-    uint32_t wav_data_size = 0; /* WAV format supports only 32-bit size */
-    uint32_t wav_header_size = 0;
+    struct wav_stream wav = {0};
+    int wav_error = ERR_OK;
+    int index_error = ERR_OK;
 
     /* this is for our generated XREF table */
     frame_xref_t *frame_xref_table = NULL;
@@ -2091,10 +2150,16 @@ read_headers:
             if(in_file_num >= in_file_count)
             {
                 print_msg(MSG_ERROR, "Index points to non-existent file #%d (delete the .IDX file or start with -x)\n", in_file_num);
-                return ERR_FILE;
+                index_error = ERR_FILE;
+                goto abort;
             }
             in_file = in_files[in_file_num];
-            file_set_pos(in_file, position, SEEK_SET);
+            if (file_set_pos(in_file, position, SEEK_SET))
+            {
+                print_msg(MSG_ERROR, "Failed to seek to indexed block\n");
+                index_error = ERR_FILE;
+                goto abort;
+            }
         }
 
         position = file_get_pos(in_file);
@@ -2105,7 +2170,8 @@ read_headers:
             
             if(block_xref)
             {
-                print_msg(MSG_INFO, "Reached EOF of chunk %d/%d after %i blocks total. This should never happen or your index file is wrong.\n", in_file_num, in_file_count, blocks_processed);
+                index_error = ERR_FILE;
+                print_msg(MSG_ERROR, "Reached EOF of chunk %d/%d after %i blocks total. This should never happen or your index file is wrong.\n", in_file_num, in_file_count, blocks_processed);
                 break;
             }
             print_msg(MSG_INFO, "Reached end of chunk %d/%d after %i blocks\n", in_file_num + 1, in_file_count, blocks_processed);
@@ -2125,6 +2191,8 @@ read_headers:
             goto read_headers;
         }
 
+        int audio_block = !memcmp(mlv_block->blockType, "AUDF", 4) ||
+                          !memcmp(mlv_block->blockType, "WAVI", 4);
         /* unexpected block header size? */
         if(mlv_block->blockSize < sizeof(mlv_hdr_t) || mlv_block->blockSize > 50 * 1024 * 1024)
         {
@@ -2135,6 +2203,7 @@ read_headers:
             }
             else
             {
+                if (audio_block && !no_audio) wav_error = ERR_FILE;
                 print_msg(MSG_ERROR, "Invalid block size at position 0x%08" PRIx64 "\n", position);
                 goto abort;
             }
@@ -2158,6 +2227,7 @@ read_headers:
         
         if(fread(mlv_block, mlv_block->blockSize, 1, in_file) != 1)
         {
+            if (audio_block && !no_audio) wav_error = ERR_FILE;
             print_msg(MSG_ERROR, "Invalid block size of 0x%08X at position 0x%08" PRIx64 ", file ended prematurely\n", mlv_block->blockSize, position);
             goto abort;
         }
@@ -2759,6 +2829,12 @@ read_headers:
 
             if(!memcmp(mlv_block->blockType, "AUDF", 4) && !no_audio)
             {
+                if (mlv_block->blockSize < sizeof(mlv_audf_hdr_t))
+                {
+                    print_msg(MSG_ERROR, "AUDF: short header\n");
+                    wav_error = ERR_FILE;
+                    goto abort;
+                }
                 mlv_audf_hdr_t block_hdr = *(mlv_audf_hdr_t *)mlv_block;
 
                 lua_handle_hdr(lua_state, mlv_block->blockType, &block_hdr, sizeof(block_hdr));
@@ -2768,35 +2844,26 @@ read_headers:
                     print_msg(MSG_INFO, "   Space: %d\n", block_hdr.frameSpace);
                 }
                 
-                if(block_hdr.frameSpace > block_hdr.blockSize - sizeof(mlv_vidf_hdr_t))
+                if (block_hdr.blockSize < sizeof(block_hdr) || block_hdr.blockSize > mlv_block->blockSize ||
+                    block_hdr.frameSpace > block_hdr.blockSize - sizeof(block_hdr))
                 {
-                    print_msg(MSG_ERROR, "AUDF: Frame space is larger than block size. Skipping\n");
-                    return PROCESS_SKIP;
+                    print_msg(MSG_ERROR, "AUDF: invalid block size or frame space\n");
+                    wav_error = ERR_FILE;
+                    goto abort;
                 }
 
-                int frame_size = block_hdr.blockSize - sizeof(mlv_audf_hdr_t) - block_hdr.frameSpace;
-                void *payload = BYTE_OFFSET(mlv_block, sizeof(mlv_audf_hdr_t) + block_hdr.frameSpace);
-                
-                /* only write WAV if the WAVI header created a file */
-                if(out_file_wav)
+                if (output_filename && !extract_block)
                 {
-                    if(!wavi_info.timestamp)
-                    {
-                        print_msg(MSG_ERROR, "AUDF: Received AUDF without WAVI, the .wav file might be corrupt\n");
-                    }
-                    
-                    /* assume block size is uniform, this allows random access */
-                    file_set_pos(out_file_wav, wav_header_size + frame_size * block_hdr.frameNumber, SEEK_SET);
-                    
-                    if(fwrite(payload, frame_size, 1, out_file_wav) != 1)
-                    {
-                        print_msg(MSG_ERROR, "AUDF: Failed writing into .WAV file\n");
-                        return PROCESS_ERROR;
-                    }
-                
-                    wav_data_size += frame_size;
+                    uint32_t start = sizeof(block_hdr) + block_hdr.frameSpace;
+                    struct wav_frame frame = {in_file, position + start, block_hdr.timestamp,
+                                              block_hdr.frameNumber, block_hdr.blockSize - start};
+                    if (out_file_wav && frame.number == wav.next)
+                        wav_error = wav_append(&wav, out_file_wav, frame, BYTE_OFFSET(mlv_block, start));
+                    else
+                        wav_error = wav_defer(&wav, frame);
+                    if (wav_error) goto abort;
                 }
-                
+
                 audf_frames_processed++;
             }
             else if(!memcmp(mlv_block->blockType, "VIDF", 4))
@@ -3974,6 +4041,12 @@ read_headers:
             }            
             else if(!memcmp(mlv_block->blockType, "WAVI", 4) && !no_audio)
             {
+                if (mlv_block->blockSize < sizeof(mlv_wavi_hdr_t))
+                {
+                    print_msg(MSG_ERROR, "WAVI: short header\n");
+                    wav_error = ERR_FILE;
+                    goto abort;
+                }
                 mlv_wavi_hdr_t block_hdr = *(mlv_wavi_hdr_t *)mlv_block;
 
                 if(verbose)
@@ -3987,25 +4060,41 @@ read_headers:
                     print_msg(MSG_INFO, "      bitsPerSample    %d\n", block_hdr.bitsPerSample);
                 }
 
+                /* Repeated WAVI headers in split clips must describe the same stream. */
+                if (out_file_wav && (block_hdr.format != wavi_info.format ||
+                    block_hdr.channels != wavi_info.channels ||
+                    block_hdr.samplingRate != wavi_info.samplingRate ||
+                    block_hdr.bytesPerSecond != wavi_info.bytesPerSecond ||
+                    block_hdr.blockAlign != wavi_info.blockAlign ||
+                    block_hdr.bitsPerSample != wavi_info.bitsPerSample))
+                {
+                    print_msg(MSG_ERROR, "WAVI: format changed within clip\n");
+                    wav_error = ERR_FILE;
+                    goto abort;
+                }
                 memcpy(&wavi_info, &block_hdr, sizeof(mlv_wavi_hdr_t));
 
                 if(output_filename && out_file_wav == NULL && !extract_block)
                 {
-                    size_t name_len = strlen(output_filename) + 5;  // + .wav\0
-                    char* wav_file_name = malloc(name_len);
-                    strncpy(wav_file_name, output_filename, name_len);
-                    char *uline = strrchr(wav_file_name, '_');
-                    if(uline)
+                    /* Only the trailing DNG frame separator belongs to the exporter. */
+                    size_t name_len = strlen(output_filename);
+                    if (dng_output && name_len && output_filename[name_len - 1] == '_')
+                        name_len--;
+                    char *wav_file_name = malloc(name_len + sizeof(".wav"));
+                    if (!wav_file_name)
                     {
-                        *uline = '\000';
+                        wav_error = ERR_MALLOC;
+                        goto abort;
                     }
-                    strcat(wav_file_name, ".wav");
+                    memcpy(wav_file_name, output_filename, name_len);
+                    memcpy(wav_file_name + name_len, ".wav", sizeof(".wav"));
                     out_file_wav = fopen(wav_file_name, "wb");
                     free(wav_file_name);
                     
                     if(!out_file_wav)
                     {
                         print_msg(MSG_ERROR, "Failed writing into audio output file\n");
+                        wav_error = ERR_FILE;
                         goto abort;
                     }
 
@@ -4013,7 +4102,7 @@ read_headers:
                     struct wav_header wav_hdr =
                     {
                         .RIFF = "RIFF",
-                        .file_size = 0x504D4554, // for now it's "TEMP", should be (uint32_t)(wav_data_size + wav_header_size - 8), gonna be patched later
+                        .file_size = 0, /* patched after the last AUDF */
                         .WAVE = "WAVE",
                         .bext_id = "bext",
                         .bext_size = sizeof(struct wav_bext),
@@ -4026,10 +4115,10 @@ read_headers:
                         .num_channels = wavi_info.channels,
                         .sample_rate = wavi_info.samplingRate,
                         .byte_rate = wavi_info.bytesPerSecond,
-                        .block_align = 4,
+                        .block_align = wavi_info.blockAlign,
                         .bits_per_sample = wavi_info.bitsPerSample,
                         .data = "data",
-                        .subchunk2_size = 0x504D4554, // for now it's "TEMP", should be (uint32_t)(wav_data_size), gonna be patched later
+                        .subchunk2_size = 0, /* actual PCM bytes */
                     };
 
                     char temp[64];
@@ -4055,12 +4144,9 @@ read_headers:
                     if((fwrite(&wav_hdr, sizeof(struct wav_header), 1, out_file_wav)) != 1)
                     {
                         print_msg(MSG_ERROR, "Failed writing into .WAV file\n");
+                        wav_error = ERR_FILE;
                         goto abort;
                     }
-                    
-                    /* init WAV data size, will be grow later block by block (AUDF) */
-                    wav_data_size = 0;
-                    wav_header_size = file_get_pos(out_file_wav); /* same as sizeof(struct wav_header) */
                 }
             }
             else if(!memcmp(mlv_block->blockType, "DISO", 4))
@@ -4138,6 +4224,26 @@ skip_block:
     while(!feof(in_file));
 
 abort:
+
+    if (wav.count && !wav_error)
+    {
+        if (!out_file_wav || !mlv_block)
+        {
+            print_msg(MSG_ERROR, "AUDF: missing WAVI or unavailable block buffer\n");
+            wav_error = ERR_FILE;
+        }
+        qsort(wav.pending, wav.count, sizeof(*wav.pending), wav_compare);
+        for (size_t i = 0; i < wav.count && !wav_error; i++)
+        {
+            struct wav_frame frame = wav.pending[i];
+            if (file_set_pos(frame.input, frame.offset, SEEK_SET) ||
+                fread(mlv_block, 1, frame.bytes, frame.input) != frame.bytes)
+                wav_error = ERR_FILE;
+            else
+                wav_error = wav_append(&wav, out_file_wav, frame, mlv_block);
+        }
+    }
+    free(wav.pending);
 
     /* free block buffer */
     if(mlv_block)
@@ -4343,22 +4449,17 @@ abort:
 
     if(out_file_wav)
     {
-        /* Patch the WAV size fields */
-        uint32_t tmp_uint32 = wav_data_size + wav_header_size - 8; /* minus 8 = RIFF + (file size field 4 bytes) */
-        file_set_pos(out_file_wav, 4, SEEK_SET);
-        if(fwrite(&tmp_uint32, 4, 1, out_file_wav) != 1)
-        {
-            print_msg(MSG_ERROR, "Failed writing into .WAV file\n");
-        }
-
-        tmp_uint32 = wav_data_size; /* data size */
-        file_set_pos(out_file_wav, 1686, SEEK_SET);
-        if(fwrite(&tmp_uint32, 4, 1, out_file_wav) != 1)
-        {
-            print_msg(MSG_ERROR, "Failed writing into .WAV file\n");
-        }
-        fclose(out_file_wav);
+        /* RIFF chunks are word padded. Exclude this byte from the PCM length. */
+        if ((wav.size & 1) && fputc(0, out_file_wav) == EOF) wav_error = ERR_FILE;
+        uint32_t riff_size = wav.size + (wav.size & 1) + sizeof(struct wav_header) - 8;
+        if (file_set_pos(out_file_wav, offsetof(struct wav_header, file_size), SEEK_SET) ||
+            fwrite(&riff_size, sizeof(riff_size), 1, out_file_wav) != 1 ||
+            file_set_pos(out_file_wav, offsetof(struct wav_header, subchunk2_size), SEEK_SET) ||
+            fwrite(&wav.size, sizeof(wav.size), 1, out_file_wav) != 1)
+            wav_error = ERR_FILE;
+        if (fclose(out_file_wav)) wav_error = ERR_FILE;
     }
+    if (wav_error) print_msg(MSG_ERROR, "WAV export incomplete\n");
 
     if(dng_output)
     {
@@ -4376,6 +4477,6 @@ abort:
     print_msg(MSG_INFO, "Done\n");
     print_msg(MSG_INFO, "\n");
 
-    return ERR_OK;
+    return wav_error ? wav_error : index_error;
 }
 
