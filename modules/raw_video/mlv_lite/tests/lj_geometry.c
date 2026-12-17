@@ -15,6 +15,9 @@ int main(int argc, char **argv)
     assert(lj_window_for(-1) == lj_windows);
     assert(lj_window_for(LJ_WINDOW_COUNT) == lj_windows);
     assert(LJ_CAPTURE_PITCH == 3934);
+    assert(!(LJ_INPUT_STRIDE & 4095));
+    assert(LJ_INPUT_STRIDE >= LJ_CAPTURE_BYTES + 65536);
+    assert(7u * LJ_INPUT_STRIDE + 0x12000u + 0xc0000u + (16u<<20) <= 0x3458000u);
     for (int i = 0; i < LJ_WINDOW_COUNT; i++)
     {
         const struct lj_window *w = lj_window_for(i);

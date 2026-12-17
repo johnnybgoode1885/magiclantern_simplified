@@ -9,24 +9,24 @@ import tempfile
 import numpy as np
 
 
-def frames(path):
+def frames(path, *, numbered=False):
     with path.open('rb') as movie:
         while header := movie.read(8):
             tag, size = struct.unpack('<4sI', header)
             assert size >= 8
             if tag == b'VIDF':
                 assert size >= 32
-                pad = struct.unpack_from('<I', movie.read(24), 20)[0]
+                number, pad = struct.unpack_from('<I8xI', movie.read(24), 8)
                 assert pad < size - 32
                 movie.seek(pad, 1)
                 payload = movie.read(size - 32 - pad)
                 assert len(payload) == size - 32 - pad
-                yield payload
+                yield (number, payload) if numbered else payload
             else:
                 movie.seek(size - 8, 1)
 
 
-def decode(lib, payload):
+def decode(lib, payload, raster=(1920, 1080)):
     handle = c.c_void_p()
     args = [c.c_int() for _ in range(4)]
     error = lib.lj92_open(c.byref(handle), payload, len(payload), *map(c.byref, args))
@@ -34,8 +34,9 @@ def decode(lib, payload):
         raise ValueError(f'lj92_open returned {error}')
     try:
         x, y, bits, channels = (arg.value for arg in args)
-        assert x*y*channels == 1920*1080 and bits == 14
-        image = np.empty((1080, 1920), '<u2')
+        width, height = raster
+        assert (x*channels, y, bits) == (width, height, 14)
+        image = np.empty((height, width), '<u2')
         error = lib.lj92_decode(handle, c.c_void_p(image.ctypes.data), image.size, 0, None, 0)
         if error:
             raise ValueError(f'lj92_decode returned {error}')
