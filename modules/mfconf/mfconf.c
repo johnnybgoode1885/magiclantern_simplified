@@ -13,6 +13,7 @@
  */
 
 #include "dryos.h"
+#include <arm-mcr.h>
 #include "module.h"
 #include "menu.h"
 #include "config.h"
@@ -22,6 +23,7 @@
 #include "propvalues.h"
 #include "zebra.h"
 #include "vram.h"
+#include "timer.h"
 #include "focus_state.h"
 
 extern bool get_halfshutter_pressed();
@@ -42,6 +44,7 @@ static int frozen_count;
 static unsigned int last_hash;
 static int drawn;               /* something of ours is on screen */
 static int drawn_box_size = -1;
+static int focus_grid=4, drawn_grid=4, measured_size=-1;
 
 #define FROZEN_LIMIT 40         /* ~2 s of identical samples = no live image */
 
@@ -69,8 +72,8 @@ static int measure_sharpness(int *mean_luma)
         return -1;
 
     unsigned int hash = 0;
-    int score = mf_measure(vr->vram, vr->width, vr->height, vr->pitch,
-                           box_div(box_size), mean_luma, &hash);
+    int score = mf_measure_at(vr->vram, vr->width, vr->height, vr->pitch,
+                           box_div(box_size), mean_luma, &hash, focus_grid);
     if (score < 0) return -1;
 
     /* A buffer that never changes is not a live image (wrong address or
@@ -96,32 +99,32 @@ static int can_draw(void)
     return lv && !gui_menu_shown() && display_is_on();
 }
 
-static void box_geometry(int size, int *x, int *y, int *w, int *h)
+static void box_geometry(int size, int grid, int *x, int *y, int *w, int *h)
 {
     int div = box_div(size);
     *w = os.x_ex / div;
     *h = os.y_ex / div;
-    *x = os.x0 + (os.x_ex - *w) / 2;
-    *y = os.y0 + (os.y_ex - *h) / 2;
+    *x = os.x0 + (os.x_ex - *w) / 2 + (grid%3-1)*(os.x_ex/4);
+    *y = os.y0 + (os.y_ex - *h) / 2 + (grid/3-1)*(os.y_ex/4);
 }
 
 static void erase_overlay(void)
 {
     if (!drawn) return;
     int x, y, w, h;
-    box_geometry(drawn_box_size, &x, &y, &w, &h);
+    box_geometry(drawn_box_size, drawn_grid, &x, &y, &w, &h);
     bmp_draw_rect(COLOR_EMPTY, x, y, w, h);
     bmp_draw_rect(COLOR_EMPTY, x + 1, y + 1, w - 2, h - 2);
     /* label and bar are centred under the box and may be wider than it */
-    bmp_fill(COLOR_EMPTY, x + w / 2 - 110, y + h + 6, 220, 40);
+    bmp_fill(COLOR_EMPTY, x + w / 2 - 110, drawn_grid>=6 ? y-46 : y + h + 6, 220, 40);
     drawn = 0;
 }
 
 static void draw_overlay(enum mf_focus_status st)
 {
     int x, y, w, h;
-    if (drawn && drawn_box_size != box_size) erase_overlay();
-    box_geometry(box_size, &x, &y, &w, &h);
+    if (drawn && (drawn_box_size != box_size || drawn_grid != focus_grid)) erase_overlay();
+    box_geometry(box_size, focus_grid, &x, &y, &w, &h);
 
     int color = st == MF_CONFIRMED ? COLOR_GREEN1 :
                 st == MF_UNAVAILABLE ? COLOR_RED : COLOR_WHITE;
@@ -134,7 +137,7 @@ static void draw_overlay(enum mf_focus_status st)
         st == MF_SOFTER     ? "< turn back " :
         st == MF_SEARCHING  ? " rack focus " :
                               " no LV image";
-    int ty = y + h + 6;
+    int ty = focus_grid>=6 ? y-46 : y + h + 6;
     int tw = bmp_string_width(FONT_MED, label);
     int tx = x + (w - tw) / 2;
     bmp_printf(FONT(FONT_MED, color, COLOR_BLACK), tx, ty, "%s", label);
@@ -152,11 +155,48 @@ static void draw_overlay(enum mf_focus_status st)
 
     drawn = 1;
     drawn_box_size = box_size;
+    drawn_grid=focus_grid;
 }
+
+/* Menu callbacks post the latest command. Never clear a newer command
+ * that arrived after the shoot task read the previous one. */
+static int take_menu_request(volatile int *slot)
+{
+    uint32_t irq = cli();
+    int request = *slot;
+    *slot = 0;
+    sei(irq);
+    return request;
+}
+
+#include "marks_ui.h"
+#include "dof_ui.h"
+#include "guide_ui.h"
+#include "path_ui.h"
+#include "preset_ui.h"
+#include "framing_ui.h"
+#include "crop_ui.h"
+#include "bracket_ui.h"
+#include "shot_ui.h"
+#include "match_ui.h"
+#include "sequence_ui.h"
+#include "record_ui.h"
+#include "continuity_ui.h"
+#include "scene_ui.h"
+#include "exposure_ui.h"
+#include "ramp_ui.h"
+#include "interval_ui.h"
+#include "focus.h"
+#include "review_ui.h"
+#include "property.h"
+#include "notify_box.h"
+#include "shoot_clock_ui.h"
+#include "travel_ui.h"
 
 static unsigned int mf_poll(unsigned int ctx)
 {
     (void) ctx;
+    if (is_5d4) { marks_poll(); path_poll(); travel_poll(); framing_poll(); grid_poll(); template_poll(); sequence_poll(); hdr_prompt_poll(); cue_poll(); health_poll(); scene_poll(); watch_poll(); }
 
     if (!should_run())
     {
@@ -168,6 +208,15 @@ static unsigned int mf_poll(unsigned int ctx)
         return 0;
     }
 
+    int point=is_5d4 ? get_config_var("5d4.lcd.point") : 0;
+    int grid=point<1 || point>8 ? 4 : point<=4 ? point-1 : point;
+    if (grid!=focus_grid || measured_size!=box_size)
+    {
+        mf_reset(&tracker);
+        frozen_count=0;
+        focus_grid=grid;
+        measured_size=box_size;
+    }
     int luma = 0;
     int score = measure_sharpness(&luma);
     enum mf_focus_status prev = tracker.status;
@@ -237,7 +286,7 @@ static struct menu_entry mf_menu[] = {{
           .help = "When to measure and show the indicator." },
         { .name = "Box size", .priv = &box_size, .max = 2,
           .choices = CHOICES("Small", "Medium", "Large"),
-          .help = "Area at the centre of the frame used to judge focus." },
+          .help = "Area used to judge focus. 5D4 uses LCD aid focus point." },
         { .name = "Tolerance", .priv = &tolerance, .min = 1, .max = 20,
           .unit = UNIT_PERCENT,
           .help = "How close to the sharpest point counts as in focus.",
@@ -261,11 +310,78 @@ static unsigned int mf_init(void)
     is_5d4 = is_camera("5D4", "1.3.3");
     mf_reset(&tracker);
     menu_add("Focus", mf_menu, COUNT(mf_menu));
+    if (is_5d4)
+    {
+        menu_add("Focus", marks_menu, COUNT(marks_menu));
+        menu_add("Focus", guide_menu, COUNT(guide_menu));
+        menu_add("Focus", travel_menu, COUNT(travel_menu));
+        menu_add("Focus", preset_menu, COUNT(preset_menu));
+        menu_add("Focus", path_menu, COUNT(path_menu));
+        menu_add("Focus", dof_menu, COUNT(dof_menu));
+        menu_add("Overlay", framing_menu, COUNT(framing_menu));
+        menu_add("Overlay", template_menu, COUNT(template_menu));
+        menu_add("Shoot", bracket_menu, COUNT(bracket_menu));
+        menu_add("Shoot", shot_menu, COUNT(shot_menu));
+        menu_add("Shoot", match_menu, COUNT(match_menu));
+        menu_add("Shoot", continuity_menu, COUNT(continuity_menu));
+        menu_add("Movie", angle_menu, COUNT(angle_menu));
+        menu_add("Shoot", ramp_menu, COUNT(ramp_menu));
+        menu_add("Shoot", exposure_menu, COUNT(exposure_menu));
+        menu_add("Shoot", clock_menu, COUNT(clock_menu));
+        menu_add("Shoot", sequence_menu, COUNT(sequence_menu));
+        menu_add("Movie", scene_menu, COUNT(scene_menu));
+        menu_add("Movie", canon_menu, COUNT(canon_menu));
+        menu_add("Shoot", burst_menu, COUNT(burst_menu));
+        menu_add("Shoot", cue_menu, COUNT(cue_menu));
+        menu_add("Shoot", pace_menu, COUNT(pace_menu));
+        menu_add("Shoot", review_menu, COUNT(review_menu));
+        menu_add("Focus", watch_menu, COUNT(watch_menu));
+        menu_add("Overlay", grid_menu, COUNT(grid_menu));
+    }
     return 0;
 }
 
 static unsigned int mf_deinit(void)
 {
+    if (is_5d4)
+    {
+        framing = 0;
+        photo_pattern = 0;
+        movie_template=photo_template=0;
+        template_poll();
+        grid_poll();
+        framing_poll();
+        marks_erase();
+        guide_erase();
+        path_erase();
+        scene_erase();
+        health_erase();
+        menu_remove("Overlay", framing_menu, COUNT(framing_menu));
+        menu_remove("Overlay", template_menu, COUNT(template_menu));
+        menu_remove("Shoot", bracket_menu, COUNT(bracket_menu));
+        menu_remove("Shoot", shot_menu, COUNT(shot_menu));
+        menu_remove("Shoot", match_menu, COUNT(match_menu));
+        menu_remove("Shoot", continuity_menu, COUNT(continuity_menu));
+        menu_remove("Movie", angle_menu, COUNT(angle_menu));
+        menu_remove("Shoot", ramp_menu, COUNT(ramp_menu));
+        menu_remove("Shoot", exposure_menu, COUNT(exposure_menu));
+        menu_remove("Shoot", clock_menu, COUNT(clock_menu));
+        menu_remove("Shoot", sequence_menu, COUNT(sequence_menu));
+        menu_remove("Movie", scene_menu, COUNT(scene_menu));
+        menu_remove("Movie", canon_menu, COUNT(canon_menu));
+        menu_remove("Shoot", burst_menu, COUNT(burst_menu));
+        menu_remove("Shoot", cue_menu, COUNT(cue_menu));
+        menu_remove("Shoot", pace_menu, COUNT(pace_menu));
+        menu_remove("Shoot", review_menu, COUNT(review_menu));
+        menu_remove("Focus", watch_menu, COUNT(watch_menu));
+        menu_remove("Overlay", grid_menu, COUNT(grid_menu));
+        menu_remove("Focus", dof_menu, COUNT(dof_menu));
+        menu_remove("Focus", marks_menu, COUNT(marks_menu));
+        menu_remove("Focus", guide_menu, COUNT(guide_menu));
+        menu_remove("Focus", travel_menu, COUNT(travel_menu));
+        menu_remove("Focus", preset_menu, COUNT(preset_menu));
+        menu_remove("Focus", path_menu, COUNT(path_menu));
+    }
     menu_remove("Focus", mf_menu, COUNT(mf_menu));
     return 0;
 }
@@ -287,4 +403,13 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(tolerance)
     MODULE_CONFIG(confirm_beep)
     MODULE_CONFIG(show_meter)
+    MODULE_CONFIG(preset_key)
+    MODULE_CONFIG(preset_1)
+    MODULE_CONFIG(preset_2)
+    MODULE_CONFIG(preset_3)
+    MODULE_CONFIG(preset_4)
+    MODULE_CONFIG(preset_5)
+    MODULE_CONFIG(preset_6)
+    MODULE_CONFIG(preset_7)
+    MODULE_CONFIG(preset_8)
 MODULE_CONFIGS_END()

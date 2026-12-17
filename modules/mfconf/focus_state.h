@@ -43,17 +43,19 @@ struct mf_tracker {
 #define MF_MIN_SWING_PCT 115
 
 /*
- * Sharpness of a centred box (1/div of the frame) in a UYVY 4:2:2 image.
+ * Sharpness of a selectable box (1/div of the frame) in a UYVY 4:2:2 image.
  * Luma is at odd byte offsets (x * 2 + 1). Returns >= 0 (larger = sharper,
  * normalised by brightness, below 2^18), or -1 if the image is too small.
  * Also returns mean luma and a content hash for frozen-buffer detection.
  */
-static inline int mf_measure(const unsigned char *buf, int width, int height,
+static inline int mf_measure_at(const unsigned char *buf, int width, int height,
                              int pitch, int div, int *mean_luma,
-                             unsigned int *hash_out)
+                             unsigned int *hash_out, int grid)
 {
-    int w = width / div, h = height / div;
-    int x0 = ((width - w) / 2) & ~1, y0 = (height - h) / 2;
+    if (grid<0 || grid>8 || div<3 || !buf || pitch<width*2) return -1;
+    int w=width/div, h=height/div;
+    int x0 = ((width-w)/2 + (grid%3-1)*(width/4)) & ~1;
+    int y0 = (height-h)/2 + (grid/3-1)*(height/4);
 
     /* At most ~160 x 120 samples so the 32-bit sums can't overflow. */
     int sx = (w / 160) & ~1, sy = h / 120;
@@ -88,6 +90,12 @@ static inline int mf_measure(const unsigned char *buf, int width, int height,
      * don't look like focus changes. */
     unsigned int avg_grad_x256 = (sum_grad << 8) / n;
     return (int)(avg_grad_x256 * 16 / (mean + 16));
+}
+
+static inline int mf_measure(const unsigned char *buf, int width, int height,
+                             int pitch, int div, int *mean_luma, unsigned int *hash_out)
+{
+    return mf_measure_at(buf,width,height,pitch,div,mean_luma,hash_out,4);
 }
 
 static inline void mf_reset(struct mf_tracker *t)
