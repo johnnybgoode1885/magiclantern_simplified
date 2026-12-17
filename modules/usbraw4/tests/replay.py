@@ -23,36 +23,49 @@ class Fake:
 
     def call(self, op, page):
         assert op == rx.OP
+        idle = self.mode.startswith('idle')
+        if idle:
+            assert page>=rx.HELLO+32
+            page-=32
         data = b''
         if page == rx.HELLO:
-            self.last_params = (rx.HELLO, rx.SIZE, 1, 0, 0)
+            self.last_params = (rx.HELLO+32*idle, rx.SIZE, 1, 0, 0)
         elif page == rx.START:
-            self.last_params = (6,)
+            self.last_params = (2 if idle else 6,)
         elif page == rx.NEXT:
+            if self.mode == 'early':
+                return 0x2002, data
             i = self.i
             self.i += 1
             tick = (0xfffff000 + i*40000 + (40000 if self.mode == 'gap' and i else 0)) & 0xffffffff
             self.last_params = (i, tick, i % 2, 1000, 33000)
             data = frame if not i or self.mode == 'repeat' else bytes([frame[0] ^ i])+frame[1:]
+            if idle:
+                h=rx.idle_witness(data) ^ (self.mode=='idle_bad')
+                self.last_params=(i,tick,i%2,h,33000)
             if self.mode == 'short':
                 data = data[:-1]
         else:
-            assert page == rx.STOP
+            if self.mode == 'early' and page == rx.STOP:
+                return 0x2002, data
+            assert page == (rx.STATS if self.mode == 'early' else rx.STOP)
             self.stopped = True
             self.last_params = (self.i, self.i, 0, 0, 0)
         return rx.OK, data
 
 
 with TemporaryDirectory() as tmp:
-    for mode in ('normal', 'gap', 'repeat', 'short'):
+    for mode in ('normal', 'gap', 'repeat', 'short', 'early', 'idle', 'idle_bad'):
         cam = Fake(mode)
         out = Path(tmp)/mode
         try:
-            report = rx.receive(cam, out, 3)
-        except RuntimeError:
-            assert mode == 'short' and not (out/'summary.json').exists()
+            report = rx.receive(cam, out, 3, idle=mode.startswith('idle'))
+        except RuntimeError as exc:
+            if mode == 'early':
+                assert '52340012' in str(exc) and 'final counters' in exc.__notes__[0]
+            assert mode in ('short', 'early','idle_bad') and not (out/'summary.json').exists()
         else:
-            assert bool(report['issues']) == (mode != 'normal')
+            assert bool(report['issues']) == (mode not in ('normal','idle'))
             assert (out/'frames.raw').stat().st_size == 3*rx.SIZE
             assert (out/'frames.raw').open('rb').read(rx.SIZE) == frame
         assert cam.stopped

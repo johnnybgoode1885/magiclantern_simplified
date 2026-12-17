@@ -17,3 +17,5 @@ $(BUILD_DIR)/rawusb.o: $(BUILD_DIR)/usb_masks.h
 $(BUILD_DIR)/usb_masks.h: panel_font.py check_menu_face | $(BUILD_DIR)
 	@if test -f "$(USB_MENU_FONT)"; then python3 $< "$(USB_MENU_FONT)" > $@.tmp; else echo '/* No custom font. Use RBF fallback. */' > $@.tmp; fi
 	@cmp -s $@.tmp $@ || mv $@.tmp $@
+
+include ../ptp_stack.mk

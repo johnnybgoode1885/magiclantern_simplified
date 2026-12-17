@@ -35,13 +35,13 @@ def image():
 def piece(index=0, total=1, guid=100, **flags):
     stamp = index * 40000
     mlvi = take.MLVI.pack(b"MLVI", 52, b"v2.0", guid, index, total, flags.get("flags", 0),
-                         33, 1, 1, 0, 25000, 1000)
+                         33, 1, int(not flags.get("tail")), flags.get("blocks", 0), 25000, 1000)
     rawi = block(b"RAWI", struct.pack("<HH9i", W, H, 1, 0, H, W, W*14//8, W*H*14//8,
                                      14, 2048, 16383) + bytes(124))
     wavi = block(b"WAVI", struct.pack("<HHIIHH", *take.WAVI))
     head = struct.pack("<I4HI", flags.get("seq", index), 0, 0, 0, 0, 0)
     img = flags.get("img", image())
-    video = block(b"VIDF", head + img, stamp)
+    video = b"" if flags.get("tail") else block(b"VIDF", head + img, flags.get("video_ts", stamp))
     audio = block(b"AUDF", struct.pack("<II", index, 0) + bytes(3840), flags.get("ts", stamp))
     return mlvi + rawi + wavi + block(b"NULL", bytes(take.BLOCK)) + video + audio
 
@@ -90,6 +90,22 @@ def test(root):
                    piece(1, 2, img=image().replace(b"\xff\xc3", b"\xff\xc0"))):
         tail.write_bytes(broken)
         reject(lambda: take.inspect(source))
+    for broken in (piece(1, 2, tail=True), piece(1, 2, blocks=2), piece(1, 2, tail=True, blocks=2)):
+        tail.write_bytes(broken)
+        reject(lambda: take.inspect(source))
+    tail.write_bytes(piece(1, 2, tail=True, blocks=1))
+    info = take.ingest(source, None, root / "audio-tail", True, decoder)
+    assert info["frames"] == 1 and info["audio_samples"] == 3840
+    assert info["audio_end_minus_video_us"] == 40000
+    assert (root / "audio-tail/test.M00").read_bytes() == tail.read_bytes()
+    tail.write_bytes(piece(1, 2, video_ts=120000))
+    info = take.inspect(source)
+    take.ingest(source, None, root / "timed")
+    timeline = (root / "timed/timeline.csv").read_text().splitlines()
+    assert len(timeline) == 3 and timeline[-1].startswith("1,1,120000,1,")
+    assert info["missing_ordinals"] == 0 and info["missing_time_slots"] == 2
+    assert info["gap_intervals"] == 1 and info["audio_end_minus_video_us"] == -80000
+    reject(lambda: take.inspect(source, True))
     tail.write_bytes(piece(1, 2, seq=3))
     assert take.inspect(source)["missing_ordinals"] == 2
     reject(lambda: take.inspect(source, True))

@@ -29,6 +29,7 @@ static void usb_scratch_release(void);
 static unsigned usb_scratch_size;
 static volatile int usb_disconnect_pending;
 static int usb_extended_busy(void);
+static int usb_ptp_active(void);
 static int usb_debug_busy(void);
 #endif
 
@@ -64,11 +65,7 @@ static void (*const canon_request_property)(unsigned, const void *, size_t) =
 #define RAWUSB_UPDATE_LIMIT (2 * 1024 * 1024)
 #define RAWUSB_FILE_LIMIT (512 * 1024)
 
-typedef int (*canon_ptp_handler)(void *, struct ptp_context *, uint32_t,
-                                uint32_t, uint32_t, uint32_t);
-extern int ptp_5d4_find_operation(uint32_t opcode, canon_ptp_handler *handler);
-extern int ptp_5d4_add_operation(uint32_t opcode, canon_ptp_handler handler, int notify);
-extern int ptp_5d4_remove_operation(uint32_t opcode, int notify);
+#include "../ptp_5d4.h"
 extern uint32_t raw_5d4_write_ticks(void);
 extern uint32_t raw_5d4_write_mem1_wr2(void);
 extern uint32_t raw_5d4_write_edmac8(void);
@@ -183,7 +180,8 @@ static int keep_local_gui(void *context, uint32_t event, void *object, uint32_t 
 }
 
 static int keep_local_ptp_ui(void *unused, struct ptp_context *context, uint32_t opcode,
-                             uint32_t session, uint32_t transaction, uint32_t param)
+                             uint32_t session, uint32_t transaction, uint32_t param,
+                             uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5)
 {
     if (!context || !context->send_resp)
         return 1;
@@ -650,8 +648,10 @@ static void edmac8_timer_sample(int expiry, void *priv)
 
     /* Successful scheduling returns an even timer handle. */
     int delay = count % edmac8_window_samples ? edmac8_sample_period : edmac8_window_gap;
-    if (SetHPTimerNextTick(expiry, delay, edmac8_timer_sample,
-                          edmac8_timer_overrun, NULL) & 1)
+    /* FE32F5AC and FE32F5C4 call overrun synchronously for 0x15. */
+    int status = SetHPTimerNextTick(expiry, delay, edmac8_timer_sample,
+                                   edmac8_timer_overrun, NULL);
+    if ((status & 1) && status != 0x15)
         edmac8_timer_overrun(expiry, priv);
 }
 
@@ -749,8 +749,10 @@ static void test_raw_buffer_rotation(void)
         raw_probe_active = 1;
         /* The first window covers the end of the observed startup interval.
          * Later windows cover steady state if the transition shifts. */
-        if (SetHPTimerAfterNow(300000, edmac8_timer_sample,
-                               edmac8_timer_overrun, NULL) & 1)
+        /* FE32F560 already dispatched the callback on 0x15. */
+        int timer_status = SetHPTimerAfterNow(300000, edmac8_timer_sample,
+                                              edmac8_timer_overrun, NULL);
+        if ((timer_status & 1) && timer_status != 0x15)
             edmac8_timer_overrun(0, NULL);
         msleep(2000);
         if (edmac8_poll_active)
@@ -897,8 +899,9 @@ static void save_status(const uint32_t status[5])
 /* Canon's assert handler (pointer at 0x4ab0, installed by fe365b70) raises the
  * error screen and stops the asserting task. The text only reaches Canon's
  * debug log, so keep a copy and save it to the card. */
-#define CANON_ASSERT_HANDLER_PTR ((void *volatile *)0x4ab0)
-typedef void (*canon_assert_handler_t)(const char *, const char *, int, int);
+/* FE365B50 loads the branch target into r3. Only r0-r2 are arguments. */
+typedef void (*canon_assert_handler_t)(const char *, const char *, int);
+#define CANON_ASSERT_HANDLER_PTR ((canon_assert_handler_t volatile *)0x4ab0)
 static const canon_assert_handler_t canon_assert_handler =
     (canon_assert_handler_t)0xfe0de167;
 /* fe0de1d0: Canon sets this word on its first assert since power-on. */
@@ -923,7 +926,7 @@ static void copy_assert_text(char *dst, const char *src, unsigned int size)
     dst[i] = 0;
 }
 
-static void record_canon_assert(const char *msg, const char *file, int line, int arg)
+static void record_canon_assert(const char *msg, const char *file, int line)
 {
     uint32_t irq = cli();
     uint32_t n = assert_count;
@@ -937,13 +940,13 @@ static void record_canon_assert(const char *msg, const char *file, int line, int
     }
     assert_count = n + 1;
     sei(irq);
-    canon_assert_handler(msg, file, line, arg);
+    canon_assert_handler(msg, file, line);
 }
 
 static void set_assert_hook(int enable)
 {
-    void *from = enable ? (void *)canon_assert_handler : (void *)record_canon_assert;
-    void *to = enable ? (void *)record_canon_assert : (void *)canon_assert_handler;
+    canon_assert_handler_t from = enable ? canon_assert_handler : record_canon_assert;
+    canon_assert_handler_t to = enable ? record_canon_assert : canon_assert_handler;
     uint32_t irq = cli();
     if (*CANON_ASSERT_HANDLER_PTR == from)
     {
@@ -1323,71 +1326,55 @@ static int rawusb_logfile(struct ptp_context *context, uint32_t page, struct ptp
     return ok;
 }
 
-/* Visit every .MLV in the recorder's folders: Canon's DCIM folder and
- * RAW4K/ on either card. Stops early when visit returns nonzero. */
-static int rawusb_for_each_mlv(int (*visit)(void *ctx, int index, const char *path, uint32_t size),
-                               void *ctx)
+/* One per-request workspace for either a listing or an indexed lookup.
+ * The latter only needs the selected file's authoritative FIO size. */
+struct rawusb_mlv_scan
 {
-    char dirs[3][32];
-    snprintf(dirs[0], sizeof(dirs[0]), "%s", get_dcim_dir());
-    snprintf(dirs[1], sizeof(dirs[1]), "A:/RAW4K");
-    snprintf(dirs[2], sizeof(dirs[2]), "B:/RAW4K");
+    char dcim[32], path[64];
+    uint32_t size;
+    unsigned used;
+};
+#define RAWUSB_LIST_BYTES (16u * 1024)
+
+static __attribute__((noinline)) int rawusb_scan_mlv(struct rawusb_mlv_scan *scan,
+                                                      char *list, int wanted)
+{
+    snprintf(scan->dcim, sizeof(scan->dcim), "%s", get_dcim_dir());
+    const char *dirs[] = { scan->dcim, "A:/RAW4K", "B:/RAW4K" };
     struct fio_file *entry = alloc_fio_file();
-    if (!entry)
-        return 0;
-    int index = 0, stop = 0;
-    for (unsigned int d = 0; d < COUNT(dirs) && !stop && index < RAWUSB_MLV_MAX_FILES; d++)
+    if (!entry) return 0;
+    scan->used = 0;
+    int index = 0, found = 0;
+    for (unsigned d = 0; d < COUNT(dirs) && !found && index < RAWUSB_MLV_MAX_FILES; d++)
     {
         struct fio_dirent *dirent = FIO_FindFirstEx(dirs[d], entry);
-        if (IS_ERROR(dirent))
-            continue;
+        if (IS_ERROR(dirent)) continue;
         do
         {
             struct file_info info = convert_fio_file_info(entry);
-            int len = strlen(info.name);
-            if (info.mode & ATTR_DIRECTORY || len < 5 || info.name[len - 4] != '.' ||
+            unsigned len = 0;
+            while (len < sizeof(info.name) && info.name[len]) len++;
+            if (info.mode & ATTR_DIRECTORY || len == sizeof(info.name) ||
+                len < 5 || info.name[len - 4] != '.' ||
                 (info.name[len - 3] | 0x20) != 'm' || (info.name[len - 2] | 0x20) != 'l' ||
-                (info.name[len - 1] | 0x20) != 'v')
+                (info.name[len - 1] | 0x20) != 'v' ||
+                strlen(dirs[d]) + 1 + len >= sizeof(scan->path))
                 continue;
-            char path[64];
-            snprintf(path, sizeof(path), "%s/%s", dirs[d], info.name);
-            /* The directory entry's size field read back wrong on the 5D4
-             * (2,435,376 for a 160 MB MLV); ask the file system instead. */
-            uint32_t size = 0;
-            if (FIO_GetFileSize(path, &size))
-                size = 0;
-            stop = visit(ctx, index++, path, size);
+            int item = index++;
+            if (!list && item != wanted) continue;
+            snprintf(scan->path, sizeof(scan->path), "%s/%s", dirs[d], info.name);
+            if (FIO_GetFileSize(scan->path, &scan->size)) scan->size = 0;
+            if (!list) { found = 1; break; }
+            scan->used += snprintf(list + scan->used, RAWUSB_LIST_BYTES - scan->used,
+                                   "%d %d %s\n", item, (int)scan->size, scan->path);
         }
-        while (!stop && index < RAWUSB_MLV_MAX_FILES && FIO_FindNextEx(dirent, entry) == 0);
+        while (index < RAWUSB_MLV_MAX_FILES && scan->used + 96 <= RAWUSB_LIST_BYTES &&
+               FIO_FindNextEx(dirent, entry) == 0);
         FIO_FindClose(dirent);
+        if (scan->used + 96 > RAWUSB_LIST_BYTES) break;
     }
     free(entry);
-    return index;
-}
-
-struct rawusb_mlv_text { char *text; unsigned int used, size; };
-
-static int rawusb_mlv_list_line(void *ctx, int index, const char *path, uint32_t size)
-{
-    struct rawusb_mlv_text *list = ctx;
-    if (list->used + 96 > list->size)
-        return 1;
-    list->used += snprintf(list->text + list->used, list->size - list->used,
-                           "%d %d %s\n", index, (int)size, path);
-    return 0;
-}
-
-struct rawusb_mlv_pick { int index; char path[64]; uint32_t size; int found; };
-
-static int rawusb_mlv_pick_file(void *ctx, int index, const char *path, uint32_t size)
-{
-    struct rawusb_mlv_pick *pick = ctx;
-    if (index != pick->index)
-        return 0;
-    snprintf(pick->path, sizeof(pick->path), "%s", path);
-    pick->size = size;
-    pick->found = 1;
-    return 1;
+    return list || found;
 }
 
 static int rawusb_mlv_busy(void)
@@ -1399,41 +1386,43 @@ static int rawusb_mlv_list(struct ptp_context *context, struct ptp_msg *response
 {
     if (!context->send_data || rawusb_mlv_busy())
         return 0;
-    struct rawusb_mlv_text list = { .size = 16 * 1024 };
-    list.text = fio_malloc(list.size);
-    if (!list.text)
-        return 0;
-    rawusb_for_each_mlv(rawusb_mlv_list_line, &list);
-    /* An empty listing still sends one byte so the host sees a data phase. */
-    if (!list.used)
-        list.text[list.used++] = '\n';
-    int ok = rawusb_send_log(context, response, (uint8_t *)list.text, list.used);
-    fio_free(list.text);
+    struct rawusb_mlv_scan *scan = fio_malloc(sizeof(*scan) + RAWUSB_LIST_BYTES);
+    if (!scan) return 0;
+    char *list = (char *)(scan + 1);
+    int ok = rawusb_scan_mlv(scan, list, -1);
+    if (ok)
+    {
+        if (!scan->used) list[scan->used++] = '\n';
+        ok = rawusb_send_log(context, response, (uint8_t *)list, scan->used);
+    }
+    fio_free(scan);
     return ok;
 }
 
 /* One 1 MiB chunk of the indexed MLV; the final chunk is shorter. */
-static int rawusb_mlv_chunk(struct ptp_context *context, uint32_t page, struct ptp_msg *response)
+static __attribute__((noinline)) int rawusb_mlv_chunk(struct ptp_context *context, uint32_t page, struct ptp_msg *response)
 {
     if (!context->send_data || rawusb_mlv_busy())
         return 0;
-    struct rawusb_mlv_pick pick = { .index = (page >> 16) & 0xff };
-    rawusb_for_each_mlv(rawusb_mlv_pick_file, &pick);
+    struct rawusb_mlv_scan *scan = fio_malloc(sizeof(*scan));
+    if (!scan) return 0;
     uint64_t offset = (uint64_t)(page & 0xffff) * RAWUSB_MLV_CHUNK_BYTES;
-    if (!pick.found || offset >= pick.size)
-        return 0;
-    unsigned int size = MIN((uint64_t)RAWUSB_MLV_CHUNK_BYTES, pick.size - offset);
-    uint8_t *data = fio_malloc(size);
-    if (!data)
-        return 0;
-    int ok = 0;
-    FILE *file = FIO_OpenFile(pick.path, O_RDONLY | O_SYNC);
-    if (file)
+    if (!rawusb_scan_mlv(scan, NULL, (page >> 16) & 0xff) || offset >= scan->size)
     {
+        fio_free(scan);
+        return 0;
+    }
+    unsigned int size = MIN((uint64_t)RAWUSB_MLV_CHUNK_BYTES, scan->size - offset);
+    FILE *file = FIO_OpenFile(scan->path, O_RDONLY | O_SYNC);
+    fio_free(scan);
+    if (!file) return 0;
+    uint8_t *data = fio_malloc(size);
+    int ok = 0;
+    if (data)
         ok = FIO_SeekSkipFile(file, offset, SEEK_SET) == (int64_t)offset &&
              FIO_ReadFile(file, data, size) == (int)size;
-        FIO_CloseFile(file);
-    }
+    FIO_CloseFile(file);
+    if (!data) return 0;
     if (ok)
         ok = rawusb_send_log(context, response, data, size);
     fio_free(data);
@@ -1461,7 +1450,7 @@ static void rawusb_geometry_snapshot(uint32_t *out)
     }
 }
 
-static int rawusb_geometry(struct ptp_context *context, struct ptp_msg *response)
+static __attribute__((noinline)) int rawusb_geometry(struct ptp_context *context, struct ptp_msg *response)
 {
     if (!context->send_data)
         return 0;
@@ -1758,7 +1747,7 @@ static int rawusb_reload_probe(const uint8_t *data, unsigned int size)
 /* Consume rejected host uploads within the existing update limit. */
 static int rawusb_discard(struct ptp_context *ctx, int size)
 {
-    uint8_t buffer[512];
+    static uint8_t buffer[512] __attribute__((aligned(32)));
     if (size > RAWUSB_UPDATE_LIMIT || !ctx->recv_data) return 0;
     while (size > 0)
     {
@@ -1767,6 +1756,40 @@ static int rawusb_discard(struct ptp_context *ctx, int size)
         size -= part;
     }
     return 0;
+}
+
+/* One producer holds module_update_in_progress through completion. The
+ * worker gets no PTP context. Only the session task owns USB callbacks,
+ * and it must keep the payload alive until the worker publishes a result. */
+struct rawusb_job
+{
+    const uint8_t *data;
+    unsigned size;
+    uint32_t page;
+    volatile int done;
+    int ok;
+};
+
+static void rawusb_update_worker(void *arg)
+{
+    struct rawusb_job *job = arg;
+    job->ok = job->page == RAWUSB_RELOAD_PROBE
+        ? rawusb_reload_probe(job->data, job->size)
+        : rawusb_install_update(job->data, job->size, job->page == RAWUSB_UPDATE);
+    __asm__ volatile ("" ::: "memory");
+    job->done = 1;
+}
+
+static int rawusb_update_wait(const uint8_t *data, unsigned size, uint32_t page)
+{
+    static struct rawusb_job job;
+    job = (struct rawusb_job){ .data=data, .size=size, .page=page };
+    uint32_t task = task_create("usb_update", 0x1d, 0x4000, rawusb_update_worker, &job);
+    if (!task || (task & 1)) return 0;
+    /* Returning early would release data during a filesystem operation. */
+    while (!job.done) msleep(10);
+    __asm__ volatile ("" ::: "memory");
+    return job.ok;
 }
 
 static int rawusb_upload(struct ptp_context *context, uint32_t page)
@@ -1792,7 +1815,7 @@ static int rawusb_upload(struct ptp_context *context, uint32_t page)
                   !RECORDING && !raw_probe_running && !usb_transition_active &&
                   usb_trace_state != USB_TRACE_IN_RAM;
 #ifdef USB_COMBINED
-    if (usb_extended_busy()) install = 0;
+    if (usb_extended_busy() || !usb_ptp_active()) install = 0;
 #endif
     if (install)
         module_update_in_progress = 1;
@@ -1800,8 +1823,7 @@ static int rawusb_upload(struct ptp_context *context, uint32_t page)
     ok = 0;
     if (install)
     {
-        ok = page == RAWUSB_RELOAD_PROBE ? rawusb_reload_probe(data, size)
-                                         : rawusb_install_update(data, size, bundle);
+        ok = rawusb_update_wait(data, size, page);
         irq = cli();
         module_update_in_progress = 0;
         sei(irq);
@@ -1820,6 +1842,11 @@ static unsigned int usb_raw_key(unsigned int opaque)
 }
 #include "../usbplus/control.h"
 #include "../usbplus/webcam.h"
+static int usb_ptp_active(void)
+{
+    return usb_service == USB_PTP && usb_cable_in() && !ml_shutdown_requested;
+}
+
 static int usb_extended_busy(void)
 {
     return usb_waiting() || usb_mounted || usb_stream_active() || usb_mirror_active() || usb_disconnect_pending;
@@ -1832,6 +1859,7 @@ static int usb_debug_busy(void)
 
 static void usb_service_tick(void)
 {
+    recovery_poll();
     if ((usb_stream_expired() || usb_mirror_active()) && usb_enter())
     {
         usb_stream_poll();
@@ -1845,7 +1873,8 @@ static void usb_service_tick(void)
 #endif
 
 static int rawusb_dispatch(void *unused, struct ptp_context *context, uint32_t opcode,
-                         uint32_t session, uint32_t transaction, uint32_t page)
+                         uint32_t session, uint32_t transaction, uint32_t page,
+                         uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5)
 {
     if (!context || !context->send_resp)
         return 1;
@@ -1912,6 +1941,7 @@ static int rawusb_dispatch(void *unused, struct ptp_context *context, uint32_t o
     }
     if ((page & 0xffff0000u) == 0x55420000u ||
         (usb_extended_busy() && (page == RAWUSB_RAW_PROGRESS || page == RAWUSB_CH8_FRAME)) ||
+        (page == RAWUSB_RAW_PROGRESS && !usb_ptp_active()) ||
         (page == RAWUSB_CH8_FRAME && usb_service != USB_DATA))
     {
         response.id = PTP_RC_GeneralError;
@@ -2019,7 +2049,8 @@ static int rawusb_dispatch(void *unused, struct ptp_context *context, uint32_t o
 
 #ifdef USB_COMBINED
 static int rawusb_status(void *unused, struct ptp_context *context, uint32_t opcode,
-                         uint32_t session, uint32_t transaction, uint32_t page)
+                         uint32_t session, uint32_t transaction, uint32_t page,
+                         uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5)
 {
     if (!usb_enter())
     {
@@ -2030,7 +2061,16 @@ static int rawusb_status(void *unused, struct ptp_context *context, uint32_t opc
                                  .transaction = transaction };
         return context && context->send_resp ? context->send_resp(context->handle, &error) : 1;
     }
-    int rc = rawusb_dispatch(unused, context, opcode, session, transaction, page);
+    /* Passive inspection leaves the dial available. A host control
+     * session accepts the default, never the highlighted service. */
+    unsigned cmd = page - USB_CONTROL_BASE;
+    if (page == RAWUSB_UPLOAD || page == RAWUSB_UPDATE || page == RAWUSB_RELOAD_PROBE ||
+        page == RAWUSB_RAW_PROGRESS || (cmd >= 1 && cmd <= 3) ||
+        (cmd >= 16 && cmd < 16 + USB_RAMDISK) ||
+        (cmd >= REMOTE_STATUS && cmd <= TEST_STOP) || cmd == 49 || cmd == 50 ||
+        cmd == 52 || cmd == 53 || (cmd == 55 && lv && !lv_paused))
+        usb_claim_ptp();
+    int rc = rawusb_dispatch(unused, context, opcode, session, transaction, page, p2, p3, p4, p5);
     usb_files_leave();
     return rc;
 }
@@ -2108,6 +2148,11 @@ static void save_rawusb_snapshot(void)
 }
 
 static struct menu_entry rawusb_menu[] = {
+#ifdef USB_COMBINED
+    { .name = "Crash recovery", .select = recovery_select, .update = recovery_update,
+      .help = "Experimental. Arm one restart this boot after an idle fault.",
+      .help2 = "Needs mlv_lite. Cannot recover a stopped scheduler." },
+#endif
     { .name = "Test RAW buffer rotation", .priv = test_raw_buffer_rotation,
       .select = run_in_separate_task,
       .help = "Count RAW frame events for two seconds and save ML/LOGS/RAWTRACE.CSV." },
@@ -2131,7 +2176,7 @@ static unsigned int rawusb_init(void)
 #ifdef USB_COMBINED
     usb_last_service = usb_valid_mode(usb_last_service);
     usb_service = USB_PTP;
-    usb_select_poll(&popup, !!usb_cable_in(), 1, usb_last_service, get_ms_clock());
+    if (usb_chooser) usb_select_poll(&popup, !!usb_cable_in(), 1, usb_last_service, get_ms_clock());
     files_ready = usb_files_register();
     menu_add("Prefs", usb_prefs, COUNT(usb_prefs));
 #endif
@@ -2204,6 +2249,7 @@ MODULE_INFO_END()
 #ifdef USB_COMBINED
 MODULE_CONFIGS_START()
     MODULE_CONFIG(usb_last_service)
+    MODULE_CONFIG(usb_chooser)
 MODULE_CONFIGS_END()
 #endif
 

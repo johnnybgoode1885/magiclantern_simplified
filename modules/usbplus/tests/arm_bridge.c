@@ -131,8 +131,85 @@ struct card *get_card(int index) { CHECK(index == 0 || index == 1); return cards
 int get_card_free_bytes(struct card *c, uint64_t *out) { *out = 12345678901ULL; return c == cards; }
 unsigned is_movie_mode(void) { return 1; }
 unsigned raw_5d4_write_completions(void) { return 77; }
-unsigned gui_menu_shown(void) { return 0; }
+static unsigned menu_visible;
+unsigned gui_menu_shown(void) { return menu_visible; }
+void gui_open_menu(void) { menu_visible = 1; }
+void gui_stop_menu(void) { menu_visible = 0; }
+int sensor_cleaning;
+volatile unsigned ml_5d4_debug_beat = 1, ml_5d4_crash_count;
+int ml_5d4_recovery_request(void) { CHECK(0); return 0; }
+unsigned get_halfshutter_pressed(void) { return 0; }
+void fake_simple_button(int key) { CHECK(0); }
+void fixture_restart_notify(void *);
+int fixture_restart_tick(unsigned);
+int fixture_restart_ok(void);
+void fixture_restart_setup(unsigned);
+static unsigned fault, current_task=42, recorder_task=60;
+static void *park_context[5];
+void ml_notify_cbr(const char *event, void *data)
+{
+    if (!strcmp(event,"5d4_raw_restart")) {
+        if (fault != 16) fixture_restart_notify(data);
+        return;
+    }
+    CHECK(!strcmp(event, "5d4_raw_test"));
+}
+int fps_5d4_timing(unsigned *clocks, unsigned *lines) { return 0; }
 unsigned get_ms_clock(void) { static unsigned t = 200; return ++t; }
+/* Defer the worker until the session yields. The upload must stay valid
+ * until it returns, and creation failure must leave the bridge reusable. */
+static void (*worker)(void *);
+static void *worker_arg;
+static unsigned fail_task;
+u32 task_create(const char *name, u32 priority, u32 stack, void (*entry)(void *), void *arg)
+{
+    if (!strcmp(name,"raw4k_task")) {
+        CHECK(!worker && priority==0x1c && stack==0x1000 && !arg);
+        if (fault==17) return 5;
+        worker=entry;
+        return 2*(recorder_task+1);
+    }
+    CHECK(!worker && !strcmp(name,"usb_update") && priority==0x1d && stack==0x4000);
+    if (fail_task) { fail_task=0; return 5; }
+    worker=entry;
+    worker_arg=arg;
+    return 2;
+}
+void msleep(unsigned ms)
+{
+    if (current_task != 42 && ms==20) __builtin_longjmp(park_context,1);
+    if (!worker && ms==10) {
+        if (fault==18) return; /* worker never scheduled */
+        current_task=recorder_task;
+        int handoff=fixture_restart_tick(fault);
+        CHECK(handoff>=0 && !!worker==handoff);
+        if (handoff) {
+            current_task=++recorder_task;
+            if (!__builtin_setjmp(park_context)) {
+                worker(NULL);
+                CHECK(0);
+            }
+            worker=NULL;
+            CHECK(fixture_restart_ok());
+            extern int shutter_count, shutter_count_plus_lv_actuations;
+            if (fault==22) shutter_count++;
+            if (fault==23) shutter_count_plus_lv_actuations++;
+        }
+        current_task=42;
+        return;
+    }
+    CHECK(worker && ms==10);
+    worker(worker_arg);
+    worker=NULL;
+}
+int get_current_task_id(void) { return current_task; }
+void tskmon_stack_get_max(u32 id, u32 *used, u32 *remaining)
+{
+    CHECK(id==42);
+    *used=3072;
+    *remaining=1024;
+}
+void tskmon_stack_check(u32 id) { CHECK(id==42); }
 void dcache_clean(void) {}
 void icache_invalidate(void) {}
 void module_unload(void *p) {}
@@ -189,14 +266,14 @@ static int recv_data(void *handle, void *p, unsigned n, void *cb, void *priv)
 }
 static int send_resp(void *handle, struct msg *msg)
 {
-    CHECK(!reply.id && msg->session == 1 && msg->count <= 5);
+    CHECK(!worker && !reply.id && msg->session == 1 && msg->count <= 5);
     reply = *msg;
     return 0;
 }
 static int length(void *handle) { return uploaded; }
 static void *ctx[] = { NULL, send_data, recv_data, send_resp, length, NULL, NULL, NULL };
-extern int rawusb_status(void *, void *, u32, u32, u32, u32);
-extern int usbstor_handle(void *, void *, u32, u32, u32, u32);
+extern int rawusb_status(void *, void *, u32, u32, u32, u32, u32, u32, u32, u32);
+extern int usbstor_handle(void *, void *, u32, u32, u32, u32, u32, u32, u32, u32);
 extern int files_ready;
 extern volatile int usb_writes;
 #include "../selector.h"
@@ -221,8 +298,16 @@ int xdmac_copy_sync(int channel, void *dst, void *src, unsigned n)
     memcpy(dst, src, n);
     return 0;
 }
+/* Check the module registry as well as the runtime value. A missing
+ * MODULE_CONFIG works until a reboot silently loses the preference. */
+struct config_ref {const char *key; int *value; int initial;};
+extern struct config_item {const char *name; struct config_ref *ref;} __module_config_rawusb[];
 void _start(void)
 {
+    struct config_item *cfg = __module_config_rawusb;
+    while (cfg->name && strcmp(cfg->name, "usb_chooser")) cfg++;
+    CHECK(cfg->name && !strcmp(cfg->ref->key, "usb.chooser"));
+    CHECK(cfg->ref->initial == 1 && *cfg->ref->value == 1);
     files_ready = 1;
     FIO_WriteFile(FIO_CreateFile("ML/LOGS/RAWTRACE.CSV"),"test\n",5);
     /* Minimal boot sector for read-only transport tests. */
@@ -243,11 +328,24 @@ void _start(void)
             usb_writes = 1;
             continue;
         }
+        if (hdr[0] == 5) {
+            fault=hdr[1];
+            lv=fault!=99;
+            lv_movie_select=lv ? 2 : 0;
+            lv_paused=fault==19;
+            __recording=fault==20;
+            __recording_custom=fault==21;
+            fixture_restart_setup(fault);
+            continue;
+        }
+        if (hdr[0] == 4) { fail_task=1; continue; }
         if (hdr[0] == 3) { /* cable prompt and physical key fixture */
-            if (!hdr[1]) {
+            if (!hdr[1] || hdr[1]==98) {
+                popup=(struct usb_selector){0};
                 usb_painted=1;
                 CHECK(usb_step(USB_PTP,1)==USB_FILES);
                 CHECK(!usb_select_poll(&popup, 1, 0, USB_FILES, 0));
+                if (hdr[1]==98) continue;
                 CHECK(usb_select_poll(&popup, 1, 0, USB_FILES, 800) == 1);
             } else if (hdr[1]==99) {
                 unsigned event[4]={0,hdr[2],0,4};
@@ -278,7 +376,7 @@ void _start(void)
         if (uploaded) CHECK(io(0,upload,uploaded));
         received = sent = expected = reply.id = 0;
         int rc = (hdr[0] == 0xa1e9 ? rawusb_status : usbstor_handle)
-            (NULL,ctx,hdr[0],1,hdr[1],hdr[2]);
+            (NULL,ctx,hdr[0],1,hdr[1],hdr[2],0,0,0,0);
         CHECK(!rc && reply.id && reply.tid == hdr[1] && received == uploaded && sent == expected);
         io(1,&reply,sizeof(reply));
         io(1,&sent,4);

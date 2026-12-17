@@ -29,6 +29,7 @@ static unsigned char *bmp_vram(void) {return indexed+30*960+120;}
 #define MENU_UPDATE_FUNC(name) void name(void)
 #define MENU_SET_VALUE(fmt, ...) ((void)0)
 struct menu_entry {
+    int *priv, min, max;
     char *name;
     void (*select)(int);
     void (*update)(void);
@@ -112,6 +113,28 @@ int main(void)
     memset(rgba,0x68,sizeof(rgba));
     cable = 1;
     usb_last_service = USB_FILES;
+    assert(usb_chooser);
+    assert(usb_enter());
+    usb_claim_ptp();
+    usb_files_leave();
+    assert(popup.connected && !usb_waiting());
+    popup = (struct usb_selector){0};
+    usb_chooser = 0;
+    usb_poll_ui();
+    now = 900;
+    usb_poll_ui();
+    assert(popup.connected && !usb_waiting() && !paints && usb_service == USB_PTP);
+    assert(usb_last_service == USB_FILES && !usb_writes);
+    assert(usb_choose(USB_DATA, 0));
+    usb_poll_ui();
+    assert(usb_service == USB_DATA);
+    cable = 0;
+    usb_poll_ui();
+    assert(released == 1);
+    released = 0;
+    cable = usb_chooser = 1;
+    usb_last_service = USB_FILES;
+    now = 0;
     usb_poll_ui();
     assert(!shown);
     now = 749;
@@ -171,7 +194,7 @@ int main(void)
     usb_prefs[0].select(-1);
     assert(usb_service == USB_FILES);
     assert(!usb_files_enter(0x11));
-    usb_prefs[1].select(1);
+    usb_prefs[2].select(1);
     assert(usb_files_enter(5) == 2);
     usb_files_leave();
     assert(!usb_files_enter(5) && !usb_files_enter(7));
@@ -189,7 +212,7 @@ int main(void)
     RECORDING = 1;
     assert(!usb_choose(USB_DATA, 0) && !usb_files_enter(1));
     RECORDING = 0;
-    usb_prefs[1].select(1);
+    usb_prefs[2].select(1);
     assert(usb_files_enter(5) == 2);
     cable = 0;
     usb_poll_ui();

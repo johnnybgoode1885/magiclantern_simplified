@@ -402,6 +402,31 @@ class ModuleBackend(Backend):
             skip += count
         return names
 
+    def stream_file(self, parts, size, offset=0, stop=None):
+        """Exclusive Files session. Do not interleave other path operations."""
+        if not self.lease or self.writable:
+            raise RuntimeError("streaming requires a read-only lease")
+        if stop is None:
+            stop = size
+        if not 0 <= offset <= stop <= size <= 0xffffffff or offset % self.step:
+            raise ValueError("invalid file range")
+        self._set_path(self._card_path(parts))
+        base = 0x30000000 if self.step == CHUNK else 0x40000000
+        if self.step == 1 << 20:
+            # Original combined builds reject this query and use indexed reads.
+            code, _ = self._call(OPCODE, 8)
+            if code == 0x2001 and self.ptp.last_params == (0x60000000,):
+                base = 0x60000000
+            elif code != 0x2002:
+                raise RuntimeError("unexpected sequential read capability")
+        for pos in range(offset, stop, self.step):
+            code, data = self._call(OPCODE, base | (pos // self.step), download=True)
+            count = min(self.step, size - pos)
+            if (code != 0x2001 or len(data) != count or
+                    self.ptp.last_params[:2] != (count, size)):
+                raise RuntimeError(f"file changed or incomplete read at {pos}")
+            yield data[:stop - pos]
+
     def read(self, parts, offset, size):
         node = self.stat(parts)
         if node is None:

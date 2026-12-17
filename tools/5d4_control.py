@@ -50,9 +50,6 @@ def run(request, action="state", data=None, mode=None):
     if magic != bridge.CAPABILITIES or not flags & 0x800:
         raise RuntimeError("requires the combined rawusb build with control pages")
 
-    if flags & 0x2000 and action not in ("state", "inspect"):
-        raise RuntimeError("Confirm the USB mode with SET on the camera first")
-
     def get(page):
         code, meta, result = request(bridge.RAWUSB_OPCODE, page, download=True)
         if code != 0x2001 or not result or len(result) > LIMIT or len(meta) != 8:
@@ -150,9 +147,126 @@ def session():
             usb.util.dispose_resources(dev)
 
 
+REMOTE = ("status", "photo-on", "photo-off", "menu-on", "menu-off",
+          "verify-on", "verify-off", "sound-on", "sound-off", "test-take", "test-stop")
+REMOTE_FIELDS = ("action", "live_view", "menu", "movie_mode", "movie_select", "recorder",
+                 "raw_enabled", "format", "verify", "sound", "pending", "busy",
+                 "clocks_per_line", "lines_per_frame")
+
+
+def restart_recorder(request):
+    """One cooperative restart. Never retry, reboot or toggle Live View."""
+    before = run(request)
+    if (before["mode"] != "ptp" or before["movie_select"] != 2 or
+            not before["movie_mode"] or not before["live_view"] or
+            any(before[k] for k in ("recording", "recording_custom", "mounted", "streaming",
+                                    "file_writes", "assert_count", "gui_state"))):
+        raise RuntimeError("requires idle movie Live View and PTP with writes disabled")
+    page = BASE + 55
+    code, reply = request(bridge.RAWUSB_OPCODE, page)
+    if code != 0x2001 or len(reply) != 16:
+        raise RuntimeError("recorder restart refused or unconfirmed, check state before retrying")
+    echo, previous, current, generation = struct.unpack("<4I", reply)
+    if echo != page or not previous or not current or previous == current or not generation:
+        raise ValueError("invalid recorder restart acknowledgement")
+    after = run(request)
+    keys = ("mode", "live_view", "movie_mode", "movie_select", "recording", "recording_custom",
+            "resolution_code", "fps_code", "shutter_count", "shutter_plus_lv", "assert_count")
+    changed = [k for k in keys if before[k] != after[k]]
+    if changed:
+        raise RuntimeError("recorder restarted but state changed for " + ", ".join(changed))
+    return dict(previous_task=previous, current_task=current, generation=generation,
+                **{k: after[k] for k in keys})
+
+
+def stack(request):
+    page = BASE + 54
+    code, reply = request(bridge.RAWUSB_OPCODE, page)
+    if code != 0x2001 or len(reply) != 16:
+        raise RuntimeError("PTP stack reporting unavailable on this bridge")
+    echo, task, used, free = struct.unpack("<4I", reply)
+    if echo != page or (used | free) & 3 or used+free > 0xffffffff:
+        raise ValueError("invalid stack sample")
+    return dict(task_id=task, used=used, free=free, total=used+free,
+                sampled=bool(used+free))
+
+
+def chooser(request, command):
+    page = BASE + 51 + ("status", "off", "on").index(command)
+    code, reply = request(bridge.RAWUSB_OPCODE, page)
+    if code != 0x2001 or len(reply) != 8:
+        raise RuntimeError("chooser unavailable, check bridge version and idle PTP mode")
+    echo, enabled = struct.unpack("<II", reply)
+    if echo != page or enabled > 1 or (command != "status" and enabled != (command == "on")):
+        raise RuntimeError("invalid USB chooser response")
+    return {"chooser": bool(enabled)}
+
+
+def remote(request, command):
+    """Fixed actions only. Never retry a button or recording request."""
+    import time
+    def status():
+        code, metadata, data = request(bridge.RAWUSB_OPCODE, BASE + 32, download=True)
+        if (code != 0x2001 or len(data) != 4 * len(REMOTE_FIELDS) or
+                metadata != struct.pack("<II", len(data), zlib.crc32(data))):
+            raise RuntimeError("remote status unavailable or corrupt, check PTP mode and bridge version")
+        state = dict(zip(REMOTE_FIELDS, struct.unpack("<14I", data)))
+        if state.pop("action") != 32:
+            raise RuntimeError("unknown remote status")
+        return state
+
+    if command == "status":
+        return status()
+    if command in ("photo-on", "photo-off") and run(request, "inspect").get("selector_waiting"):
+        status()
+        time.sleep(0.5)  # Let the shoot task leave the chooser's playback mode.
+    page = BASE + 32 + REMOTE.index(command)
+    code, reply = request(bridge.RAWUSB_OPCODE, page)
+    if code != 0x2001 or reply != struct.pack("<I", page):
+        raise RuntimeError(f"{command} rejected, check selector, recorder, battery and USB state")
+    deadline = time.monotonic() + (40 if command == "test-stop" else 5)
+    while True:
+        state = status()
+        if command == "test-take":
+            if state["busy"] and state["pending"]:
+                return state
+        elif command == "test-stop":
+            if not state["pending"] and not state["busy"]:
+                return state
+        else:
+            key, value = command.split("-")
+            if state["live_view" if key == "photo" else key] == (value == "on"):
+                return state
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"{command} not confirmed, last state {state}")
+        time.sleep(0.25)
+
+
+def recovery(request, command):
+    page = BASE + 48 + ("status", "arm", "disarm").index(command)
+    code, meta, data = request(bridge.RAWUSB_OPCODE, page, download=True)
+    if (code != 0x2001 or len(data) != 20 or
+            meta != struct.pack("<II", 20, zlib.crc32(data))):
+        raise RuntimeError("recovery request rejected or unavailable")
+    stage, cause, heartbeat, fatal, asserts = struct.unpack("<5I", data)
+    if stage > 4 or cause > 3:
+        raise ValueError("invalid recovery state")
+    return dict(state=("off", "armed", "waiting", "countdown", "spent")[stage],
+                cause=("none", "ml-fatal", "canon-assert", "debug-stall")[cause],
+                debug_heartbeat=heartbeat, ml_fatal_count=fatal, canon_assert_count=asserts)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
+    sub.add_parser("remote", help="ML controls, test-take records 13 s of 14-bit RAW").add_argument(
+        "command", choices=REMOTE)
+    sub.add_parser("recovery", help="experimental one-shot reboot for this boot").add_argument(
+        "command", choices=("status", "arm", "disarm"))
+    sub.add_parser("chooser", help="USB chooser on future connections").add_argument(
+        "command", choices=("status", "off", "on"))
+    sub.add_parser("restart-recorder", help="restart only the idle ML RAW worker in movie Live View")
+    sub.add_parser("stack", help="read the latest PTP task stack watermark")
     sub.add_parser("state")
     sub.add_parser("inspect", help="read state, optional C provider flag and Canon storage IDs")
     sub.add_parser("mode").add_argument("mode", choices=MODES)
@@ -167,7 +281,18 @@ def main():
         if not data or len(data) > LIMIT:
             parser.error("scratch accepts 1 to 65536 bytes")
     with session() as request:
-        result = run(request, args.action, data, getattr(args, "mode", None))
+        if args.action == "restart-recorder":
+            result = restart_recorder(request)
+        elif args.action == "stack":
+            result = stack(request)
+        elif args.action == "chooser":
+            result = chooser(request, args.command)
+        elif args.action == "recovery":
+            result = recovery(request, args.command)
+        elif args.action == "remote":
+            result = remote(request, args.command)
+        else:
+            result = run(request, args.action, data, getattr(args, "mode", None))
     if args.action == "get":
         with args.file.open("xb") as out:
             out.write(result)

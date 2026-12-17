@@ -9,7 +9,9 @@ Recorded MLV files (needs rawusb.mo with MLV support, capability bit 128):
   5d4_ptp_fetch.py --mlv-list
   5d4_ptp_fetch.py --mlv-get INDEX --out DIR
 
-Nothing is written to the camera. MLV chunks are CRC-checked.
+No camera files are written. Combined bridges use a temporary read-only
+Files session, resume .part files and hash locally. --legacy-crc requests
+the slower per-chunk camera CRC path used by older bridges.
 """
 import argparse
 import fnmatch
@@ -227,6 +229,96 @@ def mlv_get(ptp, index, out):
     return dest
 
 
+def files_copy(path, size, out):
+    """Read from the combined bridge with exclusive ownership of the file path."""
+    import importlib
+    import time
+    control = importlib.import_module("5d4_control")
+    storage = importlib.import_module("5d4_storage")
+
+    def mode(target=None):
+        with control.session() as request:
+            state = control.run(request, action="mode" if target else "state", mode=target)
+        if any(state[k] for k in ("recording", "recording_custom", "streaming", "mounted")):
+            raise RuntimeError("camera busy")
+        return state["mode"]
+
+    original = mode()
+    if original not in ("ptp", "files"):
+        raise RuntimeError("camera is not in PTP or Files mode")
+    try:
+        if original == "ptp":
+            if mode("files") != "files":
+                raise RuntimeError("Files mode unavailable")
+            time.sleep(0.25)
+        ptp = storage.PTP()
+        try:
+            fs = storage.ModuleBackend(ptp, writable=False, lease=True)
+        except BaseException:
+            ptp.close()
+            raise
+        try:
+            return copy_stream(fs, path, size, out)
+        finally:
+            fs.close()
+    finally:
+        if original == "ptp" and mode("ptp") != "ptp":
+            raise RuntimeError("failed to restore PTP mode")
+
+
+def copy_stream(fs, path, size, out):
+    """Copy a finalized clip. Recheck both ends of a partial file on resume."""
+    import hashlib
+    import os
+    import time
+
+    if not path.startswith(("A:/", "B:/")):
+        raise ValueError("invalid card path")
+    parts = path.replace(":", "", 1).split("/")
+    node = fs.stat(parts)
+    if not node or node.isdir or node.size != size or not size:
+        raise RuntimeError("missing or resized clip")
+    out.mkdir(parents=True, exist_ok=True)
+    dest = out / "_".join(parts)
+    partial = dest.with_name(dest.name + ".part")
+    if dest.exists():
+        raise FileExistsError(dest)
+    digest = hashlib.sha256()
+    start = time.monotonic()
+    try:
+        fd = os.open(partial, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    except OSError as exc:
+        raise RuntimeError(f"cannot open {partial}") from exc
+    with os.fdopen(fd, "r+b") as f:
+        import fcntl
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        st = os.fstat(fd)
+        if st.st_nlink != 1 or st.st_size > size or dest.exists():
+            raise RuntimeError("unexpected partial file")
+        offset = st.st_size // fs.step * fs.step
+        if offset:
+            for pos in sorted({0, offset - fs.step}):
+                f.seek(pos)
+                if fs.read(parts, pos, fs.step) != f.read(fs.step):
+                    raise RuntimeError("partial file does not match camera")
+            f.seek(0)
+            for _ in range(offset // fs.step):
+                digest.update(f.read(fs.step))
+        for data in fs.stream_file(parts, size, offset):
+            f.write(data)
+            digest.update(data)
+        if f.tell() != size:
+            raise RuntimeError("incomplete file")
+        f.flush()
+        os.fsync(fd)
+        os.link(partial, dest)
+        partial.unlink()
+    elapsed = time.monotonic() - start
+    print(f"Files: {size-offset} bytes in {elapsed:.2f}s, {(size-offset)/elapsed/1e6:.2f} MB/s, "
+          f"local SHA256 {digest.hexdigest()}", file=sys.stderr)
+    return dest
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--list", action="store_true")
@@ -241,6 +333,7 @@ def main():
                     help="save one EDMAC 8 Bayer buffer (1080p Live View) for format analysis")
     ap.add_argument("--live-view", action="store_true",
                     help="with --geometry: start Canon remote Live View for the check, then stop it")
+    ap.add_argument("--legacy-crc", action="store_true", help="force camera-side CRC for MLV")
     a = ap.parse_args()
     ptp = PTP()
     try:
@@ -272,11 +365,21 @@ def main():
             return
         if a.mlv_list or a.mlv_get is not None:
             rawusb_check(ptp)
+            combined = ptp.last_params[1] & 0x800
             if a.mlv_list:
                 for i, size, path in mlv_list(ptp):
                     print(f"{i:3d} {size if size is not None else '?':>12} {path}")
             if a.mlv_get is not None:
-                print(mlv_get(ptp, a.mlv_get, a.out))
+                if combined and not a.legacy_crc:
+                    entries = {i: (path, size) for i, size, path in mlv_list(ptp)}
+                    if a.mlv_get not in entries:
+                        raise RuntimeError("unknown clip index")
+                    path, size = entries[a.mlv_get]
+                    owner, ptp = ptp, None
+                    owner.close()
+                    print(files_copy(path, size, a.out))
+                else:
+                    print(mlv_get(ptp, a.mlv_get, a.out))
             return
         objs = [o for o in objects(ptp) if o["format"] != 0x3001]
         if a.list:
@@ -296,7 +399,8 @@ def main():
                 sys.exit(f"GetObject: {code:#06x}")
             print(f"{dest} {dest.stat().st_size} bytes (camera says {o['size']})")
     finally:
-        ptp.close()
+        if ptp is not None:
+            ptp.close()
 
 
 if __name__ == "__main__":

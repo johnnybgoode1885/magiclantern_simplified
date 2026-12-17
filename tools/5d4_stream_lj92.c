@@ -140,7 +140,7 @@ int main(int argc, char **argv)
 {
     if (argc != 3) return 2;
     unsigned width = strtoul(argv[1], NULL, 10), height = strtoul(argv[2], NULL, 10);
-    if (!((width == 2232 && height == 1261) || (width == 1920 && height == 1080) ||
+    if (!((width == 2232 && (height == 1261 || height == 936)) || (width == 1920 && height == 1080) ||
           (width == 1280 && height == 720))) return 2;
     int rc = decode(width, height);
     if (rc) fprintf(stderr, "invalid Canon SOF3 frame at check %d\n", rc);

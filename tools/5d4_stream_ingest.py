@@ -6,6 +6,7 @@ pieces are detected from MLVI. Direct --usb-index uses the read-only legacy
 MLV operation and only supports one-piece clips. Camera recording must be off.
 """
 import argparse
+from collections import deque
 import hashlib
 import json
 import errno
@@ -22,7 +23,7 @@ from usb5d4_ptp import PTP
 OP, LIST, READ = 0xA1E9, 0x52415730, 0x46000000
 BLOCK = 1 << 20
 MLVI = struct.Struct("<4sI8sQHHIHHIIII")
-RASTERS = {(2232, 1261), (1920, 1080), (1280, 720)}
+RASTERS = {(2232, 1261), (1920, 1080), (1280, 720), (2232, 936)}
 WAVI = (1, 1, 48000, 96000, 2, 16)
 
 
@@ -38,10 +39,11 @@ def exact(source, count):
 
 
 def signature(header):
-    kind, size, version, guid, index, total, flags, video, audio, frames, _, num, den = MLVI.unpack(header)
+    kind, size, version, guid, index, total, flags, video, audio, frames, blocks, num, den = MLVI.unpack(header)
     require((kind, size, version.rstrip(b"\0")) == (b"MLVI", MLVI.size, b"v2.0"), "bad MLVI header")
     require(guid and 0 <= index < total <= 100, "invalid clip ID or split count")
-    require(flags == 0 and frames > 0, "incomplete take or recorder reported a write failure")
+    audio_tail = index > 0 and index == total - 1 and audio and blocks
+    require(flags == 0 and (frames or audio_tail), "incomplete take or recorder reported a write failure")
     require((video, audio) in ((33, 0), (33, 1)) and num == 25 * den and den, "expected LJ92 25 fps")
     return (guid, total, audio, num, den), index, frames
 
@@ -84,7 +86,7 @@ def check_jpeg(jpeg, width, height):
     raise ValueError("missing JPEG scan")
 
 
-def inspect(path, strict=False, decoder=None, media_hash=None):
+def inspect(path, strict=False, decoder=None, media_hash=None, timeline=None):
     """Bounded memory, validate across splits and hash every byte including warm-up NULL blocks."""
     with path.open("rb") as first:
         clip, part, _ = signature(exact(first, MLVI.size))
@@ -94,6 +96,9 @@ def inspect(path, strict=False, decoder=None, media_hash=None):
     require(not path.with_suffix(f".M{total-1:02d}").exists(), "extra split piece, inspect MLVI fileCount")
     previous, prev_ts, gaps, worst, count = None, None, 0, 0, 0
     audio_bytes = audio_blocks = 0
+    missing_slots = gap_intervals = video_bytes = peak_second = 0
+    window = deque(maxlen=25)
+    window_bytes = 0
     geometry = None
     pieces = []
     for index, piece in enumerate(paths):
@@ -103,6 +108,8 @@ def inspect(path, strict=False, decoder=None, media_hash=None):
             current, actual_index, declared = signature(mlvi)
             require(clip == current and actual_index == index, f"mismatched split {index}")
             digest = hashlib.sha256(mlvi)
+            prior_blocks = audio_blocks
+            declared_audio = MLVI.unpack(mlvi)[10]
             local_count, rawi, wavi = 0, False, False
             while f.tell() < size:
                 offset = f.tell()
@@ -146,9 +153,24 @@ def inspect(path, strict=False, decoder=None, media_hash=None):
                     if previous is not None:
                         require(n > previous and ts > prev_ts, "reordered frame or timestamp")
                         gaps += n - previous - 1
-                        worst = max(worst, ts - prev_ts)
+                        delta = ts - prev_ts
+                        worst = max(worst, delta)
+                        # 25p only. Round to the nearest period, independently
+                        # of frame IDs (capture drops may never receive an ID).
+                        skipped = max(0, (delta + 20000) // 40000 - 1)
+                        missing_slots += skipped
+                        gap_intervals += int(skipped > 0)
                     else:
                         gaps += n
+                    if timeline is not None:
+                        timeline.write(f"{count},{n},{ts},{index},{offset},{length}\n")
+                    video_bytes += length
+                    if len(window) == window.maxlen:
+                        window_bytes -= window[0]
+                    window.append(length)
+                    window_bytes += length
+                    if len(window) == window.maxlen:
+                        peak_second = max(peak_second, window_bytes)
                     previous, prev_ts = n, ts
                     local_count += 1
                     count += 1
@@ -169,13 +191,22 @@ def inspect(path, strict=False, decoder=None, media_hash=None):
                     audio_bytes += samples
                 else:
                     require(key in (b"IDNT", b"RAWC"), f"unexpected block {key!r}")
-            require(local_count == declared and bool(wavi) == bool(audio), f"unfinalized part {index}")
+            # Older finalized clips wrote zero even with PCM. A nonzero
+            # declaration must match this piece, including an audio-only tail.
+            require(rawi and local_count == declared and bool(wavi) == bool(audio)
+                    and declared_audio in (0, audio_blocks - prior_blocks), f"unfinalized part {index}")
             require(f.tell() == size and not f.read(1), "file size changed")
             pieces.append(dict(name=piece.name, bytes=size, sha256=digest.hexdigest()))
     require(not audio or audio_blocks, "audio advertised without PCM blocks")
     if strict:
         require(not gaps and worst < 60000, "video cadence or frame gap")
-    return dict(guid=f"{guid:016x}", width=geometry[0], height=geometry[1],
+    video_end = prev_ts + 40000
+    return dict(missing_time_slots=missing_slots, gap_intervals=gap_intervals,
+                video_end_us=video_end, video_bytes=video_bytes,
+                required_video_Bps_25p=video_bytes * 25 // count,
+                peak_25_frames_bytes=peak_second or None,
+                audio_end_minus_video_us=(audio_bytes * 1000000 // WAVI[3] - video_end) if audio else None,
+                guid=f"{guid:016x}", width=geometry[0], height=geometry[1],
                 sof_precision=14, black=geometry[3], white=geometry[4], frames=count,
                 missing_ordinals=gaps, longest_interval_us=worst, audio_blocks=audio_blocks,
                 audio_samples=audio_bytes // 2, pieces=pieces)
@@ -242,9 +273,9 @@ def copy_local(source, directory):
     return output, digests
 
 
-def checked_take(source, strict, decoder, destination=None):
+def checked_take(source, strict, decoder, destination=None, timeline=None):
     if decoder is None:
-        return inspect(source, strict)
+        return inspect(source, strict, timeline=timeline)
     digest = hashlib.sha256()
     packed = (destination / "frames.raw14").open("xb") if destination else None
 
@@ -258,7 +289,7 @@ def checked_take(source, strict, decoder, destination=None):
             require(packed.write(result.stdout) == len(result.stdout), "short packed RAW14 write")
 
     try:
-        report = inspect(source, strict, decode)
+        report = inspect(source, strict, decode, timeline=timeline)
         report["raw14_sha256"] = digest.hexdigest()
         if packed:
             packed.flush()
@@ -299,13 +330,20 @@ def ingest(source, usb_index, output, strict=False, decoder=None):
                 ptp.close()
         else:
             local, original = copy_local(source, directory)
-        report = checked_take(local, strict, decoder, directory)
+        # The packed RAW stream has no timestamps. Keep an exact mapping
+        # to the source blocks so playback can preserve capture gaps.
+        with (directory / "timeline.csv").open("x", encoding="ascii") as timeline:
+            timeline.write("output_index,frame_number,timestamp_us,piece,offset,block_bytes\n")
+            report = checked_take(local, strict, decoder, directory, timeline)
+            timeline.flush()
+            os.fsync(timeline.fileno())
         if original:
             require(original == [p["sha256"] for p in report["pieces"]], "host copy hash mismatch")
         for part in report["pieces"]:
             publish(directory / part["name"], output / part["name"])
         if decoder is not None:
             publish(directory / "frames.raw14", output / "frames.raw14")
+        publish(directory / "timeline.csv", output / "timeline.csv")
         with (output / "manifest.json").open("x", encoding="utf8") as manifest:
             print(json.dumps(report, indent=2), file=manifest)
             manifest.flush()
@@ -318,7 +356,7 @@ def main():
     sources = ap.add_mutually_exclusive_group(required=True)
     sources.add_argument("source", nargs="?", type=Path, help="first MLV path, mounted or local")
     sources.add_argument("--usb-index", type=int, help="one-piece rawusb MLV index over exclusive USB")
-    ap.add_argument("--output", type=Path, help="new host directory, omit to inspect local files in place")
+    ap.add_argument("--output", type=Path, help="new host directory for verified files, frame timeline and manifest")
     ap.add_argument("--strict", action="store_true", help="reject missing frame ordinals or intervals >=60 ms")
     ap.add_argument("--decoder", type=Path, help="local 5d4_stream_lj92 executable to validate every pixel "
                                                "and export frames.raw14 with --output")

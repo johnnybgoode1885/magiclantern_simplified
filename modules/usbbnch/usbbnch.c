@@ -10,14 +10,12 @@
 #include "tskmon.h"
 #include "reuse.h"
 
-typedef int (*handler_t)(void *, struct ptp_context *, uint32_t, uint32_t, uint32_t, uint32_t);
-extern int ptp_5d4_find_operation(uint32_t opcode, handler_t *handler);
-extern int ptp_5d4_add_operation(uint32_t opcode, handler_t handler, int notify);
-extern int ptp_5d4_remove_operation(uint32_t opcode, int notify);
+#include "../ptp_5d4.h"
 static volatile int busy;
 
 static int bench(void *unused, struct ptp_context *ctx, uint32_t opcode,
-                 uint32_t session, uint32_t transaction, uint32_t page)
+                 uint32_t session, uint32_t transaction, uint32_t page,
+                 uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5)
 {
     if (!ctx || !ctx->send_resp) return 1;
     struct ptp_msg r = {.id = PTP_RC_GeneralError, .session = session, .transaction = transaction};
@@ -52,7 +50,7 @@ static int bench(void *unused, struct ptp_context *ctx, uint32_t opcode,
 
 static unsigned int bench_init(void)
 {
-    handler_t handler = NULL;
+    canon_ptp_handler handler = NULL;
     if (!is_camera("5D4", "1.3.3") || ptp_5d4_find_operation(BENCH_OP, &handler) != 25)
         return 1;
     return ptp_5d4_add_operation(BENCH_OP, bench, 0) != 0;
@@ -60,7 +58,7 @@ static unsigned int bench_init(void)
 
 static unsigned int bench_deinit(void)
 {
-    handler_t handler = NULL;
+    canon_ptp_handler handler = NULL;
     if (busy) return 1;
     release_source();
     if (!ptp_5d4_find_operation(BENCH_OP, &handler) && handler == bench)

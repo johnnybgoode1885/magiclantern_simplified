@@ -29,9 +29,9 @@ for src_text, replacement in [
         ('6u * 1024u', '48u * 1024u'), ('MAX_WIDTH 2232', 'MAX_WIDTH 4960'),
         ('input[pos] == 14', 'input[pos] == 12'), ('8192,8192', '2048,2048'),
         ('1 << 14','1 << 12'), ('packed << 14','packed << 12'), ('used += 14','used += 12'),
-        ('width == 2232 && height == 1261', 'width == 4104 && height == 2166'),
+        ('width == 2232 && (height == 1261 || height == 936)', 'width == 4104 && height == 2166'),
         ('width == 1920 && height == 1080', 'width == 4960 && height == 2616'),
-        ('width == 1280 && height == 720','0')]:
+        ('width == 1280 && height == 720','width == 4096 && height == 2160')]:
     assert text.count(src_text) == 1, src_text
     text = text.replace(src_text,replacement)
 (base/'build/decode12.c').write_text(text)
@@ -72,7 +72,7 @@ compile_c('layout','-Wall','-Werror','tests/layout.c')
 tiles = [tuple(map(int, line.split())) for line in run('build/layout', stdout=sp.PIPE).splitlines()]
 text = (base/'../../tools/5d4_stream_lj92.c').read_text()
 text = text.replace('6u * 1024u', '48u * 1024u').replace('MAX_WIDTH 2232','MAX_WIDTH 4960')
-text = text.replace('width == 2232 && height == 1261','(width == 2496 || width == 2464 || width == 4960) && height == 2616')
+text = text.replace('width == 2232 && (height == 1261 || height == 936)','(width == 2496 || width == 2464 || width == 4960) && height == 2616')
 (base/'build/decode14.c').write_text(text)
 compile_c('decode14','build/decode14.c')
 with mlv.open('rb') as f:

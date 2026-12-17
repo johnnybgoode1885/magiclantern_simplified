@@ -75,7 +75,7 @@ static int FIO_WriteFile(FILE *f, void *b, size_t n)
 #define FIO_RenameFile rename
 #include "../usbstor.c"
 
-typedef int (*handler)(void *, struct ptp_context *, uint32_t, uint32_t, uint32_t, uint32_t);
+typedef canon_ptp_handler handler;
 int ptp_5d4_find_operation(uint32_t op, handler *h) { (void)op; (void)h; return 25; }
 int ptp_5d4_add_operation(uint32_t op, handler h, int n) { (void)op; (void)h; (void)n; return 0; }
 int ptp_5d4_remove_operation(uint32_t op, int n) { (void)op; (void)n; return 0; }
@@ -131,6 +131,6 @@ void execute(unsigned cmd, const void *data, int size, struct transfer *t)
     t->remaining = size;
     t->n = 0;
     struct ptp_context ctx = {t, send_data, recv_data, reply, data_size};
-    assert(!usbstor_handle(NULL, &ctx, USBSTOR_OPCODE, 1, 1, cmd));
+    assert(!usbstor_handle(NULL, &ctx, USBSTOR_OPCODE, 1, 1, cmd, 0, 0, 0, 0));
     assert(t->remaining == 0);
 }
