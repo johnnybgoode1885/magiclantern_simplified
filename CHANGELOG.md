@@ -2,6 +2,14 @@
 
 ## Unreleased 5D4 1.3.3 work
 
+- Add ARM/Thumb module relocations and 5D4 firmware interface checks.
+- Extend in-camera focus and exposure guides, preview aids and Filmlook.
+- Add LJ92 recorder startup, buffer management, monitoring, and clip review
+  improvements. The default extra buffer is 384 MiB and Prewrite can be
+  turned off. Prewrite can delay capture and adds padding to each clip.
+- Extend optional USB control, storage and RAW transport. Add offline clip
+  verification, recovery and benchmarking tools.
+
 ### 2026-12-13 to 2026-12-14
 
 #### Camera controls and packaging

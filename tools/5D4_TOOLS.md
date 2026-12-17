@@ -51,14 +51,69 @@ python3 tools/5d4_ptp_fetch.py --rec-logs captures/logs
 python3 tools/5d4_ptp_fetch.py --geometry
 ```
 
-The MLV index is taken from the current `--mlv-list` output. Retrieve every
-chunk of a split recording. Downloads check transfer sizes and MLV chunks
-use CRC checks. A failed transfer can leave a partial host file; preserve
-the camera original. `--geometry --live-view` changes Canon remote mode,
-starts Live View, then attempts to stop it and leave remote mode.
+The MLV index comes from the current `--mlv-list` output. Combined bridges
+use a temporary read-only Files lease on Linux (requires fusepy and libfuse,
+no mount). The host selects one path and negotiates sequential reads.
+Older combined builds use indexed Files reads. The client checks PTP replies,
+file and chunk sizes, and computes SHA-256 locally. A local hash alone cannot
+establish equality with the camera original. Use `--legacy-crc` for per-block
+camera CRCs. This slower path is automatic on standalone bridges.
+
+To resume a Files copy of an unchanged clip, repeat the same command. The
+client checks the first and last complete windows of the partial file and
+replaces its incomplete tail. It cannot detect changes in the middle of a
+same-size source. Preserve the original. A split clip needs every part and
+the MLV index lists only the main .MLV files.
+
+### Remote checks with the combined bridge
+
+Run `python3 tools/5d4_control.py remote status` in PTP mode. Replace
+`status` with `photo-on` or `photo-off` for photo Live View, or `menu-on`
+or `menu-off` for the ML menu. Photo commands require the photo selector.
+The generic `--geometry --live-view` request uses Canon remote mode and
+can be rejected.
+
+With the matching mlv_lite module loaded, `verify-on`, `verify-off`,
+`sound-on` and `sound-off` change the current session. `test-take` writes
+a clip to the selected card. It requires movie Live View, 1080p25, RAW
+enabled, 14-bit lossless, ready geometry, two battery bars or more and
+at least 2 GiB free. The capture task requests a stop after 13 seconds.
+Startup and flushing take additional time. `test-stop` stops a remote
+test early. Wait until both pending and busy clear before downloading.
+The physical selector and power switch remain manual.
 
 Use `--help` for the additional buffer-capture and USB-tracing options.
 The custom bridge version must match the tool's capability checks.
+
+### Experimental crash recovery
+
+Use the combined USB bridge with the matching 5D4.133 core, symbol file
+and mlv_lite. Recovery starts off on every boot. The **Debug → Crash recovery**
+menu and the following commands control the same one-shot monitor.
+
+```sh
+python3 tools/5d4_control.py recovery status
+python3 tools/5d4_control.py recovery arm
+python3 tools/5d4_control.py recovery disarm
+```
+
+Read status twice a few seconds apart. Check that the debug heartbeat
+advances before arming. A new ML fatal report, a Canon assertion seen by
+the bridge, or a previously running debug task missing 30 seconds of idle
+heartbeats can initiate recovery. A Canon assertion can be recoverable.
+Ordinary ML assertion reports do not trigger the monitor.
+
+The observer requires ten more seconds of idle samples. Recording,
+pending or draining RAW work, a missing recorder callback, card jobs,
+USB activity, low battery or shutdown block the countdown. Opening the ML
+menu during the countdown disarms it. A recovered heartbeat cancels a
+stall countdown. The spent state means the attempt was consumed, even if
+the final checks blocked it or Canon declined the request.
+
+This software monitor depends on the DryOS scheduler, clock task and
+property service. It cannot recover every task hang or a hard lockup.
+It cannot guarantee that all card writes have finished. Unsaved settings
+or data may be lost. Keep the previous working runtime available.
 
 ## Camera updates and probe execution
 
@@ -164,8 +219,15 @@ prior module and settings before installation. Changing binaries requires
 a restart. Changing services within this build does not.
 
 The list highlights the saved choice until you press SET or unplug.
-Turn a dial or move the joystick to navigate. While selector_waiting is true,
-host mode changes are refused. After confirmation use **Prefs → USB mode**. For Files, install fusepy and libfuse, select Files
+Turn a dial or move the joystick to navigate. The highlight is a suggestion.
+PTP accepts host controls immediately, even during the startup delay.
+Remote status, mode changes and updates dismiss the list. Passive `inspect`
+and `chooser status` leave it open. SET confirms a different service.
+Use **Prefs → USB chooser** or `python3 tools/5d4_control.py chooser off`
+to start future connections directly in PTP. Use `chooser on` to restore
+the list on reconnect. Normal ML config saving persists the setting.
+Native disks still require the list and physical SET. Switch other services
+under **Prefs → USB mode**. For Files, install fusepy and libfuse, select Files
 first and run the first command. Run the second in another terminal before
 changing modes. If only DCIM/MISC appears, the fallback is active. Unmount
 and check the camera selection. Keep recording off and use one client.
@@ -204,15 +266,10 @@ Use `state` for state only. The `put FILE`, `get NEWFILE` and `clear`
 subcommands operate on 1–65536 bytes of private diagnostic RAM with CRC
 and write readback. A disconnect clears it. No arbitrary address interface.
 
-- Direct MLDISK.IMG relay runs SCSI on the camera over PTP without FUSE.
-- Files, a FAT snapshot, and an SBC flash drive are separate card views.
-- The RAW recorder and finalized lossless takes use the stream tools above.
-- Preview, loopback, and the SBC webcam use the webcam tool above.
 
 Run the offline suite from a built 5D4.133 checkout with Python 3.11+,
 PyUSB, NumPy, FFmpeg, mtools, dosfstools, libusb development files, Clang,
-the ARM toolchain and qemu-arm. The optional guest tests also require a
-matching kernel and modules. Omit --reference without
+the ARM toolchain and qemu-arm. The optional guest tests also require a compatible guest kernel and its matching modules. Omit --reference without
 the private archive, and --guests without matching kernel files.
 
 ```sh
@@ -231,7 +288,6 @@ cc -O3 -Wall -Wextra -Werror tools/5d4_usb_async.c -pthread -lusb-1.0 -o ./usb5d
 ./usb5d --interleave
 ./usb5d --interleave-long
 ```
-
 
 ## Optional paired lossless recorder
 
@@ -299,7 +355,7 @@ MLV listing and supply a new output directory.
 
 ### Experimental 4K and wide captures
 
-Read the [RAW12 module restrictions](../modules/usbraw4/README.rst) first.
+For companion recording, read the [RAW12 module restrictions](../modules/usbraw4/README.rst) first.
 The receiver requires an existing Canon 4K25 card recording and an idle
 `usbraw4` sender. Keep other recorder and probe modules disabled. Use a new
 directory and allow 13,333,896 bytes per frame plus 64 MiB of free space.
@@ -327,6 +383,24 @@ python3 tools/5d4_wide_recover.py --decoder ./wide_decode --out recovered part1.
 
 ## Files, images and desktop helpers
 
+### Recover a truncated recorder chunk
+
+Run on a copy of a single 5D4 MLV or M00 chunk. The first command only
+reports integrity. The second writes a new standalone file, stopping before
+the first invalid block. Existing files are refused.
+
+```sh
+python3 tools/5d4_mlv_recover.py input.MLV
+python3 tools/5d4_mlv_recover.py input.MLV --output recovered.MLV
+```
+
+The tool checks 5D4 RAWI geometry, mono 48 kHz PCM metadata, block bounds,
+video and audio ordering, LJ92 tables, predictor, dimensions and JPEG
+endpoints. It preserves complete blocks and original timestamps, fixes
+header counts and flags and does not join chunks, recover missing bytes
+or validate every entropy code. Inspect the result in a player.
+
+
 - `5d4_devices.py` implements the optional views for `5d4_storage.py --devices`.
   They appear inside the mount. Memory views read user-supplied dumps.
 - `python3 tools/5d4_desktop.py` packages the Files client with fusepy and
@@ -351,6 +425,8 @@ folder. It requires write access, and removals or renames also require
 `--allow-delete`. Keep an independent backup before applying changes.
 
 ## USB measurements and offline diagnostics
+
+### Live benchmarks
 
 Use one client and an idle camera for each live benchmark. Run only the
 command for the installed module. Card reads include storage latency.
@@ -404,3 +480,112 @@ inputs. Keep generated headers, private inputs and reports outside Git.
 | `modules/usbplus/tests` | `bridge.py`, `panel_check.py`, `storage.py` and `file_disk.py` cover control, display and files. `stream.py`, `stream_ingest.py`, `stream_replay.py`, `mirror.py` and `webcam.py` cover media. Guest helpers include `ptp_guest.py`, `ptp_qemu.py` and `webcam_qemu.py`. |
 | `modules/usbraw4/tests` | `verify.py`, `replay.py`, `budget.py` and `disk.py` check RAW12 behavior, timing estimates and disk throughput. |
 | `modules/usbstor/tests` | `card.py` and `mock_ptp.py` exercise card access and simulate transport. `qemu_disk.py`, `guest_disk.py` and `guest_fuse.py` exercise disk and FUSE access in guests. |
+
+## RAW lens timeline
+
+Enable RAW video → Clip timing → Lens timeline before recording. Copy the original MLV, adjacent split files and ML/LOGS/RAW4K.LOG into a working directory. Keep the original clip basename. From the repository root run
+
+```sh
+python3 tools/5d4_lens_csv.py captures/take.MLV captures/RAW4K.LOG > lens.csv
+```
+
+The CSV pairs each video timestamp with the last zoom and focus report at or before it. Blank values indicate unknowns. Focus uses centimeters or `inf`. The age measures time since the last logged change. Lens reports may lag, especially during card writes. No inertial data is generated. If several sessions share a filename, use a copy of the log containing only the intended session. The exporter rejects dropped reports, conflicting split identifiers and frame count or boundary timestamp mismatches.
+
+## Silent Live View frames
+
+The silent tool accepts a single 1824 × 774 CH8 frame. It also works with the combined RAW USB bridge in idle 1080p25 movie Live View. It needs exclusive access to the bridge. It never releases the mechanical shutter. Output is an uncompressed 16-bit RGGB DNG with the Live View crop, 4/3 vertical scale and provisional black and white defaults of 4088 and 16383. White balance is unspecified.
+
+```sh
+python3 tools/5d4_silent.py example.dng --frame single-frame.bin
+python3 tools/5d4_silent.py subject.dng --live --trigger motion --limit 250
+```
+
+Use `now` for the first available frame, `motion` for two successive spatial changes, or `focus` for two samples near the previous center sharpness peak after a loss of contrast. The live trigger stops after the specified frame count. Panning, noise and subject changes can cause false triggers. Existing DNG files are refused.
+
+## Timelapse deflicker and row gain checks
+
+Use linear P5 16-bit PGM frames with explicit black and white levels, or install rawpy to process camera RAW files. Supply the sequence in time order. Preview the EV changes first. Add `--write` to create XMP sidecars in the input directory. Existing sidecars are refused. The default uses the median brightness of the entire sequence. A radius follows slower changes with a local median. Corrections use the raw percentile, default 50, clamped to ±6 EV. Keep similar framing and lighting.
+
+```sh
+python3 tools/5d4_deflicker.py --radius 3 --percentile 50 frames/*.CR2
+python3 tools/5d4_deflicker.py --black 4088 --white 16383 --write frames/*.pgm
+python3 tools/5d4_gain_rows.py control.dng candidate.dng
+```
+
+The gain comparison needs rawpy and NumPy. Use matched, uniformly illuminated flat fields. It compares corresponding black-subtracted samples in groups of 2, 4 and 8 rows. A repeated difference can come from flicker or sensor correction too. No sensor changes are made.
+
+## External IMU synchronization
+
+Create lens.csv with the RAW lens timeline exporter. Supply an external IMU CSV with the exact header `timestamp_us,gx,gy,gz,ax,ay,az`. Gyro values must be degrees per second and acceleration in m/s². Use two independently identified synchronization events in increasing order. Each anchor is a pair of IMU and video timestamps in microseconds on the input clocks. Supply the mounted orientation as a signed axis permutation in Gyroflow notation, the delivered dimensions and the recorded cadence.
+
+```sh
+python3 tools/5d4_gyro_sync.py lens.csv imu.csv clip.jsonl --anchors 100000 0 10100000 10000000 --size 1920 1080 --fps 25 --orientation XYZ
+```
+
+The exporter applies a linear clock correction, normalizes the first video timestamp to zero and writes Gyroflow Protobuf JSON lines. It rejects excessive clock drift, nonmonotonic data and incomplete coverage. Inspect sync and orientation before stabilization. The file contains no measured rolling shutter readout duration. Dropped video frames require a matching presentation timeline.
+
+## Paired clip verification and writer budget
+
+```sh
+python3 tools/5d4_verify_twins.py CF/clip.MLV SD/clip.MLV
+python3 tools/5d4_lj_budget.py RAW4K.LOG
+```
+
+The read-only comparison requires identical clip names on distinct filesystems. Use `--copies` for offline copies on one filesystem. It checks every part's full length and SHA-256. Split MLV clips must carry consistent GUIDs, indices and final counts across all headers. Unconfirmed sets are rejected. Matching filesystems or paths cannot certify physical card identity. No file is deleted.
+
+The budget tool reads complete LJBATCH samples in each traced FHD-LJ92 take. It compares sampled write speed with the logged video requirement and estimates incoming video bytes during the longest listed video stall. The trace may cover only the tail of a take. Audio, encoding time, write gaps and queue occupancy also matter.
+
+## Offline LJ92 and burst tools
+
+Build from the ML repository root on a little-endian host.
+
+```sh
+cc -O3 -std=c11 tools/5d4_lj_repack.c -o ./5d4_lj_repack
+cc -O3 -std=c11 tools/5d4_burst.c -o ./5d4_burst
+```
+
+For a single extracted 5D4 predictor-1 lossless JPEG payload, specify
+the full raster width and height. Do not pass an MLV container. Use a
+fresh destination and keep the source. An invalid input fails with a
+nonzero exit code. A valid input is passed through if repacking would
+increase its size. The rebuilt tables use the same codes for both channels
+for compatibility with MLV App. This does not modify the camera encoder.
+
+```sh
+( set -C && ./5d4_lj_repack 1920 1080 < frame.lj92 > packed.lj92 )
+```
+
+For two to eight same-exposure Bayer frames, use unpacked little-endian
+16-bit samples in the range 0–16383. Match dimensions, Bayer phase and
+black/white levels. Supply width, height, white level, rejection threshold
+in sensor units, a new output path and input paths. The example threshold
+is illustrative. The output has the same unscaled layout without metadata.
+
+```sh
+./5d4_burst 1920 1080 16383 200 merged.raw first.raw second.raw third.raw
+```
+
+The first frame fixes motion timing. Registration searches whole Bayer
+pairs up to eight pixels in each direction. Ambiguous frames are skipped.
+A clipped channel or a difference at or above the threshold excludes its
+whole quad from that contribution. Areas without support use the reference.
+The tool cannot correct rotation, sub-pixel shifts or changing exposure.
+
+### Repack an entire recording
+
+Build the current 5d4_lj_repack as above. With Python 3, specify the
+first .MLV, a new directory and the encoder executable.
+
+```sh
+python3 tools/5d4_mlv_repack.py take.MLV packed --encoder ./5d4_lj_repack
+```
+
+Keep the original recording and all .M00, .M01, … siblings together.
+Use complete, closed 5D4 LJ92 sets up to 2248×1265. The tool checks
+the chunk headers and block structure before writing. It copies metadata,
+frame padding and PCM, and rewrites video lengths and compressed payloads.
+The supplied C encoder checks rebuilt pixels against the decoded original.
+A source frame stays unchanged when recompression provides no benefit.
+The copy keeps the source GUID. Keep the sets separate and rebuild any
+player index for the new offsets. Never copy an old .IDX into the new
+folder. Processing is offline and requires space for a second recording.

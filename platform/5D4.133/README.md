@@ -4,7 +4,75 @@ This port targets Canon firmware **1.3.3**. Other firmware revisions are not
 supported by its hardcoded interfaces. See the [changelog](../../CHANGELOG.md)
 and [Python tools guide](../../tools/5D4_TOOLS.md).
 
+See [RAW benchmarks](../../tools/5D4_RAWBENCH.md) for profiling, storage
+sweeps, USB test takes, log analysis and buffer simulation.
+
+## Playback and shooting controls
+
+- RAW video → FHD review → Q opens the player controls. Still and Replay
+  start with the most recent local take. Leave Cache LJ previews off for
+  disk playback. Plain 16-bit review is limited to the last chunk.
+- In idle FHD25 on the internal LCD, choose Folder (current DCIM folder
+  or A:/RAW4K or B:/RAW4K), press Q on Scan clips and close the menu.
+  Reopen it and select Clip. Folder page selects groups of 32 short .MLV
+  filenames in directory order within the first 4096 entries. Rescan after
+  changing page, folder or card. Q on Thumbnail or Open clip runs when the menu
+  closes. These actions select a clip in place of the last take and clear
+  its optional RAM preview cache. Thumbnail shows one first-frame preview
+  with the path, dimensions, precision, 25p cadence and frame/chunk counts.
+  Only complete, matching 5D4 FHD25 LJ92 sets with supported headers open.
+- Use Q on Previous frame or Next frame to step, or set Still position
+  and use Q on Seek to position. Close the menu to see each action.
+  A RAM index keeps 64 recent positions plus 64 checkpoints at 32-frame
+  intervals. A cache miss may require rescanning. Replay step decodes
+  every 1st, 2nd, 4th or 8th LJ92 disk frame. Replay rate sets a ceiling
+  of 1, 2 or 5 displayed frames/s or removes the extra delay. Actual speed depends on decoding. Half-press
+  exits. No sound playback or 4K playback.
+- LJ disk preview → Color samples Bayer quads up to 360×204. Preview EV
+  adjusts brightness by whole stops. Preview WB offers approximate daylight,
+  tungsten, shade or custom red and blue trims in sixteenths of base gain.
+  Color look offers Mono grain, Warm and Cool. These settings affect only
+  the color replay display. The original Green option remains the default.
+- RAW histogram → Wide zebra, Wide color or Wide peak selects a
+  full-width sampled RAW monitor where aspect permits. LJ92 starts with
+  72×40 samples. If the scan runs over 6 ms, the next scan uses 36×20.
+  Waveform can reduce its sampling from four Bayer quads per cell to one. The display refreshes at most twice a second.
+  Small highlights and edges between samples can be missed.
+  They may disappear under load. Check recording performance before use.
+- Pre-record → Auto retains up to 96 compressed frames without sound or
+  64 with sound at FHD25. The visible count depends on free contiguous
+  memory. REC arms, REC saves and REC stops. Arming expires after 60 s.
+- Adaptive writes uses the actual padded lengths of queued frames up to
+  8, 12 or 16 MiB per write depending on queue depth. Time left adds a scene estimate. LJ next take can suggest lower
+  precision after 50 saved frames. Q applies the change for future takes.
+  10-bit uses Canon tables. The precision stays fixed within a take.
+- Overlay → LCD aid → Large preview → Full anam. fits a 720-wide luma
+  view for the four anamorphic modes on the idle internal FHD25 display.
+  Level (test) listens for Canon level reports. It sends no enable request.
+  Posture and angular units need hardware confirmation.
+- Shoot → Interval cues uses Timelapse plan timing for manual shooting.
+  Enable Counter guard before starting to skip cues when the previous
+  file number has not advanced or the camera is busy. It stops on counter
+  jumps, unexpected changes or a drive/folder change. File counts do not
+  confirm a successful save. HDR prompts can announce the next shutter
+  after an observed bracket shot. Both options default to off.
+  In fixed ISO photo M, store center in HDR shot plan, then start Photo
+  sequence. HDR next shutter changes Tv on Q. Release manually, check
+  results and restore the original shutter afterwards. No automatic release.
+- Focus → Focus travel monitors a manual move to a mark, stack or rack
+  target. Choose Rack step number before starting a rack rehearsal.
+  It never drives a lens. Distance reports can be coarse.
+
 ## Firmware and RAM audit
+
+Run the ARM loader test with an ARM cross compiler and QEMU. The optional
+ZIP scan models two placements for direct calls into Thumb core code.
+The guest runs the relocation functions with synthetic sections and
+exercises direct and distant calls, jump capacity and allocation failures.
+
+```sh
+python3 platform/5D4.133/check_loader.py --qemu qemu-system-arm --package platform/5D4.133/build/magiclantern.zip
+```
 
 The ZIP build runs [check_foundation.py](check_foundation.py) after module
 staging. Set `RESEARCH_5D4` to an external fixture directory for the
@@ -29,18 +97,115 @@ function entries and data addresses in memory. It does not export samples.
 | Build report | Interpretation |
 | --- | --- |
 | build/module-bindings.tsv | Each staged module import resolved against the linked core ELF |
-| build/prototypes.tsv | Counts from explicit external function prototypes in DWARF, with selected Canon argument counts checked |
+| build/prototypes.tsv | Compiled return and argument classes across the core and staged module objects, including selected static callbacks |
+| build/stub-coverage.tsv | Function entry with instruction set bit, staged import flag and explicit DWARF prototype flag |
+| build/asif-layout.tsv | Input word indices copied to Canon event payloads, reconstructed by [dma_abi.py](dma_abi.py) with verified dumps |
+| build/stub-evidence.tsv | Verified ROM source after relocation, decoded direct branches, extra ROM witness and independent RAM callback slot when available. Generated with captures only |
 | build/platform-macros.tsv | Single-line platform macro values seen by the compiler |
 | build/literal-pools.tsv | Candidate address words by function, including masks, floats and other-camera branches in shared modules |
+
+The signature check compares integer width and signedness, floating-point
+classes, pointers, void results and variadic arguments. It rejects the ARM
+VFP register calling convention. A matching pointer class leaves the
+pointee layout and callback prototype open. Some entries are used only
+as addresses. For example, MLV Lite compares ErrCardForLVApp_handler to
+the current dialog handler. It never calls that address.
+
+### The 82 functions initially missing compiled prototypes
+
+[The review table](stub_abi.tsv) records the even instruction address for
+each Thumb function. Inputs occupy r0 through r3, then successive words at
+entry SP. A star marks a pointer, a dash means no input observed, and an
+underscore skips a register for alignment. A frame count includes the four
+register words. It does not establish how Canon grouped fields into C
+aggregates. Keep the three ASIF frames out of the scalar audio API.
+
+Results use r0 except for a pair in r0:r1. The 32-bit seek caller tests
+only the low word. A byte is zero extended. Status, zero and word describe
+observed values without assuming the original C signedness. Discard means
+the caller must ignore the result. It does not prove a C void declaration.
+
+The checker decodes indexed Thumb branches from ROM1 and checks additional
+references recorded in the table. The 11 canon_edmac_* bodies have no
+independent caller or registration in this review. Keep their programming
+interfaces disabled. RAM corroborates five boot-copied registrations, the
+installed MPU callback and the active Live View dialog. ML's own symbol
+table in RAM cannot independently verify the port. TCM entries use Canon's
+boot copy ranges to locate code in ROM1.
+
+The separate ARM header probe checks [private declarations](include/platform/canon_calls.h)
+and shared interfaces without adding calls to the camera build or counting
+probe symbols as linked prototypes. Every emitted prototype in the review
+is checked against the recorded argument and result classes.
+
+### DMA and return paths
+
+The 11 EDMAC routines, three ASIF routines and 30 return investigations
+cover 35 distinct functions. Nine EDMAC routines are in both groups.
+The exit notes in the review table distinguish observable r0 values
+from results callers can use. For example, the shadow write leaves a
+masked address, and three IRQ restore paths pass the saved interrupt
+mask through r0. Neither value establishes a success code. The startup
+handoff is different. The BTCM scheduler transfers control to FE366258,
+which replaces SP and executes RFEIA. The 5D4 declaration is noreturn.
+
+The connection query follows the 134 ROM rows at FEB82960. Read selector
+offsets jump at 56 and 100. The first word in each row is relative to
+D0005000. Words two and three identify the mask register and bit used by
+disconnect. A unique shadow match identifies the selector, without proving
+the transfer is active. A duplicate match returns 0xFF. Channel 26 has
+read code zero. Channel 25 has no write selector. The two IRQ dispatchers
+load the context from the second word of the callback pair into r0.
+No observed call to the 11 wrappers establishes a valid programming
+sequence or a safe bank selection.
+
+ASIF start inputs are numbered from zero across r0-r3 and the entry
+stack. Both handlers build 19-word events. A dash in the generated map
+means no store observed, not zero. ADC copies inputs 13–18 and DAC copies
+14–19 to event words 0–5. Both copy inputs 0–2 to event words 16–18.
+The DAC caller supplies 48000, 16 and 2 at FE27515E..166. ADC inputs 5
+and 9 and DAC inputs 4, 5 and 10 have no corresponding event store.
+
+The next DAC buffer frame has 57 words. Word 0 counts lengths beginning
+at word 1. The validator sums them and checks the span between start and
+stop addresses at words 51 and 52. It checks words 53–54 and 55–56 as
+pairs for consistent zero values. The posting routine copies the count,
+the selected lengths and both addresses. At FE27B332 a count of 50 or
+more goes directly to the zero exit, so zero alone cannot prove a post.
+The allocation failure path returns 5. Both observed callers ignore the
+posting result. The frame descriptions are for analysis only.
+
+### 1.3.3 interface evidence
+
+The optional capture audit also takes a trusted JSON reference via
+`--rom-windows` or `ML_5D4_ROM_WINDOWS`. Each key is a six-digit
+lowercase hexadecimal ROM file offset, a colon and a decimal byte count.
+Its value is the SHA-256 of that window from the trusted reference image.
+Provide the reference separately from the image under test.
+
+| ROM1 location | Check against the ML interface |
+| --- | --- |
+| FE1718EE, FE1716E0, FE171748 | Three GUI_Control arguments, four words per event, ring cursor at GUI+40, pending count at +12 and queue at +48 |
+| FE10A1E2, FE10A2D4 | Switch and controller jump tables. Switch 8 emits 18 and 19 on press and release. This proves the pair independently of the printed key label |
+| FE29098A | The dispatch cases load GUICMD log strings for generic button 75, lock off 83, slot cover open 85 and startup check 89. Event 78 is MADE_QR_MWB |
+| FE4E3F88, FE2A6CB2, FE2A6CF6 | EventMgr at the pointer in 0x4E88, SW1 at +0x84. The state object and matrix are checked in RAM4 and ROM1 |
+| FE49579C, FE49580E, FE495824, FE495BA6 | GUILockTask stores on, muted and off as 0, 1 and 2 at 0x4C48. The old 0x58F4 tracks the display sensor |
+| FEF2C14A relocated to 0x20B6 | Five dispatcher arguments, three matrix callback arguments and a word result. Both EVF and ComMgr use this dispatcher |
+| FE365B50, FE0DE166 | The assertion branch uses r3 for its target and passes message, file and line in r0 through r2 |
+| FE31A52A, FE43DDF2 | PTP loads four registers and copies six stack words. Response dispatch uses the context handle at +0 and callback at +12 |
+| FE4A81AE, FE32F554, FE32F5A8, FE32F5BA | Timer callbacks receive expiry and context. Status 0x15 already invokes the overrun callback |
+| FE55E62E, FE55E6BE | Mem1ToRaw stores its callback at block offset +4 and forwards two words |
+
+ML samples SW1 on GUI wakeups and dispatches changes locally. A complete
+press and release between wakeups can be missed. Check fast taps, display
+mute and wake, card-cover shutdown and USB transfers on a real camera.
+No dedicated full-shutter GUI event is inferred from the adjacent codes.
 
 Remaining review includes complete parameter types, register ownership,
 GUI key meanings, mode-dependent buffer lifetimes and live callback
 sequences. The literal scan cannot see every computed pointer or instruction
 immediate. The macro comparison detects stale builds. Only the separate
-dump assertions check hardware meaning. Custom Navy Huffman codes are a
-7D2-derived experiment. The stock pair was found in both 5D4 dumps.
-Neither the alternate codes nor live bank writes have been validated by
-this audit. Use Canon tables for baseline testing.
+dump assertions check hardware meaning. The stock pair was found in both 5D4 dumps. Only Canon programs the encoder tables.
 
 The old SD boot-block writer is unavailable on this port. RAM4 at 9448
 contains FE3E0315, a code pointer where the generic path expects a device.
@@ -89,24 +254,127 @@ dimensions saved in the MLV. Select the source in Canon's movie menu.
   stripe. All crops use the same sensor readout.
 - **1080p 25p** has a separate saved Resolution selection. Choose
   **14-bit lossless** or **12-bit lossless** in **1080p format** to record
-  2232 × 1261 (default), 1920 × 1080 or 1280 × 720 without a Canon movie.
+  2232 × 1261 (default), 1920 × 1080, 1280 × 720 or 2232 × 936 without a Canon movie.
   The smaller sizes are experimental centered crops from the same readout.
-  The 16-bit path stays fixed at 1824 × 774.
+  The 16-bit path stays fixed at 1824 × 774. Both paths default to
+  **RAW only** with either card. To request a parallel Canon movie in
+  uncompressed mode, choose **Canon video → 16-bit + Canon**. This
+  selection lasts until restart. LJ92 always captures RAW alone.
 
-**12-bit Navy** and **10-bit Navy** are experimental 1080p format options.
-They use Navy's 7D2 Huffman tables for the two LJ92 components. Both keep
-14-bit stream precision, with reduced input levels (black/white 512/4095
-and 128/1023 respectively). Reducing precision loses information. Huffman
-coding preserves the resulting samples. Neither mode has been tested on
-5D4 hardware. The 4K path still records packed RAW12.
+The capture task runs ahead of the encoder, then the writer. A Canon
+movie start detected during an ML-only take stops further capture even
+when the writer is waiting on the card. The LJ92 session logs a detected
+overlap as `canon_conflict=1`. This samples Canon's movie recording state
+and cannot measure internal Live View codec activity. When the disk queue
+exceeds six frames, optional LJ92 metering and audio graphics yield to
+the writer. PRE history before the trigger is excluded from this limit.
 
-For a first test, record a short 12-bit lossless reference, then 12-bit Navy
-with identical exposure and framing. Check both DHTs, decoded levels, frame
-sizes and dropped frames. Repeat the reference to check restoration before
-testing 10-bit Navy. The recorder stops on a Navy error. The Huffman line
-in RAW4K.LOG reports 1 for unexpected stock banks, 2 for write mismatch,
-3 for unexpected DHT and 4 for failed restoration. Restart the camera on
-error 4. Select the original 12-bit or 14-bit lossless option for Canon tables.
+**RAW histogram** works across these RAW formats and crops. Choose RGB,
+Guide or Guide 0.1% before recording. Guide estimates highlight room in
+stops and marks low cells with blue dots. The 0.1% option excludes five
+high samples per plane from the estimate only. Packed formats use nominal
+levels and mark the lowest 1/256 of usable signal. Flat peak warns of a
+repeated high maximum below nominal clipping. The 16-bit mode measures
+optical black. Busy queues or stale frames can suppress the display.
+Verify exposure on the recorded image, especially for small bright lights.
+
+**Huffman advice** estimates alternate code lengths for 14-bit and
+12-bit recordings. It never switches encoder tables. The recorder uses
+Canon tables for 14, 12 and 10 bits. Plain 16-bit bypasses LJ92.
+
+**DMA and recording faults.** A single acknowledged JPEG job with
+invalid frame markers can retry within the normal three attempts. Missing
+or duplicate completions, an invalid completion record or an unconfirmed
+channel stop end the take and retain the affected memory until restart.
+The recorder polls channel 8 for 2 ms before yielding and allows one
+25p frame period for idle confirmation. The session log reports the
+longest wait in `ch8_idle_max_us`. If Canon owns a different destination
+before the first transfer, the recorder cancels that start without
+disabling later takes.
+
+In 16-bit mode, the recorder discards copies that take a full frame
+period or finish with an unexpected cursor. The loss estimate uses
+alternating buffers and excludes intentional half-rate skips. At 250 ms
+of continuous copy or reservation delay the writer ends the take. RAW
+remains unavailable until the worker exits. In explicit Canon proxy mode
+REC still controls Canon recording, even if RAW is unavailable. A late
+4K reader completion releases its buffer while the frame stays counted
+as lost.
+
+**Extra RAW buffer** defaults to 384 MiB for 1080p LJ92. The recorder
+requests extra RAM to hold frames while the card is busy. Fixed sizes
+keep a 64 MiB reserve and the actual allocation depends on available RAM.
+Choose a smaller size or OFF to leave more memory for other tasks.
+Max (test) can leave only 4 MiB free.
+
+**Card warm-up → Before LJ92 take** defaults to Prewrite. It writes
+up to 64 MiB of padding into the MLV in 16 MiB NULL blocks so an early
+SD stall can happen before frames start arriving. Capture may start
+several seconds after pressing Record. Choose OFF for direct start.
+Pre-record and RAM tests skip this step. Startup warm-up is separate.
+Both the extra buffer and Prewrite can be changed independently and
+are saved with the module settings. Neither prevents all frame loss.
+
+The recorder checks for cancellation between writes and stops padding
+after four blocks, a write lasting at least 300 ms or a total of one
+second, whichever comes first. An in-flight write can exceed that budget.
+Prewrite can shift a stall to setup and still leave later stalls. In RAW4K.LOG, setup_ms measures session
+entry to capture task creation and first_queue_ms measures session entry to
+the first frame seen by the writer (zero if none). Neither includes time
+spent waiting for the recorder task to handle the key press. writer_sem
+indicates whether the writer can wake on the first queued frame.
+
+**Saved Navy and Fit settings** now select Canon tables at the same
+precision. The recorder
+no longer reads or writes the encoder table registers directly. It checks
+both tables in each completed JPEG before publishing it. A mismatch stops
+the take. Precision reduction still loses information. Black and white
+levels are 512/4095 at 12 bits and 128/1023 at 10 bits.
+
+The 2232 × 936 framing adapts eos-m10-raw 94e2eff module/m10_cine.c to
+the existing 5D4 pitch. This framing preserves the sensor readout and changes the encoded crop.
+
+**Capture timing** uses recorder status text during card takes. The encoder
+skips a launch window when the preview change and capture restart are
+within 1 ms. RAW4K.LOG records launch_deferred, white_retries and meter
+scan counts. A deferred launch can use a ring slot without dropping a
+frame. The 10-bit recorder compares a synthesized all-white JPEG prefix against
+the first input pixel and retries a mismatch within the normal attempt
+limit. This cannot detect every damaged frame.
+
+**Verify LJ92** defaults off and applies at the start of a take. The
+source comparison in magiclantern-eosr `efb84363a`, `src/rectest_r.c`,
+and the M10 recorder’s late discard inspired this check. It samples nine
+RAW14 words after capture and again after each encode while the input
+slot is held. A changed word drops that frame before queueing or retry.
+A stable slot may still contain old rows. Use a moving textured scene
+and check the decoded images separately. The samples contain image data.
+
+For a 14-bit take, run the following from the repository root with NumPy,
+a C compiler and MLV-App sources. Supply every chunk of the last FHD take
+in the log. The checker compares the first pixel of each sampled group
+by VIDF frame number. It rejects missing accepted frames and any logged
+changed frame found in the file. It cannot verify unlogged frames.
+
+```sh
+python3 platform/5D4.133/check_lj_verify.py RAW4K.LOG ../MLV-App/src/mlv/liblj92/lj92.c clip.MLV
+```
+
+The stop log retains the latest 32 successful attempts, 32 rejected
+attempts and 32 write batches separately. Sort by frame and attempt.
+Times are microseconds. Clock stamps are hexadecimal and wrap at 32 bits.
+
+- `LJVERIFY` gives total accepted jobs, rejected attempts and changed slots.
+- `LJJOB` gives frame, attempt, queued frames, Set clock, first ready and
+  acceptance offsets from Set, gate, pre-Start offset from Set, age of the
+  latest observed preview swap and kick, callback wait, Stop duration,
+  callback error (hex), Huffman error, JPEG bytes, changed flag and nine
+  source levels in row order. Gate values 0–3 mean no gate, preview window,
+  bit fallback and timeout fallback. Missing offsets use −1 and an unseen
+  ready event uses zero. Sampling just before the Start call measures the
+  software launch. The wait includes task wakeup and validation.
+- `LJBATCH` gives first and last frame numbers, write clock, elapsed time,
+  requested bytes and the returned write count. Frame ranges can have gaps.
 
 **Crop factor** shows horizontal crop relative to the 6720-pixel sensor
 width, accounting for 3× horizontal sampling in 1080p. The 1824 × 774
@@ -188,19 +456,24 @@ presets can change which modules load.
   a 5D4 backend. silent requires RAW redirection, which is a no-op here.
 - autoexpo and ettr lack AE/BV hooks. deflick needs photo RAW and histogram
   support. dot_tune lacks AFMA access. img_name lacks prefix write permission.
-- mlv_play and pic_view lack a working lossless decoder and verified display
-  path. mlv_snd uses legacy audio DMA. selftest needs unavailable palette
+- mlv_play and pic_view remain excluded. Last-take review in mlv_lite
+  has its own limited software decoder. mlv_snd uses legacy audio DMA. selftest needs unavailable palette
   and DMA functions. The generic recorders assume control of RAW buffers.
 
 ### RAW color calibration
 
 See [RAW color calibration](../../doc/research/raw-color-calibration.md)
 for the D65 matrix, Bayer phase and white-level assumptions.
-Run `python3 platform/5D4.133/check_fhd.py` with NumPy from the repository root for a synthetic phase check.
+Reproduce the measurements using NumPy and the local MLV-App LJ92 decoder.
+
+```sh
+python3 platform/5D4.133/check_fhd.py "$RESEARCH_5D4" "$LJ92_DECODER_SOURCE"
+```
 
 ### Live buffers and Canon movie statistics
 
-The core reads the completed Imac1 descriptor at 0x3c934. It only returns
+The core reads the completed Imac1 descriptor at 0x3c934, documented in
+the supported Live View feed. It only returns
 a borrowed preview in idle internal LCD movie LV at 25p. FHD has 900 × 506
 active pixels with 1856 bytes per row. The 4K preview has 475 rows and
 still needs on-camera pixel format confirmation. No writable playback
@@ -230,8 +503,7 @@ host copy and movie counter tests and checks LOGS/RAM4.BIN.
 ### Port compatibility checks
 
 DryOS task IDs use one-based slots and a generation in the upper half.
-In RAM4 the active task 0x0A0D0066 is run_test in slot 102. The next
-slot is console_task. Full IDs are checked against the current generation.
+Full IDs are checked against the current generation.
 The partition decoder preserves both packed CHS fields and the LBA fields
 from an unaligned 16-byte MBR entry. RTC arguments match FE5F432E and
 FE5F4424.
