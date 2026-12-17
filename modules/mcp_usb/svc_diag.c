@@ -1,0 +1,141 @@
+#include "mcp_priv.h"
+
+int mcp_svc_diag(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
+{
+    if (strcmp(name, "diag_status") == 0) {
+        mcp_write_ok_prefix(r);
+        mcp_puts(r, "{\"free_heap\":");
+        mcp_put_i32(r, plat_free_mem());
+        mcp_puts(r, ",\"handles\":");
+        {
+            int i, n = 0;
+            for (i = 0; i < MCP_HANDLES; i++) if (mcp_handles[i].used) n++;
+            mcp_put_i32(r, n);
+        }
+        mcp_puts(r, ",\"backend\":");
+        mcp_put_json_str(r, plat_backend_name());
+        mcp_puts(r, ",\"log_dropped\":");
+        mcp_put_i32(r, mcp_log_dropped);
+        mcp_putc(r, '}');
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "diag_logs") == 0) {
+        int i, n = mcp_log_count, start = 0, emitted = 0;
+        int32_t limit = 32;
+        char cursor[32];
+        json_get_str(args, "cursor", cursor, sizeof(cursor), 0, err);
+        json_get_i32(args, "limit", &limit, 0, err);
+        {
+            uint32_t start_u = 0;
+            if (mcp_cursor_u32(cursor, (uint32_t)n, &start_u, err) < 0) return -1;
+            start = (int)start_u;
+        }
+        if (limit <= 0 || limit > 32) limit = 32;
+        mcp_write_ok_prefix(r);
+        mcp_puts(r, "{\"records\":[");
+        for (i = start; i < n && emitted < limit; i++) {
+            int idx = (mcp_log_head - n + i + MCP_LOGS) % MCP_LOGS;
+            if (emitted) mcp_putc(r, ',');
+            mcp_put_json_str(r, mcp_logs[idx]);
+            emitted++;
+        }
+        mcp_puts(r, "],\"dropped\":");
+        mcp_put_i32(r, mcp_log_dropped);
+        mcp_puts(r, ",\"next_cursor\":");
+        if (start + emitted < n) {
+            char cbuf[16];
+            mcp_out co;
+            mcp_out_init(&co, cbuf, sizeof(cbuf));
+            mcp_put_i32(&co, start + emitted);
+            mcp_put_json_str(r, cbuf);
+        } else mcp_puts(r, "null");
+        mcp_putc(r, '}');
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "diag_tasks") == 0) {
+        int32_t limit = 32;
+        int start = 1, id, emitted = 0, examined = 0, max;
+        char cursor[16];
+        json_get_str(args, "cursor", cursor, sizeof(cursor), 0, err);
+        json_get_i32(args, "limit", &limit, 0, err);
+        {
+            uint32_t start_u = 0;
+            if (mcp_cursor_u32(cursor, 512, &start_u, err) < 0) return -1;
+            start = (int)start_u;
+        }
+        if (start < 1) start = 1;
+        if (limit <= 0 || limit > 32) limit = 32;
+        max = plat_task_max();
+        if (max < 1) {
+            mcp_err_set(err, "UNSUPPORTED", "task table bounds are not usable", 0, "not_applied");
+            return -1;
+        }
+        mcp_write_ok_prefix(r);
+        mcp_puts(r, "{\"tasks\":[");
+        for (id = start; id <= max && emitted < limit && examined < 128; id++) {
+            char tname[32];
+            uint32_t pri = 0, state = 0, wait_id = 0;
+            examined++;
+            if (plat_task_at(id, tname, (int)sizeof(tname), &pri, &state, &wait_id) < 0) continue;
+            if (emitted) mcp_putc(r, ',');
+            mcp_puts(r, "{\"id\":");
+            mcp_put_i32(r, id);
+            mcp_puts(r, ",\"name\":");
+            mcp_put_json_str(r, tname);
+            mcp_puts(r, ",\"priority\":");
+            mcp_put_u32(r, pri);
+            mcp_puts(r, ",\"state\":");
+            mcp_put_u32(r, state);
+            mcp_puts(r, ",\"wait_id\":");
+            mcp_put_u32(r, wait_id);
+            mcp_putc(r, '}');
+            emitted++;
+        }
+        mcp_puts(r, "],\"next_cursor\":");
+        if (id <= max) {
+            char cbuf[16];
+            mcp_out co;
+            mcp_out_init(&co, cbuf, sizeof(cbuf));
+            mcp_put_i32(&co, id);
+            mcp_put_json_str(r, cbuf);
+        } else mcp_puts(r, "null");
+        mcp_puts(r, ",\"reason\":\"DryOS task attribute block used by the task menu; fields are raw and tasks are not changed\"}");
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "diag_selftest") == 0) {
+        char suite[24], job[MCP_ID_MAX];
+        jobject probe;
+        mcp_err perr;
+        int ok = 1;
+        if (json_get_str(args, "suite", suite, sizeof(suite), 1, err) < 0) return -1;
+        if (strcmp(suite, "protocol") != 0) {
+            mcp_err_set(err, "UNSUPPORTED", "named selftest suite is not implemented", 0, "not_applied");
+            return -1;
+        }
+        if (json_parse_object("{\"a\":1}", 7, &probe, &perr) < 0) ok = 0;
+        if (json_parse_object("{\"a\":1,\"a\":2}", 13, &probe, &perr) == 0) ok = 0;
+        if (!ok) {
+            mcp_err_set(err, "INTERNAL", "protocol selftest failed", 0, "not_applied");
+            return -1;
+        }
+        if (mcp_job_create("succeeded", suite, job) < 0) job[0] = 0;
+        mcp_write_ok_prefix(r);
+        mcp_puts(r, "{\"job_id\":");
+        mcp_put_job_id(r, job);
+        mcp_puts(r, ",\"state\":\"succeeded\",\"suite\":");
+        mcp_put_json_str(r, suite);
+        mcp_puts(r, ",\"hardware\":false}");
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "artifact_info") == 0 || strcmp(name, "artifact_download") == 0 ||
+        strcmp(name, "artifact_upload") == 0 || strcmp(name, "artifact_release") == 0) {
+        mcp_err_set(err, "UNSUPPORTED", "artifact tools are host-owned", 0, "not_applied");
+        return -1;
+    }
+    mcp_err_set(err, "UNSUPPORTED", "unknown diagnostic tool", 0, "not_applied");
+    return -1;
+}

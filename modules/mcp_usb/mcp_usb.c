@@ -1,0 +1,246 @@
+#include "dryos.h"
+#include "module.h"
+#include "menu.h"
+#include "ptp.h"
+#include "tasks.h"
+#include "config.h"
+#include "../ptp_5d4.h"
+#include "mcp.h"
+#include "mcp_priv.h"
+
+static volatile int registered;
+static volatile int handler_busy;
+static volatile int worker_in_poll;
+static volatile int worker_executing;
+static volatile int worker_run;
+static volatile int worker_alive;
+extern int mcp_menu_writes;
+static uint8_t rxbuf[MCP_BULK_CHUNK];
+static uint8_t txbuf[MCP_JSON_ASSEMBLED];
+
+static int mcp_recv(struct ptp_context *ctx, uint8_t *buf, uint32_t len)
+{
+    uint32_t got;
+    if (!ctx || !ctx->get_data_size || !ctx->recv_data) return -1;
+    got = (uint32_t)ctx->get_data_size(ctx->handle);
+    if (got != len || len > MCP_BULK_CHUNK) return -1;
+    if (ctx->recv_data(ctx->handle, buf, len, 0, 0)) return -1;
+    return 0;
+}
+
+static void mcp_drain(struct ptp_context *ctx)
+{
+    uint32_t left;
+    if (!ctx || !ctx->get_data_size || !ctx->recv_data) return;
+    left = (uint32_t)ctx->get_data_size(ctx->handle);
+    while (left) {
+        uint32_t n = left > sizeof(rxbuf) ? (uint32_t)sizeof(rxbuf) : left;
+        if (ctx->recv_data(ctx->handle, rxbuf, n, 0, 0)) return;
+        left -= n;
+    }
+}
+
+static int mcp_send(struct ptp_context *ctx, const uint8_t *buf, uint32_t len)
+{
+    if (!ctx || !ctx->send_data) return -1;
+    if (len == 0) return 0;
+    if (ctx->send_data(ctx->handle, (void *)buf, (int)len, (int)len, 0, 0, 0)) return -1;
+    return 0;
+}
+
+static int mcp_handler(void *unused, struct ptp_context *context, uint32_t opcode,
+                       uint32_t session, uint32_t transaction, uint32_t p1,
+                       uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5)
+{
+    struct ptp_msg response = {
+        .id = PTP_RC_OK,
+        .session = session,
+        .transaction = transaction,
+        .param_count = 0,
+    };
+    uint32_t out_len = 0;
+    uint32_t rc = PTP_RC_OK;
+    int wr;
+    (void)unused;
+    (void)opcode;
+    if (!context || !context->send_resp) return 1;
+    if (mcp_unloading || handler_busy) {
+        if (p1 == MCP_SUB_SUBMIT || p1 == MCP_SUB_BULK_WRITE) mcp_drain(context);
+        response.id = PTP_RC_ERROR;
+        return context->send_resp(context->handle, &response);
+    }
+    handler_busy = 1;
+    if (worker_in_poll || (worker_executing && p1 != MCP_SUB_FETCH && p1 != MCP_SUB_CANCEL)) {
+        handler_busy = 0;
+        if (p1 == MCP_SUB_SUBMIT || p1 == MCP_SUB_BULK_WRITE) mcp_drain(context);
+        response.id = PTP_RC_BUSY;
+        return context->send_resp(context->handle, &response);
+    }
+    mcp_core_lock = 1;
+    mcp_menu_writes = mcp_menu_writes; /* keep symbol live */
+    if (mcp_expired_lock) {
+        plat_set_writes_unlocked(0);
+        plat_set_profile(0);
+        mcp_menu_profile = 0;
+    } else {
+        plat_set_writes_unlocked(mcp_menu_writes > 0 ? 1 : 0);
+        plat_set_profile(mcp_menu_writes);
+        mcp_menu_profile = plat_profile();
+    }
+
+    if (p1 == MCP_SUB_SUBMIT || p1 == MCP_SUB_BULK_WRITE) {
+        uint32_t n = p1 == MCP_SUB_SUBMIT ? p3 : p5;
+        if (n > sizeof(rxbuf) || mcp_recv(context, rxbuf, n) < 0) {
+            response.id = PTP_RC_ERROR;
+            mcp_core_lock = 0;
+            handler_busy = 0;
+            return context->send_resp(context->handle, &response);
+        }
+        wr = mcp_wire(p1, p2, p3, p4, p5, rxbuf, n, txbuf, sizeof(txbuf), &out_len, &rc);
+    } else {
+        wr = mcp_wire(p1, p2, p3, p4, p5, NULL, 0, txbuf, sizeof(txbuf), &out_len, &rc);
+        if (wr == 0 && out_len &&
+            (p1 == MCP_SUB_HELLO || p1 == MCP_SUB_FETCH || p1 == MCP_SUB_BULK_READ || p1 == MCP_SUB_POLL_EVENTS)) {
+            if (mcp_send(context, txbuf, out_len) < 0) rc = PTP_RC_ERROR;
+        } else if (wr == 0 && p1 == MCP_SUB_BULK_READ && out_len == 0) {
+            if (mcp_send(context, txbuf, 0) < 0) rc = PTP_RC_ERROR;
+            if (context->send_data) context->send_data(context->handle, txbuf, 0, 0, 0, 0, 0);
+        }
+    }
+    if (wr < 0) response.id = rc ? rc : PTP_RC_ERROR;
+    else response.id = rc;
+    mcp_core_lock = 0;
+    handler_busy = 0;
+    return context->send_resp(context->handle, &response);
+}
+
+static char exec_in[MCP_JSON_MAX + 1];
+static char exec_out[MCP_JSON_MAX + 1];
+
+static void mcp_worker(void *arg)
+{
+    (void)arg;
+    worker_alive = 1;
+    while (worker_run) {
+        int slot = -1;
+        int len = 0;
+        int out_len = 0;
+        if (!mcp_core_lock && !handler_busy) {
+            worker_in_poll = 1;
+            if (!handler_busy) {
+                mcp_worker_housekeeping();
+                if (mcp_worker_claim(exec_in, (int)sizeof(exec_in), &len, &slot)) {
+                    worker_in_poll = 0;
+                    worker_executing = 1;
+                    mcp_jsonrpc(exec_in, len, exec_out, MCP_JSON_MAX, &out_len);
+                    worker_executing = 0;
+                    for (;;) {
+                        while (handler_busy) msleep(1);
+                        worker_in_poll = 1;
+                        if (!handler_busy) {
+                            mcp_worker_complete(slot, exec_out, out_len);
+                            break;
+                        }
+                        worker_in_poll = 0;
+                    }
+                }
+            }
+            worker_in_poll = 0;
+        }
+        msleep(20);
+    }
+    worker_alive = 0;
+}
+
+static MENU_SELECT_FUNC(mcp_toggle_writes)
+{
+    (void)priv;
+    mcp_menu_writes = (mcp_menu_writes + 1) % 5;
+    mcp_expired_lock = 0;
+    plat_set_writes_unlocked(mcp_menu_writes > 0);
+    plat_set_profile(mcp_menu_writes);
+}
+
+static MENU_UPDATE_FUNC(mcp_update_writes)
+{
+    MENU_SET_VALUE(mcp_menu_writes == 0 ? "OFF" : mcp_menu_writes == 1 ? "WRITE" : mcp_menu_writes == 2 ? "DELETE" : mcp_menu_writes == 3 ? "MAINT" : "RAM");
+    MENU_SET_HELP("Local MCP profile. Default OFF. WRITE, DELETE, MAINT and RAM are separate.");
+}
+
+static MENU_SELECT_FUNC(mcp_confirm_priv)
+{
+    (void)priv;
+    mcp_priv_confirm = 1;
+}
+
+static MENU_UPDATE_FUNC(mcp_update_confirm)
+{
+    MENU_SET_VALUE(mcp_priv_confirm ? "ARMED" : "IDLE");
+    MENU_SET_HELP("Arm one privileged MCP operation. The model cannot set this.");
+}
+
+static struct menu_entry mcp_menu[] = {
+    {
+        .name = "MCP USB writes",
+        .priv = &mcp_menu_writes,
+        .select = mcp_toggle_writes,
+        .update = mcp_update_writes,
+        .help = "Unlock privileged MCP operations for this boot.",
+    },
+    {
+        .name = "MCP confirm next",
+        .priv = &mcp_priv_confirm,
+        .select = mcp_confirm_priv,
+        .update = mcp_update_confirm,
+        .help = "Local confirmation for the next privileged operation.",
+    },
+};
+
+static unsigned int mcpusb_init(void)
+{
+    canon_ptp_handler handler = NULL;
+    int result;
+    if (!is_camera("5D4", "1.3.3")) return 1;
+    mcp_init();
+    mcp_menu_writes = 0;
+    plat_set_writes_unlocked(0);
+    plat_set_profile(0);
+    result = ptp_5d4_find_operation(MCP_OPCODE, &handler);
+    registered = (result == 0 && handler == mcp_handler) ||
+                 (result == 25 && ptp_5d4_add_operation(MCP_OPCODE, mcp_handler, 0) == 0);
+    if (!registered) return 1;
+    menu_add("MCP", mcp_menu, 2);
+    worker_run = 1;
+    task_create("mcp_worker", 0x1c, 0x10000, mcp_worker, 0);
+    return 0;
+}
+
+static unsigned int mcpusb_deinit(void)
+{
+    canon_ptp_handler handler = NULL;
+    int spins = 0;
+    mcp_unloading = 1;
+    if (handler_busy) {
+        mcp_unloading = 0;
+        return 1;
+    }
+    worker_run = 0;
+    while (worker_alive && spins++ < 100) msleep(20);
+    if (worker_alive) {
+        worker_run = 1;
+        mcp_unloading = 0;
+        return 1;
+    }
+    if (registered && ptp_5d4_find_operation(MCP_OPCODE, &handler) == 0 && handler == mcp_handler)
+        ptp_5d4_remove_operation(MCP_OPCODE, 0);
+    registered = 0;
+    menu_remove("MCP", mcp_menu, 2);
+    mcp_release_owned();
+    mcp_shutdown();
+    return 0;
+}
+
+MODULE_INFO_START()
+    MODULE_INIT(mcpusb_init)
+    MODULE_DEINIT(mcpusb_deinit)
+MODULE_INFO_END()

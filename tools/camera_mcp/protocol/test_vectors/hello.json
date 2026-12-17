@@ -1,0 +1,5 @@
+{
+  "hello_request": {"opcode": "0xA1EC", "params": [0, 1, 0, 0, 0], "direction": "in"},
+  "hello_magic": "MLMP",
+  "frame_header_bytes": 24
+}

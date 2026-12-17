@@ -1,0 +1,40 @@
+{
+  "application": [
+    "UNSUPPORTED",
+    "NOT_AVAILABLE_IN_STATE",
+    "INVALID_ARGUMENT",
+    "PERMISSION_DENIED",
+    "APPROVAL_REQUIRED",
+    "BUSY",
+    "CONFLICT",
+    "NOT_FOUND",
+    "STALE_HANDLE",
+    "STALE_CURSOR",
+    "OUT_OF_RANGE",
+    "QUOTA_EXCEEDED",
+    "NO_MEDIA",
+    "NO_SPACE",
+    "MEDIA_CHANGED",
+    "IO_ERROR",
+    "CHECKSUM_MISMATCH",
+    "INCOMPATIBLE_BUILD",
+    "SIGNATURE_INVALID",
+    "POWER_UNSAFE",
+    "THERMAL_UNSAFE",
+    "PHYSICAL_ACTION_REQUIRED",
+    "TIMEOUT",
+    "DISCONNECTED",
+    "CANCELLED",
+    "PARTIAL",
+    "OUTCOME_UNKNOWN",
+    "RECOVERY_REQUIRED",
+    "INTERNAL"
+  ],
+  "jsonrpc": [
+    -32700,
+    -32600,
+    -32601,
+    -32602,
+    -32603
+  ]
+}

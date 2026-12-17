@@ -1,0 +1,613 @@
+#include "mcp_priv.h"
+
+static void put_u16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static void put_u32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+static uint32_t get_u32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static int write_frame(uint8_t *out, uint32_t cap, uint32_t *out_len, uint32_t state,
+                       uint32_t total, uint32_t offset, const char *payload, uint32_t plen)
+{
+    if (cap < 24 + plen) return -1;
+    out[0] = 'M'; out[1] = 'L'; out[2] = 'M'; out[3] = 'P';
+    put_u16(out + 4, MCP_WIRE_MAJOR);
+    put_u16(out + 6, MCP_WIRE_MINOR);
+    put_u32(out + 8, state);
+    put_u32(out + 12, total);
+    put_u32(out + 16, offset);
+    put_u32(out + 20, plen);
+    if (plen) memcpy(out + 24, payload, plen);
+    *out_len = 24 + plen;
+    return 0;
+}
+
+static mcp_slot *slot_find(uint32_t request_id)
+{
+    int i;
+    for (i = 0; i < MCP_SLOTS; i++)
+        if (mcp_slots[i].used && mcp_slots[i].request_id == request_id) return &mcp_slots[i];
+    return NULL;
+}
+
+static mcp_slot *slot_alloc(uint32_t request_id)
+{
+    int i;
+    mcp_slot *s = slot_find(request_id);
+    if (s) return s;
+    for (i = 0; i < MCP_SLOTS; i++) {
+        if (!mcp_slots[i].used) {
+            memset(&mcp_slots[i], 0, sizeof(mcp_slots[i]));
+            mcp_slots[i].used = 1;
+            mcp_slots[i].request_id = request_id;
+            return &mcp_slots[i];
+        }
+    }
+    return NULL;
+}
+
+void mcp_init(void)
+{
+    mcp_reset();
+    mcp_fs_recover();
+}
+
+void mcp_reset(void)
+{
+    int i;
+    memset(mcp_rams, 0, sizeof(mcp_rams));
+    memset(mcp_handles, 0, sizeof(mcp_handles));
+    memset(mcp_jobs, 0, sizeof(mcp_jobs));
+    memset(mcp_slots, 0, sizeof(mcp_slots));
+    memset(mcp_events, 0, sizeof(mcp_events));
+    memset(mcp_nonces, 0, sizeof(mcp_nonces));
+    mcp_event_head = mcp_event_count = mcp_event_overflow = 0;
+    mcp_recording_owned = 0;
+    mcp_video_stop_unknown = 0;
+    mcp_video_max_s = 0;
+    mcp_next_id = 1;
+    mcp_state_revision = 1;
+    mcp_lease_active = 0;
+    if (mcp_keepawake_id[0]) plat_powersave(0);
+    mcp_keepawake_until = 0;
+    mcp_keepawake_id[0] = 0;
+    mcp_watch_active = 0;
+    mcp_stream_active = 0;
+    mcp_update_used = 0;
+    mcp_log_head = mcp_log_count = mcp_log_dropped = 0;
+    for (i = 0; i < MCP_RAM_OBJS; i++) mcp_rams[i].data = NULL;
+    mcp_refresh_identity();
+    mcp_lease_challenge = (uint32_t)plat_now_ms() ^ 0x5d413300u ^ (uint32_t)mcp_next_id;
+    mcp_touch_lease();
+    mcp_host_profile = -1;
+    mcp_host_signed_profile = -1;
+    mcp_id_from_u32(mcp_lease_id, "lea-", mcp_alloc_id(), 1);
+    plat_set_writes_unlocked(plat_is_fake() ? 1 : 0);
+    plat_set_profile(plat_is_fake() ? 4 : 0);
+    mcp_log("mcp reset");
+}
+
+void mcp_shutdown(void)
+{
+    int i;
+    mcp_release_owned();
+    for (i = 0; i < MCP_RAM_OBJS; i++) {
+        if (mcp_rams[i].used && mcp_rams[i].data) {
+            plat_free(mcp_rams[i].raw ? mcp_rams[i].raw : mcp_rams[i].data);
+            mcp_rams[i].data = NULL;
+            mcp_rams[i].used = 0;
+        }
+    }
+    mcp_lease_active = 0;
+}
+
+int mcp_busy(void)
+{
+    int i;
+    for (i = 0; i < MCP_SLOTS; i++)
+        if (mcp_slots[i].used && mcp_slots[i].state == MCP_ST_PENDING) return 1;
+    return 0;
+}
+
+void mcp_expire_keepawake(void)
+{
+    if (mcp_keepawake_id[0] && mcp_keepawake_until && plat_now_ms() > mcp_keepawake_until) {
+        plat_powersave(0);
+        mcp_keepawake_until = 0;
+        mcp_keepawake_id[0] = 0;
+    }
+}
+
+void mcp_worker_housekeeping(void)
+{
+    mcp_expire_lease();
+    if (mcp_video_max_s && mcp_recording_owned && plat_is_recording() &&
+        (int64_t)plat_now_ms() - (int64_t)mcp_video_start_ms > (int64_t)mcp_video_max_s * 1000) {
+        plat_video_stop();
+        if (!plat_is_recording()) {
+            char clip[80];
+            clip[0] = 0;
+            plat_last_clip(clip, (int)sizeof(clip));
+            mcp_video_max_s = 0;
+            mcp_recording_owned = 0;
+            mcp_video_stop_unknown = clip[0] == '/' ? 0 : 1;
+            mcp_event_push(7, mcp_video_stop_unknown ? "max_duration_unfinalized" : "max_duration");
+        } else mcp_event_push(7, "max_duration");
+    }
+    mcp_expire_keepawake();
+    if (mcp_watch_active && mcp_watch_until_ms && plat_now_ms() > mcp_watch_until_ms) {
+        mcp_watch_active = 0;
+        mcp_watch_until_ms = 0;
+    }
+}
+
+int mcp_worker_claim(char *buf, int cap, int *len, int *slot_index)
+{
+    int i;
+    if (!buf || cap < 2 || !len || !slot_index) return 0;
+    for (i = 0; i < MCP_SLOTS; i++) {
+        mcp_slot *s = &mcp_slots[i];
+        if (!s->used || s->state != MCP_ST_PENDING || s->method[0] != 'Q') continue;
+        if (s->cancelled) {
+            strncpy(s->payload, "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32603,\"message\":\"cancelled\"}}", MCP_JSON_MAX - 1);
+            s->payload_len = (int)strlen(s->payload);
+            s->state = MCP_ST_COMPLETE;
+            s->method[0] = 'D';
+            continue;
+        }
+        if (s->payload_len < 0 || s->payload_len >= cap) {
+            s->state = MCP_ST_ERROR;
+            s->method[0] = 'D';
+            continue;
+        }
+        memcpy(buf, s->payload, (size_t)s->payload_len);
+        buf[s->payload_len] = 0;
+        *len = s->payload_len;
+        *slot_index = i;
+        s->method[0] = 'R';
+        return 1;
+    }
+    return 0;
+}
+
+void mcp_worker_complete(int slot_index, const char *result, int len)
+{
+    mcp_slot *s;
+    if (slot_index < 0 || slot_index >= MCP_SLOTS) return;
+    s = &mcp_slots[slot_index];
+    if (!s->used || s->method[0] != 'R') return;
+    if (!result || len < 0) len = 0;
+    if (len > MCP_JSON_MAX) len = MCP_JSON_MAX;
+    if (len > 0 && result) memcpy(s->payload, result, (size_t)len);
+    s->payload[len] = 0;
+    s->payload_len = len;
+    asm volatile("" ::: "memory");
+    s->state = MCP_ST_COMPLETE;
+    s->method[0] = 'D';
+}
+
+void mcp_worker_poll(void)
+{
+    static char inbuf[MCP_JSON_MAX + 1];
+    static char outbuf[MCP_JSON_MAX + 1];
+    int len = 0;
+    int slot = -1;
+    int out_len = 0;
+    mcp_worker_housekeeping();
+    while (mcp_worker_claim(inbuf, (int)sizeof(inbuf), &len, &slot)) {
+        out_len = 0;
+        mcp_jsonrpc(inbuf, len, outbuf, MCP_JSON_MAX, &out_len);
+        mcp_worker_complete(slot, outbuf, out_len);
+    }
+}
+
+int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
+             const uint8_t *in, uint32_t in_len,
+             uint8_t *out, uint32_t out_cap, uint32_t *out_len,
+             uint32_t *rc)
+{
+    (void)p5;
+    *out_len = 0;
+    *rc = PTP_RC_OK;
+    if (sub == MCP_SUB_HELLO) {
+        char json[1024];
+        mcp_out o;
+        char model[32], serial[32], fw[32], mlver[48], build[48], boot[32];
+        if (p2 != 0 && p2 != MCP_WIRE_MAJOR) {
+            *rc = PTP_RC_PARAM;
+            return -1;
+        }
+        plat_identity(model, sizeof(model), serial, sizeof(serial), fw, sizeof(fw),
+                      mlver, sizeof(mlver), build, sizeof(build), boot, sizeof(boot));
+        mcp_release_owned();
+        mcp_host_profile = -1;
+        mcp_host_signed_profile = -1;
+        mcp_priv_confirm = 0;
+        memset(mcp_events, 0, sizeof(mcp_events));
+        mcp_event_head = mcp_event_count = mcp_event_overflow = 0;
+        memset(mcp_slots, 0, sizeof(mcp_slots));
+        memset(mcp_jobs, 0, sizeof(mcp_jobs));
+        memset(mcp_nonces, 0, sizeof(mcp_nonces));
+        mcp_update_used = 0;
+        mcp_update_bytes = 0;
+        mcp_watch_active = 0;
+        mcp_stream_active = 0;
+        mcp_last_req = 0;
+        mcp_used_n = 0;
+        mcp_id_from_u32(mcp_lease_id, "lea-", mcp_alloc_id(), 1);
+        mcp_lease_active = 1;
+        mcp_grant_reset();
+        mcp_touch_lease();
+        mcp_refresh_identity();
+        mcp_used_n = 0;
+        mcp_lease_challenge = (uint32_t)plat_now_ms() ^ 0x5d413300u ^ mcp_lease_challenge;
+        mcp_out_init(&o, json, sizeof(json));
+        mcp_puts(&o, "{\"magic\":\"MLMP\",\"major\":1,\"minor\":0,\"serial\":");
+        if (serial[0]) mcp_put_json_str(&o, serial); else mcp_puts(&o, "null");
+        mcp_puts(&o, ",\"platform\":\"5D4.133\",\"canon_firmware\":");
+        mcp_put_json_str(&o, fw);
+        mcp_puts(&o, ",\"ml_build\":");
+        mcp_put_json_str(&o, build);
+        mcp_puts(&o, ",\"boot_id\":");
+        mcp_put_json_str(&o, mcp_boot_id);
+        mcp_puts(&o, ",\"lease_id\":");
+        mcp_put_json_str(&o, mcp_lease_id);
+        mcp_puts(&o, ",\"challenge\":");
+        mcp_put_u32(&o, mcp_lease_challenge);
+        mcp_puts(&o, ",\"limits\":{\"json\":16384,\"slots\":4,\"jobs\":8,\"handles\":8,\"bulk\":65536}");
+        mcp_puts(&o, ",\"features\":{\"bulk\":true,\"events\":true,\"cancel\":true}");
+        mcp_puts(&o, ",\"writes_unlocked\":");
+        mcp_puts(&o, plat_writes_unlocked() ? "true" : "false");
+        mcp_putc(&o, '}');
+        if ((uint32_t)o.len > out_cap) {
+            *rc = PTP_RC_ERROR;
+            return -1;
+        }
+        memcpy(out, json, (size_t)o.len);
+        *out_len = (uint32_t)o.len;
+        return 0;
+    }
+    if (sub == MCP_SUB_SUBMIT) {
+        mcp_slot *s;
+        if (!mcp_lease_active) {
+            *rc = PTP_RC_ERROR;
+            return -1;
+        }
+        if (p2 == 0 || p3 == 0 || p3 > MCP_JSON_MAX || in_len != p3 || !in) {
+            *rc = PTP_RC_PARAM;
+            return -1;
+        }
+        if (p2 <= mcp_last_req) {
+            *rc = PTP_RC_ERROR;
+            return -1;
+        }
+        mcp_last_req = p2;
+        {
+            int ui;
+            for (ui = 0; ui < mcp_used_n; ui++) {
+                if (mcp_used_ids[ui] == p2) {
+                    *rc = PTP_RC_ERROR;
+                    return -1;
+                }
+            }
+        }
+        s = slot_find(p2);
+        if (s) {
+            *rc = PTP_RC_ERROR;
+            return -1;
+        }
+        s = slot_alloc(p2);
+        if (!s) {
+            *rc = PTP_RC_ERROR;
+            return -1;
+        }
+        mcp_touch_lease();
+        memcpy(s->payload, in, in_len);
+        if (in_len > MCP_JSON_MAX) {
+            s->used = 0;
+            *rc = PTP_RC_PARAM;
+            return -1;
+        }
+        s->payload[in_len] = 0;
+        s->payload_len = (int)in_len;
+        s->state = MCP_ST_PENDING;
+        s->method[0] = 'Q';
+        s->cancelled = 0;
+        s->acked = 0;
+        return 0;
+    }
+    if (sub != MCP_SUB_HELLO && sub != MCP_SUB_GOODBYE && !mcp_lease_active) {
+        *rc = PTP_RC_ERROR;
+        return -1;
+    }
+    if (sub != MCP_SUB_HELLO) mcp_touch_lease();
+    if (sub == MCP_SUB_FETCH) {
+        mcp_slot *s = slot_find(p2);
+        uint32_t offset = p3;
+        uint32_t maxb = p4 ? p4 : MCP_JSON_MAX;
+        uint32_t plen, total;
+        if (!s) {
+            *rc = PTP_RC_PARAM;
+            return -1;
+        }
+#ifdef MCP_HOST
+        mcp_worker_poll();
+#endif
+        if (s->state == MCP_ST_PENDING) {
+            if (write_frame(out, out_cap, out_len, MCP_ST_PENDING, 0, 0, "", 0) < 0) {
+                *rc = PTP_RC_ERROR;
+                return -1;
+            }
+            return 0;
+        }
+        total = (uint32_t)s->payload_len;
+        if (offset > total) {
+            *rc = PTP_RC_PARAM;
+            return -1;
+        }
+        plen = total - offset;
+        if (plen > maxb) plen = maxb;
+        if (plen > MCP_JSON_MAX) plen = MCP_JSON_MAX;
+        if (write_frame(out, out_cap, out_len, (uint32_t)s->state, total, offset, s->payload + offset, plen) < 0) {
+            *rc = PTP_RC_ERROR;
+            return -1;
+        }
+        return 0;
+    }
+    if (sub == MCP_SUB_ACK) {
+        mcp_slot *s = slot_find(p2);
+        if (!s) {
+            *rc = PTP_RC_PARAM;
+            return -1;
+        }
+        if (s->state == MCP_ST_PENDING) {
+            *rc = PTP_RC_ERROR;
+            return -1;
+        }
+        s->acked = 1;
+        if (mcp_used_n < 64) mcp_used_ids[mcp_used_n++] = p2;
+        s->used = 0;
+        return 0;
+    }
+    if (sub == MCP_SUB_BULK_WRITE) {
+        mcp_handle *h = mcp_handle_find_id(p2);
+        uint32_t offset = p3; /* offset_lo; p4 is offset_hi */
+        uint32_t length = p5;
+        if (p4 != 0) {
+            *rc = PTP_RC_PARAM;
+            return -1;
+        }
+        if (!h || (h->kind != 2 && h->kind != 3)) {
+            *rc = PTP_RC_ERROR;
+            return -1;
+        }
+        if (!plat_writes_unlocked() || plat_profile() < 1) {
+            *rc = PTP_RC_ERROR;
+            return -1;
+        }
+        if (h->kind == 3 && plat_profile() < 4) {
+            *rc = PTP_RC_ERROR;
+            return -1;
+        }
+        if (strcmp(h->mode, "update") == 0 && plat_profile() < 3) {
+            *rc = PTP_RC_ERROR;
+            return -1;
+        }
+        if (plat_is_recording() || mcp_capture_busy) {
+            *rc = PTP_RC_ERROR;
+            return -1;
+        }
+        if (length != in_len || length > MCP_BULK_CHUNK) {
+            *rc = PTP_RC_PARAM;
+            return -1;
+        }
+        if (offset != h->received) {
+            if (h->kind == 2 && h->stage_path[0] && strcmp(h->mode, "update") != 0) {
+                uint8_t prev[256];
+                uint32_t got = 0, done = 0;
+                if (offset + length > h->received) {
+                    *rc = PTP_RC_PARAM;
+                    return -1;
+                }
+                while (done < length) {
+                    uint32_t chunk = length - done;
+                    if (chunk > sizeof(prev)) chunk = sizeof(prev);
+                    if (plat_fs_read(h->stage_path, offset + done, prev, chunk, &got) < 0 || got != chunk ||
+                        memcmp(prev, in + done, chunk) != 0) {
+                        *rc = PTP_RC_PARAM;
+                        return -1;
+                    }
+                    done += chunk;
+                }
+                return 0;
+            }
+            if (length <= MCP_STAGE_MAX && offset <= MCP_STAGE_MAX - length &&
+                offset + length <= h->received &&
+                memcmp(h->stage + offset, in, length) == 0) {
+                return 0;
+            }
+            *rc = PTP_RC_PARAM;
+            return -1;
+        }
+        if (offset > h->size || length > h->size - offset) {
+            *rc = PTP_RC_PARAM;
+            return -1;
+        }
+        if (h->kind == 2 && h->stage_path[0] && strcmp(h->mode, "update") != 0) {
+            if (plat_fs_write_chunk(h->stage_path, offset, in, length) < 0) {
+                *rc = PTP_RC_ERROR;
+                return -1;
+            }
+            h->received = offset + length;
+            return 0;
+        }
+        if (offset + length > MCP_STAGE_MAX) {
+            *rc = PTP_RC_PARAM;
+            return -1;
+        }
+        memcpy(h->stage + offset, in, length);
+        h->received = offset + length;
+        if (strcmp(h->mode, "update") == 0) mcp_update_bytes = h->received;
+        return 0;
+    }
+    if (sub == MCP_SUB_BULK_READ) {
+        mcp_handle *h = mcp_handle_find_id(p2);
+        uint32_t offset = p3;
+        uint32_t length = p5;
+        uint32_t got = 0;
+        if (p4 != 0) {
+            *rc = PTP_RC_PARAM;
+            return -1;
+        }
+        if (!h) {
+            *rc = PTP_RC_ERROR;
+            return -1;
+        }
+        if (length > MCP_BULK_CHUNK || length > out_cap) {
+            *rc = PTP_RC_PARAM;
+            return -1;
+        }
+        if (h->kind == 4 || h->kind == 5) {
+            if (offset > h->size || length > h->size - offset) {
+                *rc = PTP_RC_PARAM;
+                return -1;
+            }
+            if (length > h->size - offset) length = h->size - offset;
+            memcpy(out, h->stage + offset, length);
+            *out_len = length;
+            return 0;
+        }
+        if (h->kind == 1 && h->ram_id) {
+            int i;
+            for (i = 0; i < MCP_RAM_OBJS; i++) {
+                if (mcp_rams[i].used && mcp_rams[i].id == h->ram_id && mcp_rams[i].generation == h->ram_gen) {
+                    if (offset > h->size || length > h->size - offset) {
+                        *rc = PTP_RC_PARAM;
+                        return -1;
+                    }
+                    memcpy(out, mcp_rams[i].data + h->offset + offset, length);
+                    *out_len = length;
+                    return 0;
+                }
+            }
+            *rc = PTP_RC_ERROR;
+            return -1;
+        }
+        if (h->kind == 1) {
+            uint32_t remain;
+            h->closed = 0;
+            if (h->offset > h->size) {
+                *rc = PTP_RC_PARAM;
+                return -1;
+            }
+            remain = h->size - h->offset;
+            if (offset > remain) {
+                *rc = PTP_RC_PARAM;
+                return -1;
+            }
+            if (length > remain - offset) length = remain - offset;
+            if (h->offset + offset < h->offset) {
+                *rc = PTP_RC_PARAM;
+                return -1;
+            }
+            {
+                int is_dir = 0;
+                uint32_t now_size = 0, now_mtime = 0, now_attr = 0;
+                if (plat_fs_stat(h->path, &is_dir, &now_size, &now_mtime, &now_attr) < 0 || now_size != h->size) {
+                    *rc = PTP_RC_ERROR;
+                    return -1;
+                }
+            }
+            if (plat_fs_read(h->path, h->offset + offset, out, length, &got) < 0) {
+                *rc = PTP_RC_ERROR;
+                return -1;
+            }
+            *out_len = got;
+            return 0;
+        }
+        *rc = PTP_RC_ERROR;
+        return -1;
+    }
+    if (sub == MCP_SUB_POLL_EVENTS) {
+        static char json[MCP_JSON_MAX];
+        mcp_out o;
+        uint32_t cursor = p2;
+        uint32_t maxe = p3 ? p3 : 16;
+        uint32_t i, emitted = 0;
+        if (maxe > 32) maxe = 32;
+        {
+            int gap = 0;
+            int start = mcp_event_first(cursor, &gap);
+            uint32_t next = cursor;
+            if (mcp_event_overflow) gap = 1;
+            mcp_out_init(&o, json, sizeof(json));
+            mcp_puts(&o, "{\"events\":[");
+            if (start >= 0) {
+                for (i = (uint32_t)start; i < (uint32_t)mcp_event_count && emitted < maxe; i++) {
+                    int idx = (mcp_event_head + (int)i) % MCP_EVENTS;
+                    if (emitted) mcp_putc(&o, ',');
+                    mcp_puts(&o, "{\"seq\":");
+                    mcp_put_u32(&o, mcp_events[idx].seq);
+                    mcp_puts(&o, ",\"kind\":");
+                    mcp_put_i32(&o, mcp_events[idx].kind);
+                    mcp_puts(&o, ",\"text\":");
+                    mcp_put_json_str(&o, mcp_events[idx].text);
+                    mcp_putc(&o, '}');
+                    next = mcp_events[idx].seq;
+                    emitted++;
+                }
+            }
+            mcp_puts(&o, "],\"cursor\":");
+            mcp_put_u32(&o, next);
+            mcp_puts(&o, ",\"overflow\":");
+            mcp_puts(&o, gap ? "true" : "false");
+            if (gap) mcp_event_overflow = 0;
+        }
+        mcp_putc(&o, '}');
+        if (write_frame(out, out_cap, out_len, MCP_ST_COMPLETE, (uint32_t)o.len, 0, json, (uint32_t)o.len) < 0) {
+            *rc = PTP_RC_ERROR;
+            return -1;
+        }
+        return 0;
+    }
+    if (sub == MCP_SUB_CANCEL) {
+        mcp_slot *s = slot_find(p2);
+        if (!s) {
+            *rc = PTP_RC_PARAM;
+            return -1;
+        }
+        s->cancelled = 1;
+        return 0;
+    }
+    if (sub == MCP_SUB_GOODBYE) {
+        mcp_lease_active = 0;
+        mcp_grant_reset();
+        mcp_release_owned();
+        memset(mcp_nonces, 0, sizeof(mcp_nonces));
+        memset(mcp_slots, 0, sizeof(mcp_slots));
+        memset(mcp_jobs, 0, sizeof(mcp_jobs));
+        mcp_used_n = 0;
+        plat_set_profile(0);
+        mcp_host_profile = -1;
+        mcp_host_signed_profile = -1;
+        mcp_priv_confirm = 0;
+        if (!plat_is_fake()) plat_set_writes_unlocked(0);
+        return 0;
+    }
+    (void)get_u32;
+    *rc = PTP_RC_PARAM;
+    return -1;
+}

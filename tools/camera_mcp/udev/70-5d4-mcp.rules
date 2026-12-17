@@ -1,0 +1,2 @@
+SUBSYSTEM=="usb", ATTR{idVendor}=="04a9", ATTR{idProduct}=="3281", ENV{DEVTYPE}=="usb_device", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="04a9", ATTRS{idProduct}=="3281", ATTR{bInterfaceClass}=="06", ATTR{bInterfaceSubClass}=="01", ATTR{bInterfaceProtocol}=="01", MODE="0660", GROUP="plugdev"
