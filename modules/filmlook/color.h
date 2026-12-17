@@ -8,6 +8,9 @@ enum { STOCKS=sizeof(stocks)/sizeof(*stocks), SONY=sizeof(recipes)/sizeof(*recip
 struct lut { int n; const unsigned char (*rgb)[3]; };
 static int clamp8(int v) {return v<0 ? 0 : v>255 ? 255 : v;}
 
+#include "minolta.h"
+enum { BUILTINS=STOCKS+SONY+MINOLTA_COUNT };
+
 static void sony_table(unsigned index, unsigned char out[729][3])
 {
     const struct recipe *p=recipes+index;
@@ -22,6 +25,13 @@ static void sony_table(unsigned index, unsigned char out[729][3])
             out[i][j]=clamp8((v*255+4000)/8000);
         }
     }
+}
+
+/* Share the existing scratch grid across both recipe families. */
+static void recipe_table(unsigned key, unsigned char out[729][3])
+{
+    if(key<SONY) sony_table(key,out);
+    else minolta_table(key-SONY,out);
 }
 
 static int mix8(int a,int b,int t) {return (a*(256-t)+b*t+128)>>8;}

@@ -11,10 +11,10 @@ with tempfile.TemporaryDirectory() as d:
 #include "matrix.h"
 int main(void){
     unsigned char table[729][3];
-    for(unsigned i=0;i<STOCKS+SONY;i++){
+    for(unsigned i=0;i<BUILTINS;i++){
         struct lut l={9,table};
         if(i<STOCKS) l.rgb=stocks[i].rgb;
-        else sony_table(i-STOCKS,table);
+        else recipe_table(i-STOCKS,table);
         int16_t m[9];
         for(int w=-5;w<=5;w++) for(int s=-5;s<=5;s++) for(int a=0;a<=4;a++){
             fit_matrix(m,l,a*64,w,s);
@@ -23,7 +23,7 @@ int main(void){
     }
 }
 """)
-    matrices=np.frombuffer(subprocess.check_output([binary]),'<i2').reshape(79,3,3)/2048
+    matrices=np.frombuffer(subprocess.check_output([binary]),'<i2').reshape(-1,3,3)/2048
     rgb=(grid(8)+.5)/8
     Y=np.array([[.299,.587,.114],[-.169,-.331,.5],[.5,-.419,-.081]])
     errs=[]
@@ -31,7 +31,10 @@ int main(void){
         goal=sum(t[z:z+8,y:y+8,x:x+8] for z,y,x in grid(2)).reshape(-1,3)/8
         approx=(rgb@Y.T@m.T@np.linalg.inv(Y).T).clip(0,1)
         errs.append(np.abs(approx-goal).mean()*255)
-    print('47,795 preset/adjustment combinations, no undefined arithmetic detected')
+    assert len(matrices)==87
+    for i in range(79,87):
+        assert not np.any(np.all(matrices[:i]==matrices[i],axis=(1,2))), i
+    print(len(matrices)*121*5,'preset/adjustment combinations, no undefined arithmetic detected')
     print('Estimated full-strength MAE on RGB midpoints %.2f/255, worst preset %.2f/255'%(np.mean(errs),max(errs)))
     print('Unique default matrices',len(np.unique(matrices,axis=0)))
     print('M-Film estimated errors',np.round(errs[:8],2))

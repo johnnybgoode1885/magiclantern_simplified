@@ -9,19 +9,20 @@ static unsigned shortcut_key(unsigned param) {
     if(param==0x33) return MODULE_KEY_WHEEL_LEFT;
     return 0;
 }
-struct shortcut { unsigned held,turned,pressed; };
+struct shortcut { unsigned held,turned,pressed,release_due; };
 enum action { PASS, EAT, NEXT, PREV, COMPARE };
 static enum action action_for(struct shortcut *s,unsigned key,int ready,unsigned now) {
-    if(key==MODULE_KEY_UNPRESS_SET && s->held) {
-        s->held=0;
-        return ready && !s->turned && now-s->pressed<500 ? COMPARE:EAT;
+    if(key==MODULE_KEY_UNPRESS_SET && s->release_due) {
+        int compare=ready && s->held && !s->turned && now-s->pressed<500;
+        *s=(struct shortcut){0};
+        return compare ? COMPARE:EAT;
     }
     if(!ready || (s->held && now-s->pressed>8000)) {
         s->held=0;
         return PASS;
     }
     if(key==MODULE_KEY_PRESS_SET) {
-        if(!s->held) *s=(struct shortcut){1,0,now};
+        if(!s->held) *s=(struct shortcut){1,0,now,1};
         return EAT;
     }
     if(!s->held) return PASS;

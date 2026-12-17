@@ -59,11 +59,11 @@ static int test(void) {
     CHECK(action_for(&k,9,1,4)==EAT && action_for(&k,10,1,5)==COMPARE);
     CHECK(action_for(&k,9,1,6)==EAT && action_for(&k,10,0,7)==EAT);
     CHECK(action_for(&k,9,1,8)==EAT && action_for(&k,10,1,508)==EAT);
-    CHECK(advance(0,-1,79)==78 && advance(78,1,79)==0 && advance(79,1,79)==0);
+    CHECK(advance(0,-1,BUILTINS)==BUILTINS-1 && advance(BUILTINS-1,1,BUILTINS)==0 && advance(BUILTINS,1,BUILTINS)==0);
     struct lut table={9,stocks[0].rgb};
-    for(int i=0;i<STOCKS+SONY;i++) {
+    for(int i=0;i<BUILTINS;i++) {
         if(i<STOCKS) table.rgb=stocks[i].rgb;
-        else {sony_table(i-STOCKS,s);table.rgb=s;}
+        else {recipe_table(i-STOCKS,s);table.rgb=s;}
         prepare(&v,table,256,0,0);
         render(&v,frame,H,0,0);
         for(unsigned y=0;y<H;y+=5) for(unsigned x=0;x<W;x+=5)
