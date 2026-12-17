@@ -39,6 +39,10 @@ static int panel_matches(const int16_t *m) {
     if(RD(0xd2121300)!=0x311 || RD(0xd2121304)!=0x03ff0000 ||
        RD(0xd212131c)!=0x0bf70000 || RD(0xd2121320)!=0 ||
        RD(0xd2121324)!=0x03ff0000) return 0;
+    /* Matrix B and its ranges are part of the submitted state too. */
+    for(unsigned i=0;i<5;i++)
+        if(RD(0xd2121328+4*i)!=(i%2?0u:4095u)) return 0;
+    if(RD(0xd212133c)!=0x03ff0000 || RD(0xd2121340)!=0x03ff0000) return 0;
     for(int i=0;i<9;i+=2) {
         uint32_t pair=m[i]&32767;
         if(i<8) pair|=(uint32_t)(m[i+1]&32767)<<16;

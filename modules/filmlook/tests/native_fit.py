@@ -16,10 +16,10 @@ def tables():
 int main(void) {
     unsigned char rgb[729][3];
     for(int i=0;i<STOCKS;i++) fwrite(stocks[i].rgb,3,729,stdout);
-    for(int i=0;i<SONY;i++){sony_table(i,rgb);fwrite(rgb,3,729,stdout);}
+    for(int i=0;i<BUILTINS-STOCKS;i++){recipe_table(i,rgb);fwrite(rgb,3,729,stdout);}
 }
 """)
-        return np.frombuffer(subprocess.check_output([binary]),np.uint8).reshape(79,9,9,9,3)/255.
+        return np.frombuffer(subprocess.check_output([binary]),np.uint8).reshape(-1,9,9,9,3)/255.
 
 def grid(n):
     return np.indices((n,n,n))[::-1].reshape(3,-1).T
@@ -62,7 +62,7 @@ if __name__=='__main__':
         assert np.isfinite(out).all()
         results.append([np.abs(q-target).mean()*255 for q in (test,out)])
     raw,fit_error=np.array(results).T
-    print('79 built-ins, 729 training points, 512 held-out cell centers each')
+    print(len(results),'built-ins, 729 training points, 512 held-out cell centers each')
     print('Mean absolute channel error (8-bit) ungraded %.3f, model %.3f, worst preset %.3f'%(raw.mean(),fit_error.mean(),fit_error.max()))
-    print('Better than ungraded',int((fit_error<raw).sum()),'of 79')
+    print('Better than ungraded',int((fit_error<raw).sum()),'of',len(results))
     print('M-Film errors',np.round(fit_error[:8],2))
