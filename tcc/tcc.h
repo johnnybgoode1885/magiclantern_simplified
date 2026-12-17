@@ -656,6 +656,9 @@ struct TCCState {
     /* write PLT and GOT here */
     char *runtime_plt_and_got;
     unsigned runtime_plt_and_got_offset;
+#  ifdef TCC_TARGET_ARM
+    unsigned arm_veneer_bytes;
+#  endif
 #  define TCC_HAS_RUNTIME_PLTGOT
 # endif
 #endif

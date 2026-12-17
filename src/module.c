@@ -490,6 +490,9 @@ struct TCCState {
     /* write PLT and GOT here */
     char *runtime_plt_and_got;
     unsigned runtime_plt_and_got_offset;
+#  ifdef TCC_TARGET_ARM
+    unsigned arm_veneer_bytes;
+#  endif
 #  define TCC_HAS_RUNTIME_PLTGOT
 # endif
 #endif
@@ -761,12 +764,18 @@ static void _module_load_all(uint32_t list_only)
     
     if (size > 0)
     {
-        void* buf = (void*) malloc(size);
-        
-        reloc_status = tcc_relocate(state, buf);
-        module_code = buf;
+        void *buf = malloc(size);
+        /* NULL requests a size estimate from TCC, even on the second pass. */
+        if (buf)
+        {
+            reloc_status = tcc_relocate(state, buf);
+            if (reloc_status == 0)
+                module_code = buf;
+            else
+                free(buf);
+        }
     }
-    if(size < 0 || reloc_status < 0)
+    if (reloc_status != 0)
 #else
     int32_t ret = tcc_relocate(state, TCC_RELOCATE_AUTO);
     if(ret < 0)
@@ -1322,10 +1331,20 @@ int module_send_keypress(int module_key)
             break;
 
         case MODULE_KEY_UNPRESS_FULLSHUTTER:
+#ifdef CONFIG_5D4
+            SW2(0,0);
+#else
             SW1(0,0);
+#endif
             break;
             
         default:
+#ifdef CONFIG_5D4
+            /* Undefined keys translate to -1 or 0. Neither is safe to
+             * inject as a fallback (internal format event or wheel up). */
+            if (key < 0 || (key == 0 && module_key != MODULE_KEY_WHEEL_UP))
+                return -1;
+#endif
             fake_simple_button(key);
             break;
     }
