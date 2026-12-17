@@ -324,10 +324,10 @@ uint32_t raw_5d4_write_edmac8(void)
     return raw_write_edmac8;
 }
 
-static int evf_readout_done(void *arg, int z, int t)
+static uintptr_t evf_readout_done(void *arg, uintptr_t z, uintptr_t t)
 {
-    int (*canon_readout_done)(void *, int, int) = (void *)EVF_READOUT_DONE;
-    int result = canon_readout_done(arg, z, t);
+    state_transition_function_t canon_readout_done = (state_transition_function_t)EVF_READOUT_DONE;
+    uintptr_t result = canon_readout_done(arg, z, t);
     if (lv)
         vsync_func();
     return result;
@@ -347,7 +347,7 @@ static void evf_hook_task(void *unused)
         if (((uintptr_t)matrix[i].state_transition_function == EVF_READOUT_DONE) != expected)
             return;
         if (expected)
-            matrix[i].state_transition_function = (state_transition_function_t)(void *)evf_readout_done;
+            matrix[i].state_transition_function = evf_readout_done;
     }
 
     TASK_LOOP

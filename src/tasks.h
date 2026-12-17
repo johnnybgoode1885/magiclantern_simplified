@@ -316,8 +316,15 @@ typedef int (*init_task_func)(int,int,int,int);
 /** Official routine to create the init task.
  * \internal
  */
+#ifdef CONFIG_5D4
+struct dryos_init_info;
+/* 1.3.3 transfers to the first task through RFEIA at FE366260. */
+extern void create_init_task(struct dryos_init_info *, uint32_t init_task, uint32_t arg)
+    __attribute__((noreturn));
+#else
 extern void
 create_init_task();
+#endif
 
 /** Bootstrap a new task.
  * \internal

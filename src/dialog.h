@@ -113,11 +113,18 @@ struct dialog_list;
 struct dialog_item;
 
 /** Returns 0 if it handled the message, 1 if it did not? */
+#ifdef CONFIG_5D4
+/* FE4C4646 passes the last word at entry SP. */
+typedef int canon_dialog_fn(struct dialog *, void *, gui_event_t, uint32_t, uint32_t);
+typedef canon_dialog_fn *dialog_handler_t;
+#else
+typedef thunk canon_dialog_fn;
 typedef int (*dialog_handler_t)(
         struct dialog *         self,
         void *                  arg,
         gui_event_t             event
 );
+#endif
 
 
 /** These are chock-full of callbacks.  I don't know what most of them do. */
@@ -191,7 +198,11 @@ struct dialog {
 #endif // defined(CONFIG_DIGIC_VI) || defined(CONFIG_DIGIC_VII)
     void *                   dlgItem_related_2;         // dlgItem_related_2 and _3 are set to dlgItem_related_1 in CreateDialogBox
     void *                   dlgItem_related_3;         // Referenced in TerminateDialogBox, item[1] passed to DestroyDialogItem.
+#ifdef CONFIG_5D4
+    dialog_handler_t         handler;
+#else
     void *                   handler;                   // Pointer to CBR
+#endif
     void *                   handler_arg;               // Arg for CBR
     uint32_t                 unk_02;                    // Set in WINSYS_GetFocusedItemIDOfDialogItem.
     uint16_t                 short_x;                   // Another region. This one expressed in shorts insted of uint32_t
@@ -268,6 +279,10 @@ SIZE_CHECK_STRUCT( dialog, 0x120 );
 #else
 // verified on 750D, 200D
 SIZE_CHECK_STRUCT( dialog, 0x110 );
+#ifdef CONFIG_5D4
+_Static_assert(__builtin_offsetof(struct dialog, handler) == 0x64, "DIALOG handler");
+_Static_assert(__builtin_offsetof(struct dialog, handler_arg) == 0x68, "DIALOG context");
+#endif
 #endif
 
 #else // =< DIGIC5
@@ -448,6 +463,10 @@ void* get_current_dialog_handler();
 /* Canon stub */
 void dialog_redraw(struct dialog * dialog);
 
+#ifdef CONFIG_5D4
+int dialog_set_property_str(struct dialog * dialog, int string_id, char* msg);
+#else
 void dialog_set_property_str(struct dialog * dialog, int string_id, char* msg);
+#endif
 
 #endif

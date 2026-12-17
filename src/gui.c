@@ -102,17 +102,30 @@ struct gui_main_struct {
   uint32_t        off_0x3c;
 };
 
+#ifdef CONFIG_5D4
+/* FE1716E0 produces a 16-byte record. FE171748 consumes its address. */
+_Static_assert(sizeof(struct event) == 16 &&
+               __builtin_offsetof(struct event, type) == 0 &&
+               __builtin_offsetof(struct event, param) == 4 &&
+               __builtin_offsetof(struct event, obj) == 8 &&
+               __builtin_offsetof(struct event, arg) == 12, "5D4 GUI event");
+_Static_assert(__builtin_offsetof(struct gui_main_struct, counter) == 12 &&
+               __builtin_offsetof(struct gui_main_struct, msg_queue) == 48, "5D4 GUI queue");
+#endif
 extern struct gui_main_struct gui_main_struct;
 
 void ml_gui_main_task()
 {
     struct event * event = NULL;
     int index = 0;
+#ifdef CONFIG_5D4
+    int previous_sw1 = 0;
+#endif
     void* funcs[GMT_NFUNCS];
     memcpy(funcs, (void*)GMT_FUNCTABLE, 4*GMT_NFUNCS);
 
     boot_mark("GUI task running", "");
-    gui_init_end(); // no params?
+    gui_init_end();
 #ifdef CONFIG_5D4
     boot_gui_ready = 1;
 #endif
@@ -159,6 +172,25 @@ void ml_gui_main_task()
         if (!magic_is_off())
         {
 
+#ifdef CONFIG_5D4
+            /* Deliver observed SW1 changes in GUI context. Never modify,
+             * consume or requeue the Canon event that woke this task. */
+            extern int ml_started;
+            if (ml_started)
+            {
+                int sw1 = HALFSHUTTER_PRESSED;
+                if (sw1 != previous_sw1)
+                {
+                    previous_sw1 = sw1;
+                    struct event edge = {
+                        .type = 0,
+                        .param = sw1 ? BGMT_PRESS_HALFSHUTTER : BGMT_UNPRESS_HALFSHUTTER,
+                        .arg = 1,
+                    };
+                    handle_buttons(&edge);
+                }
+            }
+#endif
             if (event->type == 0)
             {
                 if (handle_buttons(event) == 0) { // ML button/event handler

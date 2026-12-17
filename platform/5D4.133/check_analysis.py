@@ -20,7 +20,7 @@ def objects(core=()):
 
 def module_objects():
     # The 5D4 viewer is copied separately after generic module packaging.
-    for line in [*(PORT / 'modules.included').read_text().splitlines(), 'edmac']:
+    for line in [*(PORT / 'modules.included').read_text().splitlines(), 'edmac', 'rawbench']:
         name = line.partition('#')[0].strip()
         if not name:
             continue

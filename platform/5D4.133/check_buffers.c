@@ -202,7 +202,7 @@ int main(int argc, char **argv)
     WORD(m+0x2498) = 20;
     WORD(m+0x249c) = 32;
     assert(movie_5d4_read(&stats) && stats.usage == 32);
-    assert(stats.frames == 240 && stats.bytes == 0x200000011ULL);
+    assert(stats.file_index == 1 && stats.frames == 240 && stats.bytes == 0x200000011ULL);
     WORD(m+0x21d4) = 6;
     assert(movie_5d4_read(&stats) && stats.usage == 60);
     WORD(m+0x21e0) = 7;

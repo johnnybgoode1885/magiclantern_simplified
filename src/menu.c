@@ -143,7 +143,7 @@ static CONFIG_INT("menu.junkie", junkie_mode, 0);
 
 static int is_customize_selected();
 
-#if !defined(CONFIG_XF605)
+#if !defined(CONFIG_XF605) && !defined(CONFIG_5D4)
 extern void CancelDateTimer();
 #endif
 

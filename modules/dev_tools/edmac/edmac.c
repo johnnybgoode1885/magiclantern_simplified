@@ -425,7 +425,7 @@ static MENU_UPDATE_FUNC(edmac_display)
 static volatile int trying_to_lock = 0;
 static volatile int timed_out = 0;
 
-static void check_timeout()
+static void check_timeout(int expiry, void *arg)
 {
     timed_out = 1;
 

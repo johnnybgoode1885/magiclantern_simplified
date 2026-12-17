@@ -9,6 +9,7 @@
  */
 
 #include "dryos.h"
+#include "ml-format.h"
 //#include <errno.h>
 
 #if 0 // We do, in fact, have strcmp.  And using it saves 130 bytes per build.
@@ -64,6 +65,10 @@ int isgraph(int x) { return ispunct(x) || isalnum(x); }
 int isspace(int x) { return strchr(" \r\n\t",x)!=0; }
 int iscntrl(int x) { return strchr("\x07\x08\r\n\x0C\x0B\x09",x)!=0; }
 
+#ifdef CONFIG_5D4_133
+#include "../platform/5D4.133/unsigned-format.h"
+#endif
+
 int
 snprintf(
     char *buf,
@@ -106,17 +111,11 @@ snprintf(
         return -2;
     }
 #pragma GCC diagnostic pop
-// SJE TODO: what cases should we abort on here?
-// Canon vsnprintf doesn't handle 0, maybe 1 is bad
-// because we decrement before passing?
-//    if (max_len == 0)
-//    {
-//        return -3;
-//    }
+    if (!max_len) return 0;
 
     va_list         ap;
     va_start( ap, fmt );
-    int len = vsnprintf( buf, max_len - 1, fmt, ap );
+    int len = ml_vsnprintf( buf, max_len - 1, fmt, ap );
     va_end( ap );
     return len;
 }

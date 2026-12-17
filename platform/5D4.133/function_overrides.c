@@ -12,6 +12,12 @@
 #include <propvalues.h>
 #include <fio-ml.h>
 
+int halfshutter_5d4(void)
+{
+    const volatile uint8_t *mgr = *(const volatile uint8_t *volatile *)EVENT_MGR_SLOT;
+    return mgr && *(const volatile uint32_t *)(mgr + EVENT_MGR_SW1_OFFSET) == 1;
+}
+
 enum { PEPPER_BYTES = 6156 * 2166 };
 enum pepper_redirect_state {
     REDIRECT_IDLE, REDIRECT_ARMED, REDIRECT_WRITER, REDIRECT_READER, REDIRECT_COMPLETE,
@@ -101,6 +107,29 @@ static uint32_t rec_writer_request(unsigned int canon)
     return 0;
 }
 
+/* Called with interrupts masked and an idle reader. The next writer
+ * may already own the Canon slot. Recycle a late frame without putting
+ * an older timestamp behind newer frames or clearing the new owner. */
+static void rec_reader_complete(uint32_t end)
+{
+    if (end < PEPPER_BYTES) return;
+    uint32_t address = (end - PEPPER_BYTES) | 0x40000000;
+    unsigned int canon = !!(address & 0x20000000);
+    for (unsigned int i = 0; i < rec_buffer_count; i++)
+    {
+        struct rec_buffer *buffer = &rec_buffers[i];
+        if (buffer->state != REC_READER || buffer->address != address) continue;
+        if (rec_inflight[canon] == (int)i)
+        {
+            rec_inflight[canon] = -1;
+            rec_queue_done(i);
+        }
+        else
+            buffer->state = REC_FREE; /* already counted lost at rollover */
+        return;
+    }
+}
+
 /* CaptureResource dispatches Update at +0x30 through the RAM pointer at 0x842c.
  * Keep the wrapper and its table resident even after the USB probe is unloaded. */
 enum { BAYER_PATH_ENTRIES = 18, BAYER_UPDATE_INDEX = 0x30 / 4, BAYER_TRACE_LIMIT = 64 };
@@ -123,7 +152,7 @@ unsigned int raw_5d4_reader_start_trace_stop(uint32_t (*output)[2], unsigned int
 
 static int trace_bayer_update(void *request)
 {
-    uint32_t *address = (uint32_t *)request + 0x70 / 4;
+    volatile uint32_t *address = (volatile uint32_t *)request + 0x70 / 4;
     uint32_t irq = cli();
     if (bayer_trace_active && bayer_trace_count < BAYER_TRACE_LIMIT)
     {
@@ -154,8 +183,12 @@ static int trace_bayer_update(void *request)
     }
     sei(irq);
     int result = canon_bayer_raw_update(request);
+    irq = cli();
+    /* Update copies the selected source into the pending job. Restore
+     * the request only if Canon has left our substitution in place. */
     if (redirect && *address == target)
         *address = source;
+    sei(irq);
     return result;
 }
 
@@ -217,16 +250,7 @@ static void trace_4k_vram_complete(void *context, uint32_t arg)
                 slot->state = REDIRECT_COMPLETE;
             }
         }
-        for (unsigned int i = 0; i < COUNT(rec_inflight); i++)
-        {
-            int index = rec_inflight[i];
-            if (index >= 0 && rec_buffers[index].state == REC_READER &&
-                end == (rec_buffers[index].address & 0x3fffffff) + PEPPER_BYTES)
-            {
-                rec_inflight[i] = -1;
-                rec_queue_done(index);
-            }
-        }
+        rec_reader_complete(end);
     }
     if (reader_trace_active && reader_trace_count < BAYER_TRACE_LIMIT)
     {
@@ -348,8 +372,12 @@ static int trace_4k_reader_start(uint32_t arg0, uint32_t arg1, uint32_t flags)
     }
     sei(irq);
     int result = canon_4k_reader_stage_start(arg0, arg1, flags);
+    irq = cli();
+    /* The stage submits a copy of the address to the reader job.
+     * Never restore over a replaced stage or a newer address. */
     if (target && *reader_stage_root == stage_address && stage[8] == target)
         stage[8] = source;
+    sei(irq);
     return result;
 }
 

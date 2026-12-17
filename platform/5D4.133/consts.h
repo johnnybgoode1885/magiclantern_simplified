@@ -28,6 +28,9 @@
 /* Canon EDMAC table FEB82484, channels 2 (Mem1) and 8 (Bayer). */
 #define MEM1_WR2_EDMAC_CHANNEL_ADDR 0xd0004200
 #define RAW_LV_EDMAC_CHANNEL_ADDR 0xd0026400
+/* FE148A4A loads a selector offset from the first word of each 12-byte row. */
+#define EDMAC_READ_ROUTES 0xFEB82960
+#define EDMAC_SELECTOR_BASE 0xD0005000
 #define EDMAC_CONN_TABLE_ADDR 0x9E7C // per-channel EDMAC connection table (FE1489CC/FE148A1A); static trace 2026-12-12
 /* Leave SHAD_GAIN_REGISTER undefined. The 7D2 candidate 0xD0008030
  * returned zero in movie LV (ISO 100/800/125, RAW off). Its photo LV
@@ -76,8 +79,19 @@
 #define YUV422_LV_BUFFER_DISPLAY_ADDR 0
 #define YUV422_HD_BUFFER_DMA_ADDR 0
 
-#define DISPLAY_IS_ON (*(volatile int *)0x58f4)
-#define HALFSHUTTER_PRESSED (*(volatile int *)0x58d8)
+/* GUILockTask FE49579C. TurnOn=0, MuteOn=1, TurnOff=2.
+ * 0x58f4 is CurrentDispSensor, not the TFT state. */
+#define GUI_TFT_STATE_ADDR 0x4c48
+#define DISPLAY_IS_ON (*(const volatile unsigned *)GUI_TFT_STATE_ADDR == 0)
+
+/* FE4E3F88 publishes EventMgr. FE2A6CB2/FE2A6CF6 set/clear SW1.
+ * 0x58d8 is the separate metering flag. */
+#define EVENT_MGR_SLOT 0x4e88
+#define EVENT_MGR_SW1_OFFSET 0x84
+#ifndef __ASSEMBLER__
+extern int halfshutter_5d4(void);
+#endif
+#define HALFSHUTTER_PRESSED halfshutter_5d4()
 
 #define NUM_PICSTYLES 11 // 5D4: Auto + Fine Detail, 3 sharpness controls
 

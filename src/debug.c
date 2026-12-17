@@ -388,7 +388,9 @@ static void bootflag_enable(void* priv, int delta)
 
 static void unmount_sd_card()
 {
+#ifndef CONFIG_5D4
     extern void FSUunMountDevice(int drive);
+#endif
     
     msleep(1000);
     console_clear();
@@ -523,9 +525,16 @@ void hexdump_deref(void* priv, int dir)
 }
 #endif
 
+#ifdef CONFIG_5D4
+/* Read by the independent clock task. Never do I/O in the fault path. */
+volatile uint32_t ml_5d4_debug_beat, ml_5d4_crash_count;
+#endif
 static int crash_log_requested = 0;
 void request_crash_log(int type)
 {
+#ifdef CONFIG_5D4
+    if (type == 1) ml_5d4_crash_count++;
+#endif
     crash_log_requested = type;
 }
 
@@ -615,7 +624,7 @@ static void crash_log_step()
     }
 
     //~ bmp_printf(FONT_MED, 100, 100, "%x ", get_current_dialog_handler());
-    extern thunk ErrForCamera_handler;
+    extern canon_dialog_fn ErrForCamera_handler;
     if (get_current_dialog_handler() == &ErrForCamera_handler)
     {
         if (!dmlog_saved)
@@ -635,6 +644,9 @@ debug_loop_task( void* unused ) // screenshot, draw_prop
 {
     TASK_LOOP
     {
+#ifdef CONFIG_5D4
+        ml_5d4_debug_beat++;
+#endif
 #ifdef CONFIG_HEXDUMP
         if (hexdump_enabled)
             bmp_hexdump(FONT_SMALL, 0, 480-120, (void*) hexdump_addr, 32*10);
@@ -916,17 +928,18 @@ static void save_raw_video_status(void)
     my_fprintf(file, "Live View=%d Movie=%d Canon resolution=%d fps=%d RAW enabled=%d\n",
                lv, is_movie_mode(), video_mode_resolution, video_mode_fps, raw_lv_is_enabled());
     my_fprintf(file, "Movie select=%d Shooting mode=%d\n", lv_movie_select, shooting_mode);
+    /* The camera formatter prints a literal u for the unsigned decimal specifier. */
     unsigned clocks, lines;
     if (LV_NON_PAUSED && is_movie_mode() && timing_5d4_read(&clocks, &lines))
-        my_fprintf(file, "Canon clocks/line=%u lines/frame=%u\n", clocks, lines);
+        my_fprintf(file, "Canon clocks/line=%d lines/frame=%d\n", (int)clocks, (int)lines);
     else
         my_fprintf(file, "Canon timing unavailable\n");
-    my_fprintf(file, "Unsupported legacy requests: ENGIO=%u last_reg=0x%08x SetEDmac=%u last_bpp=%d last_gain=%d\n",
+    my_fprintf(file, "Unsupported legacy requests: ENGIO=0x%08x last_reg=0x%08x SetEDmac=0x%08x last_bpp=%d last_gain=%d\n",
                rejected_5d4_writes, rejected_5d4_reg, rejected_5d4_dma, rejected_5d4_bpp, rejected_5d4_gain);
     struct movie_5d4_stats movie;
     if (RECORDING_H264_STARTED && movie_5d4_read(&movie))
-        my_fprintf(file, "Canon frames=%u file bytes=0x%08x%08x buffer=%u%%\n",
-                   movie.frames, (unsigned)(movie.bytes >> 32), (unsigned)movie.bytes, movie.usage);
+        my_fprintf(file, "Canon frames=%d file bytes=0x%08x%08x buffer=%d%%\n",
+                   (int)movie.frames, (unsigned)(movie.bytes >> 32), (unsigned)movie.bytes, (int)movie.usage);
     else
         my_fprintf(file, "Canon recorder counters unavailable\n");
     if (lv && raw_lv_is_enabled())

@@ -82,7 +82,7 @@ int take_fast_pictures( int number );
 
 int display_idle()
 {
-    extern thunk ShootOlcApp_handler;
+    extern canon_dialog_fn ShootOlcApp_handler;
     if (lv) return liveview_display_idle();
     else return
         #ifndef CONFIG_EOSM

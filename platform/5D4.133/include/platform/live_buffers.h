@@ -56,7 +56,7 @@ static inline uint32_t imac_5d4_completed(unsigned resolution)
 struct movie_5d4_stats {
     uint32_t frames;
     uint64_t bytes;
-    unsigned usage;
+    unsigned usage, file_index;
 };
 
 /* FE3B421E installs mvrEncodeCBR and its context. Check ownership
@@ -118,7 +118,7 @@ static inline int movie_5d4_read(struct movie_5d4_stats *out)
         READ_5D4(0xef28) != encoder || READ_5D4(encoder+0x1a0) != 0xfe5e121b ||
         READ_5D4(encoder+0x1a4) != m)
         return 0;
-    *out = (struct movie_5d4_stats){ frames, ((uint64_t)high << 32) | low, usage };
+    *out = (struct movie_5d4_stats){ frames, ((uint64_t)high << 32) | low, usage, index };
     return 1;
 }
 #endif

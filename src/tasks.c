@@ -324,7 +324,7 @@ MENU_UPDATE_FUNC(tasks_print)
 #include "gps.h"
 #endif
 
-static void leds_on()
+static void leds_on(int expiry, void *arg)
 {
     _card_led_on();
 //    info_led_on(); // crashes on 5D2, 500D, possibly also 50D

@@ -30,12 +30,18 @@
  *
  * Size 0x20
  */
+#ifdef CONFIG_5D4
+/* FEF2C14A (TCM 20B6) calls the matrix entry with x, z, t in
+ * r0-r2. The result can be an object address or a status word. */
+typedef uintptr_t (*state_transition_function_t)(void *x, uintptr_t z, uintptr_t t);
+#else
 typedef struct state_object * (*state_transition_function_t)(
         void * x,
         void * y,
         void * z,
         void * w
 );
+#endif
 
 struct state_transition
 {
@@ -51,6 +57,10 @@ struct state_object
         uint32_t                auto_sequence;  // off 0x08, arg 1
 
         // off 0x0c, always 0xff99a228 ?
+#ifdef CONFIG_5D4
+        uintptr_t (*StateTransition_maybe)(struct state_object *self, void *x,
+                                           uint32_t input, uintptr_t z, uintptr_t t);
+#else
         void                    (*StateTransition_maybe)(
                 struct state_object *   self,
                 void *          x,
@@ -59,6 +69,7 @@ struct state_object
                 void *          t
         );
 
+#endif
         // Points to an array of size [max_inputs][max_states]
         struct state_transition *       state_matrix;   // off 0x10
         uint32_t                max_inputs;     // off 0x14, arg 2

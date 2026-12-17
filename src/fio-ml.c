@@ -1,4 +1,5 @@
 #include "dryos.h"
+#include "ml-format.h"
 #include "property.h"
 #include "bmp.h"
 #include "string.h"
@@ -934,7 +935,7 @@ my_fprintf(
     char buf[maxlen];
 
     va_start( ap, fmt );
-    len = vsnprintf( buf, maxlen-1, fmt, ap );
+    len = ml_vsnprintf( buf, maxlen-1, fmt, ap );
     va_end( ap );
     FIO_WriteFile( file, buf, len );
     

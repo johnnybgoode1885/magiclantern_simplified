@@ -1,0 +1,83 @@
+name	entry	inputs	result	extra_ref	evidence
+ADST_GetMemAddrArray	fe560074	index,count*	address	-	FE5600B2..C2 stores count via r6 and returns base + 20*index.
+ADST_ReleaseMemAddrArray	fe5600c4	index	status	branch:fe0febca	FE5600E6 changes halfword state, returns 0/1.
+ALV_SetSamplingRate	fe4f3348	rate,bits,channels	status	-	FE4F3374 forwards all three to FE4F32AC comparing 48000/16/2. Results 0/1/3.
+BeginMovieRecSequence	fe4002b4	mode	status	-	FE400D5A caller. FE4002CC tests mode against 1, FE400334/416 set 0/1.
+CancelDateTimer	fe56b8dc	-	zero	-	FE56B8F8 clears r0 after cancellation.
+CancelTimer	fe4a8206	handle	status	-	FE4A8214..50 returns 0/7/21/23. FE138458 caller tests low bit.
+ConcatMemorySuite	fe4a462a	destination*,source*,offset,length	status	-	FE4A4630..66 preserves four words and walks chunks. FE73F942 tests zero.
+EndMovieRecSequence	fe40165a	-	status	-	FE40170A sets zero. FE40186A caller tests r0.
+ErrCardForLVApp_handler	fe751238	dialog*,context*,event,word,word	word	literal:fe751458	FE4C4646..56 dispatch, cmp 1. Fifth word at frame SP+0x18.
+ErrForCamera_handler	fe59c176	dialog*,context*,event,word,word	word	literal:fe59c3a8	FE4C4646..56 dispatch, cmp 1. Fifth word at frame SP+0x18.
+FA_InitAudioVolumeReg	fe28a2a6	-	zero	named:fe28a6c4	FE28A2A6 initializes from globals and clears r0.
+FA_SetAudioVolumeReg	fe28a2dc	settings*	byte	named:fe28a6a8	FE28A2DC reads [r0] then UXTB. LDRB returns byte at +7.
+FIO_Flush	fe494738	path*	status	-	FE494738 reads first path byte. FE22333C tests -1.
+FIO_SeekFile	fe493adc	handle,signed-offset,origin	low32	-	FE493ADC sign extends into r2:r3 and stacks origin. FE222DB2 tests r0 against -1.
+FIO_SeekFile64	fe493aee	handle,_,offset-lo,offset-hi,origin	pair	-	FE493AEE skips r1, moves stacked origin to outgoing SP. FE1C5EDE compares both return words.
+FSUunMountDevice	fe4caf60	drive	status	branch:fe4cb5a2	FE4CAF60 subtracts 1 then branches to FE231B36. FE231B64..76 returns 0/1.
+GUI_SetRollingPitchingLevelStatus	fe4b0e6e	request	discard	-	FE4B0E6E compares byte and logs or stores low byte after property request. FE4B0EAC leaves property-call residue, alternate logging path. FE6F1538 replaces r0.
+GetEdmacAddress	fe148e40	channel	address	-	FE148E40 loads channel register +8 and sets bit 30. FE1249EC saves r0.
+LiveViewApp_handler	fe4024a4	dialog*,context*,event,word,word	word	literal:fe403a88	FE4C4646..56 dispatch, cmp 1. Fifth word at frame SP+0xd0.
+LiveViewLevelApp_handler	fe6effe8	dialog*,context*,event,word,word	word	literal:fe6f0268	FE4C4646..56 dispatch, cmp 1. Fifth word at frame SP+0x10.
+LiveViewShutterApp_handler	fe6f0c68	dialog*,context*,event,word,word	word	literal:fe6f0ec4	FE4C4646..56 dispatch, cmp 1. Fifth word at frame SP+0x10.
+LiveViewWbApp_handler	fe7a74da	dialog*,context*,event,word,word	word	literal:fe7a7cd4	FE4C4646..56 dispatch, cmp 1. Fifth word at frame SP+0x28.
+LockEngineResources	fe9fd68a	resource*	status	-	FE9FD68A checks tag at +0, error 7. FE95E3CE saves result.
+PlayMain_handler	fe47b6e0	dialog*,context*,event,word,word	word	literal:fe47cc5c	FE4C4646..56 dispatch, cmp 1. Fifth word at frame SP+0x28.
+PlayMovieGuideApp_handler	fe29f648	dialog*,context*,event,word,word	word	literal:fe29fbac	FE4C4646..56 dispatch, cmp 1. Fifth word at frame SP+0x28.
+PowerAudioOutput	fe43bf4e	-	discard	-	FE43BF4E selects FE28B7CE/FE28DCC4 from global state. FE274F70 loads a field and FE370A3C sets 343 after the two calls.
+SetAudioVolumeOut	fe43bd98	volume	discard	-	FE43BD98 forwards r0 to FE28B1C0/FE28D666 with logging tails. FE43BDAA/BDB2 tail transfers. FE28BCA4 caller restores r0 from the stack.
+SetNextASIFADCBuffer	fe27b558	buffer*,length	status	-	FE27B588..8E saves pair. FE27B628 returns 0 on success, failure 1.
+ShootOlcApp_handler	fe6e71cc	dialog*,context*,event,word,word	word	literal:fe6e7e18	FE4C4646..56 dispatch, cmp 1. Fifth word at frame SP+0x20.
+StartDateTimer	fe56b89c	-	zero	-	FE56B89C schedules 490, stores handle then clears r0.
+StopASIFDMAADC	fe27ad46	completion,argument	status	-	FE27AD94 stores pair. FE274114 caller tests result.
+StopASIFDMADAC	fe27b1be	completion,argument	status	-	FE27B210 stores pair. FE274DB2 caller tests result.
+UnLockEngineResources	fe9fd71e	resource*	status	-	FE9FD71E checks resource tag. FE9BE536 caller checks result.
+_FIO_GetFileAttributes	fe493e1c	path*,out*	status	-	FE493E54 widens halfword to word output. FE1E6B3A tests zero.
+_FIO_GetFileInfo	fe493cb6	path*,out*	status	-	FE493DBE writes file info, callers reserve 128 bytes. FE139870 tests r0.
+_FIO_GetFileSize64	fe493dd6	path*,out64*	status	-	FE493E12 stores two words via r6. FE1C5AFA tests r0 against -1.
+_FIO_RenameFile	fe494338	source*,destination*	status	branch:fe1d43fc	FE1D43F4..4400 sets both paths and tests zero. FE4943B4..D8 returns status.
+_FIO_SetFileAttributes	fe493e94	path*,flags	status	-	FE493EE6 forwards flags from saved second word.
+canon_asif_set_next_dac_buffer	fe27b2d2	frame57	status	-	FE44A44A..58 copies 212 stack bytes and loads r0-r3. FE27B334/35C use frame after 32-byte push. Both FE44A458 and FE44A4A4 callers replace r0. FE27B324 returns 5 on allocation failure, FE27B39C/3A0 set 1/0.
+canon_asif_start_dma_adc	fe27ac20	frame19	status	-	FE2743CE..E6 copies 36+24 stack bytes and loads r0-r3. FE27AC2A reads six words at entry SP+36. FE27AD18 and FE27AD42 set 0/1. Event code 4, 76 bytes.
+canon_asif_start_dma_dac	fe27b066	frame20	status	-	FE27519E..B6 copies 40+24 stack bytes and loads r0-r3. FE27B06C reads six words at entry SP+40. FE27B174 and FE27B1A0 set 0/1. Event code 0, 76 bytes.
+canon_audio_ic_read_register	fe2a861c	index,out*	discard	-	FE2A8654 passes low byte of register and output address. Logging tail. FE2A8674 logs after the transfer. Callers reload the output byte from memory.
+canon_audio_ic_write_commands	fe2a8402	commands*	discard	-	FE2A850A walks words to -1 sentinel. Logging tail. FE2A850A..12 exits with the -1 list sentinel. FE2A84F6 instead leaves a log result.
+canon_edmac_abort	fe148d8e	channel	discard	-	FE148D8E indexes channel and exits through IRQ restore. FE148DC6 restores saved IRQ mask via FE434AF6 to FE2F30B6. No abort status.
+canon_edmac_connect_read	fe148a1a	channel,connection	discard	-	FE148A4A selects read connection and writes shadow. FE148A6C..76 leaves the RAM selector code in r0 after a shadow store.
+canon_edmac_connect_write	fe1489cc	channel,connection	discard	-	FE1489CC selects write connection and writes shadow. FE148A12..18 leaves the low 20 selector address bits in r0.
+canon_edmac_disconnect_read	fe148b24	endpoint	discard	-	FE148B24 uses stride 12 then transfers to FE48CCFE. FE48CD1C..22 forwards the prior IRQ mask to FE434AF6.
+canon_edmac_get_irq_status	fe148ba0	channel	word	-	FE148BA0 indexes stride 8 and reads +0x30 via FE48CD26. FE14905C and FE148CAC test bits of the same IRQ word.
+canon_edmac_register_complete_cbr	fe148bac	channel,callback*,context	status	-	FE148BB0..BA saves pair. FE434B7A to ATCM, FEF2A10A returns 0/3. FE1490DE/E4 and FE149118..1E tail-call the callback with context in r0.
+canon_edmac_set_address	fe148e54	channel,address,bank	discard	-	FE148E54 clears two high address bits. FE4CBDCC saves r2, FE4CBEEE indexes stride 28. FE148E76 tails to FE48CD48 leaving the shadow offset.
+canon_edmac_set_flags	fe148f2a	channel,flags,bank	discard	-	FE148F2A preserves third word in r8 for register writes. FE148FB6 tails to FE48CD48 leaving the shadow offset.
+canon_edmac_set_geometry	fe148e7a	channel,geometry*,bank	discard	-	FE148E7A reads +0x28/+0x24 and preserves r2 in r8 for FE4CBDF8. FE148F22 submits eight words. FE4CBE38 leaves the last register write residue.
+canon_edmac_start	fe149008	channel,bank	discard	-	FE149032 forwards second word as r2 with value 1, updates shadow. FE149046 tails to FE48CD48 leaving the shadow offset.
+canon_edmac_unregister_complete_cbr	fe148bd0	channel	discard	-	FE148BE4 restores default callback FE148BCF and clears context. FE148BE8..F0 leaves the address of the selected pair.
+create_init_task	80000f74	init*,entry,word	noreturn	veneer:fe434cfc	FE0DD56A via FE434CFC to BTCM. FEF2DBDE to FEF2D6D0, FEF31E12 to FE366258 restores SP and performs RFEIA.
+dialog_set_property_str	fe4c3508	dialog*,id,text*	status	-	FE4C3522 transfers to FE4C4F50 returning 13 or saved result at FE4C4FA2.
+dm_set_print_level	00000e48	class,level	discard	veneer:fe435014	FEF2AF0E ATCM byte store at +0x25. FEF2AF0E and FEF2AF1E use different scratch addresses on bulk and single paths.
+dm_set_store_level	00000e90	class,level	discard	veneer:fe434f84	FEF2AF56 ATCM byte store at +0x24. FEF2AF56 and FEF2AF66 use different scratch addresses on bulk and single paths.
+dump_file	fe129c46	path*,address,length	status	-	FE129C46 writes buffer, FE129D0E checks result. Returns 0/1.
+gui_enqueue_message	fe1716e0	type,param,object,arg	discard	-	FE171710 writes four event words saved from r0-r3. FE17172A..44 leaves 921 or tails to logging on high occupancy.
+gui_massive_event_loop	fe2907d0	param,object,arg	discard	-	FE171D6E loads three words after event type then branches to FE2907D0. FE171D74 tail transfer. FE291D6A..70 exits after logging on one path.
+lv_90fps_off_eventproc	fe41f16a	-	zero	-	FE41F16A checks global pointer and calls FE416AEA, clears r0.
+lv_90fps_on_eventproc	fe41f11a	-	zero	-	FE41F11A loads global state and mode at +0x2b8, clears r0.
+lv_capture_register_callback	fe242fd4	callback*,context	discard	-	FE242FD4 saves pair via STM at 0x14428/0x1442c. FE20BA6C immediately replaces r0 with a load.
+lv_capture_unregister_callback	fe242ff6	-	discard	-	FE242FF6 clears callback pair. FE20BB18 calls another routine immediately after unregistering.
+lv_print_mode_eventproc	fe41f6be	-	zero	-	FE41F6BE prints global state then clears r0.
+lv_raw_dump2_eventproc	fe129d6c	-	status	named:fe12b9cc	FE129DAC forwards dump_file result.
+lv_raw_dump_eventproc	fe129d2e	-	status	named:fe12b9bc	FE129D66 forwards dump_file result.
+lv_save_raw_eventproc	fe129ad4	args*	word	named:fe12b99c	FE129AD4 stores args[0] and reloads current setting.
+lv_set_movie_resol_eventproc	fe41ff26	args*	zero	-	FE41FF26 loads args[0] and clears r0 on exit.
+lv_set_raw_wp_eventproc	fe13f44e	args*	zero	named:fe13fc90	FE13F44E loads args[0] then branches via FE1C2600 to FE20CD52.
+lv_unpack_raw_eventproc	fe1c2708	args*	discard	named:fe1c274c	FE1C2708 stores args[0] then tails to FE434B9C. FE1C2708 loads args[0] then tails to the debug veneer FE434B9C.
+malloc_info	fe2a4e30	-	discard	-	FE2A4E30 prints allocator data derived from globals. FE2A4E48 and FE2A4EC2 leave the final formatter result via FE484D94.
+memmap_info	fe28ed10	-	zero	-	FE28ED10 prints memory map and clears r0.
+mpu_recv	fe441982	buffer*,first-byte	discard	-	FE293102..10A passes buffer and its first byte via RAM 0x7a48 then overwrites r0. Only buffer consumed. FE4419AC can tail-call a secondary handler. FE29310A overwrites r0 with 3.
+mpu_send	fe292f12	buffer*,length	discard	-	FE292F54 checks byte length and advances 50-slot ring. FE292F70..76 passes previous IRQ mask to FE434AF6. All three callers replace r0.
+prop_deliver	fe4a56ea	token,data*,length,word	discard	-	FE4A56EA saves all four words, allocates length+16 and dispatches via FE4A5010. FE4A501E..32 shifts the inverted queue status for a bit test. Normal path leaves 0x80000000, failure tails to assert.
+refreshVrmsSurface	fe44d3e2	-	discard	-	FE44D3E2 uses global state and exits through FE44D5C8. FE44D5E4 overwrites r0 with zero immediately after the call.
+shamem_write	fe48cd48	address,value	discard	-	FE48CD48 extracts low 20 address bits and stores r1 into shadow. FE48CD48 leaves address & 0xfffff, independent of the stored value.
+smemShowFix	fe2e7474	-	discard	-	FEF3B4A4 and RAM 0x8c08 point before PUSH. FE2E7474 loads r1 and length 276 for FE2E7484. FE2E7608..12 exits on a zero sentinel in r0. No consumer establishes a status.
+sysmem_info	fe2a4ec8	-	discard	-	FE2A4EC8 prints system memory state using globals. FE2A4F2A leaves the final formatter result via FE484D94.
+xdmac_copy_chain_sync	fe26b000	channel,chain*,count	status	-	FE26AEEA checks channel <4 and count <=8. FE26B036 returns saved status, FE2F41D8 tests r0.
