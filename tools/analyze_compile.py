@@ -31,7 +31,7 @@ def analyze(cc, args):
             skip = False
         elif arg in ("-MF", "-MT", "-MQ", "-o"):
             skip = True
-        elif arg not in ("-c", "-MD", "-MMD", "-MP") and not arg.startswith("-Wp,-M"):
+        elif arg not in ("-c", "-MD", "-MMD", "-MP", "-fstack-usage", "-fcallgraph-info=su") and not arg.startswith("-Wp,-M"):
             opts.append(arg)
     with report.open("w") as out:
         result = subprocess.run([cc, *opts, *CHECKS, "-S", "-o", os.devnull], stderr=out)

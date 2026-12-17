@@ -3,6 +3,7 @@
  * Based on http://code.google.com/p/400plus/source/browse/trunk/menu_developer.c
  */
 #include "dryos.h"
+#include "ml-format.h"
 #include "bmp.h"
 #include "tasks.h"
 #include "debug.h"
@@ -68,7 +69,7 @@ void NotifyBox(int timeout, char* fmt, ...)
     
     va_list ap;
     va_start( ap, fmt );
-    vsnprintf( notify_box_msg_tmp, sizeof(notify_box_msg_tmp)-1, fmt, ap );
+    ml_vsnprintf( notify_box_msg_tmp, sizeof(notify_box_msg_tmp)-1, fmt, ap );
     va_end( ap );
     
     if (notify_box_timeout && streq(notify_box_msg_tmp, notify_box_msg)) 

@@ -5,7 +5,9 @@
 
 #include "dryos.h"
 
+#ifndef CONFIG_5D4
 extern void memmap_info(void);
+#endif
 extern void malloc_info(void);
 extern void sysmem_info(void);
 extern void smemShowFix(void);

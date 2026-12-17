@@ -8,7 +8,9 @@
 
 /* fixme */
 extern __attribute__((long_call)) void DryosDebugMsg(int,int,const char *,...);
+#ifndef CONFIG_5D4
 extern void dump_file(char* name, uint32_t addr, uint32_t size);
+#endif
 extern int GetMemoryInformation(int *, int *);
 
 /* custom logging buffer */
@@ -258,17 +260,27 @@ static void mpu_decode(const char * in, char * out, int max_len)
 }
 
 #if 0
+#ifdef CONFIG_5D4
+extern void (*mpu_recv_cbr)(char *buf, uint32_t first_byte);
+extern void __attribute__((long_call)) mpu_recv(char *buf, uint32_t first_byte);
+static void mpu_recv_log(char *buf, uint32_t first_byte)
+#else
 extern int (*mpu_recv_cbr)(char * buf, int size);
 extern int __attribute__((long_call)) mpu_recv(char * buf);
 
 static int mpu_recv_log(char * buf, int size_unused)
+#endif
 {
     int size = buf[-1];
     mpu_decode(buf, mpu_msg, sizeof(mpu_msg));
     DryosDebugMsg(0, 15, "*** mpu_recv(%02x %s)", size, mpu_msg);
 
     /* call the original */
+#ifdef CONFIG_5D4
+    mpu_recv(buf, first_byte);
+#else
     return mpu_recv(buf);
+#endif
 }
 #endif
 

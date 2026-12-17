@@ -2,6 +2,7 @@
 
 #include "bmp.h"
 #include "dryos.h"
+#include "ml-format.h"
 #include "menu.h"
 #include "gui.h"
 #include "property.h"
@@ -327,7 +328,7 @@ int printf(const char* fmt, ...)
     
     va_list         ap;
     va_start( ap, fmt );
-    int len = vsnprintf( buf, buf_size-1, fmt, ap );
+    int len = ml_vsnprintf( buf, buf_size-1, fmt, ap );
     va_end( ap );
     console_puts(buf);
 #ifdef CONFIG_COPY_CONSOLE_TO_UART

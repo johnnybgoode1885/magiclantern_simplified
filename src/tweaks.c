@@ -1358,7 +1358,7 @@ int handle_push_wb(struct event * event)
     if (gui_menu_shown()) return 1;
 
     #ifdef CONFIG_5D2
-    extern thunk LiveViewWbApp_handler;
+    extern canon_dialog_fn LiveViewWbApp_handler;
     if (event->param == BGMT_PRESS_SET && (intptr_t)get_current_dialog_handler() == (intptr_t)&LiveViewWbApp_handler)
     {
         kelvin_n_gm_auto();
@@ -2381,7 +2381,7 @@ static int is_adjusting_wb()
     #if defined(CONFIG_5D2) || defined(CONFIG_5D3)
     // these cameras have a transparent LiveView dialog for adjusting Kelvin white balance
     // (maybe 7D too)
-    extern thunk LiveViewWbApp_handler;
+    extern canon_dialog_fn LiveViewWbApp_handler;
     if ((intptr_t)get_current_dialog_handler() == (intptr_t)&LiveViewWbApp_handler)
         return 1;
     #endif

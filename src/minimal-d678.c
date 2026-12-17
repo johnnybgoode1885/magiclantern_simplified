@@ -6,7 +6,9 @@
 #include "dryos.h"
 #include "log-d678.h"
 
+#ifndef CONFIG_5D4
 extern void dump_file(char* name, uint32_t addr, uint32_t size);
+#endif
 extern void malloc_info(void);
 extern void sysmem_info(void);
 extern void smemShowFix(void);

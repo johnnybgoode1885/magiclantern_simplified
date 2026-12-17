@@ -50,6 +50,9 @@
 #include "exmem.h"
 #include "mem.h"
 #include "fio-ml.h"
+#if defined(CONFIG_5D4) && !defined(MODULE)
+#include <platform/canon_calls.h>
+#endif
 #include "imath.h"
 #include "notify_box.h"
 #include "qemu-util.h"

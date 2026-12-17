@@ -427,6 +427,24 @@ ok:
 #endif
 }
 
+#if defined(CONFIG_5D4_133) && defined(CONFIG_PROP_REQUEST_CHANGE)
+/* This event need not have been delivered since boot. The ordinary
+ * property writer still denies PROP_REBOOT. The only permitted request
+ * here is the fixed word used at FE772ED2, FE77C1C6 and FE7B1364.
+ * FE4B81CC passes its address and length 4 to FE4A5262. */
+int ml_5d4_recovery_request(void)
+{
+    static int sent;
+    static const uint32_t normal = 0;
+    unsigned length = prop_get_prop_len(PROP_REBOOT);
+    if (sent || (length && length != sizeof(normal))) return 0;
+    sent = 1;
+    extern void _prop_request_change(unsigned, const void *, size_t);
+    _prop_request_change(PROP_REBOOT, &normal, sizeof(normal));
+    return 1;
+}
+#endif
+
 int prop_request_change_wait(unsigned property, const void* addr, size_t len, int timeout)
 {
     if (!is_prop_allowed(property))

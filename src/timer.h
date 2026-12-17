@@ -39,7 +39,11 @@ typedef void(*timerCbr_t)(int, void*);
  *
  */
 extern int SetTimerAfter(int delay_ms, timerCbr_t timer_cbr, timerCbr_t overrun_cbr, void* priv);
+#ifdef CONFIG_5D4
+extern int CancelTimer(int timer_id);
+#else
 extern void CancelTimer(int timer_id);
+#endif
 
 /*
  * High Precision Timers

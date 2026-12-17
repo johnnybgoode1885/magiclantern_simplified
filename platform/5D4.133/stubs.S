@@ -225,7 +225,7 @@ THUMB_FN(0xfe32f566,  SetHPTimerNextTick)
 THUMB_FN(0xfe32f516,  SetHPTimerAfterNow)
 THUMB_FN(0xfe4a8190,  SetTimerAfter)
 THUMB_FN(0xfe56b89c,  StartDateTimer)                       // schedules the date timer and saves its handle
-THUMB_FN(0xfe56b8dc,  CancelDateTimer)                      // Look for "CancelDateTimer" or "StopDateTimer" (7D)
+THUMB_FN(0xfe56b8dc,  CancelDateTimer)                      // cancels the stored handle and returns zero
 THUMB_FN(0xfe4a8206,  CancelTimer)
 
 /** Logging experiments **/
@@ -262,7 +262,7 @@ THUMB_FN(0xfe34a91e, _free)
 /** Memory info **/
 THUMB_FN(0xfe28ed10,  memmap_info)                         // memmap shell command
 THUMB_FN(0xfe2a4e30,  malloc_info)
-THUMB_FN(0xfe2e747a,  smemShowFix)
+THUMB_FN(0xfe2e7474,  smemShowFix) // FEf3b4a4 and RAM 8c08. Loads r1/r2 before PUSH.
 THUMB_FN(0xfe2a4ec8,  sysmem_info)
 
 /** Message queues **/

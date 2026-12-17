@@ -259,6 +259,15 @@ void check_pre_shutdown_flag() // called from ml_shutdown
 
 // this has some side effects on Canon code, visible e.g. on 5d3 when adjusting WB,
 // so for now we'll only call it when needed (e.g. menu, scripts)
+static inline void post_button_event(int code, int arg)
+{
+#ifdef CONFIG_5D4
+    GUI_Control(code, 0, arg);
+#else
+    GUI_Control(code, 0, arg, 0);
+#endif
+}
+
 int handle_scrollwheel_fast_clicks(struct event * event)
 {
     if (event->arg <= 1) return 1;
@@ -266,7 +275,7 @@ int handle_scrollwheel_fast_clicks(struct event * event)
     if (event->param == BGMT_WHEEL_UP || event->param == BGMT_WHEEL_DOWN || event->param == BGMT_WHEEL_LEFT ||  event->param == BGMT_WHEEL_RIGHT)
     {
         for (int i = 0; i < event->arg; i++)
-            GUI_Control(event->param, 0, 1, 0);
+            post_button_event(event->param, 1);
         return 0;
     }
     return 1;
@@ -732,7 +741,7 @@ void fake_simple_button(int bgmt_code)
     }
 
     if (ml_shutdown_requested) return;
-    GUI_Control(bgmt_code, 0, FAKE_BTN, 0);
+    post_button_event(bgmt_code, FAKE_BTN);
 }
 
 int display_is_on()
@@ -740,12 +749,12 @@ int display_is_on()
     return DISPLAY_IS_ON;
 }
 
-void delayed_call(int delay_ms, void(*function)(), void* arg)
+void delayed_call(int delay_ms, void (*function)(int, void *), void *arg)
 {
-    SetTimerAfter(delay_ms, (timerCbr_t)function, (timerCbr_t)function, arg);
+    SetTimerAfter(delay_ms, function, function, arg);
 }
 
-static void redraw_after_cbr()
+static void redraw_after_cbr(int expiry, void *arg)
 {
     redraw();   /* this one simply posts an event to the GUI task */
 }
@@ -864,7 +873,7 @@ int is_pure_play_photo_mode() // no other dialogs active (such as delete)
 #ifdef CONFIG_5DC
     return 1;
 #else
-    extern thunk PlayMain_handler;
+    extern canon_dialog_fn PlayMain_handler;
     return (intptr_t)get_current_dialog_handler() == (intptr_t)&PlayMain_handler;
 #endif
 }
@@ -875,7 +884,7 @@ int is_pure_play_movie_mode() // no other dialogs active (such as delete)
 #ifdef CONFIG_VXWORKS
     return 0;
 #else
-    extern thunk PlayMovieGuideApp_handler;
+    extern canon_dialog_fn PlayMovieGuideApp_handler;
     return (intptr_t)get_current_dialog_handler() == (intptr_t)&PlayMovieGuideApp_handler;
 #endif
 }

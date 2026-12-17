@@ -51,7 +51,7 @@ static int prepared;
 static volatile int installed, released, held;
 static volatile int installed_ms, held_ms, connect_ms;
 
-static struct state_object *usb_connect(void *com, void *y, void *z, void *w)
+static uintptr_t usb_connect(void *com, uintptr_t z, uintptr_t t)
 {
     if (!released)
     {
@@ -59,10 +59,10 @@ static struct state_object *usb_connect(void *com, void *y, void *z, void *w)
         if (!held)
             held_ms = get_ms_clock();
         held = 1;
-        return COM_USB_STATE((uint8_t *)com);
+        return (uintptr_t)COM_USB_STATE((uint8_t *)com);
     }
     connect_ms = get_ms_clock();
-    return USB_CONNECT(com, y, z, w);
+    return USB_CONNECT(com, z, t);
 }
 
 /* Before Canon's init task. */

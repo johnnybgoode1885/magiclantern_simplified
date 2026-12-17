@@ -303,14 +303,15 @@ uint32_t edmac_get_connection(uint32_t channel, uint32_t direction)
     }
 
     uint32_t entry = MEM(EDMAC_CONN_TABLE_ADDR + channel * sizeof(uint32_t));
-    if (entry == 0)
+    if (direction == EDMAC_DIR_WRITE && entry == 0)
     {
         return 0xFF;
     }
 
     if (direction == EDMAC_DIR_WRITE)
     {
-        if (entry < 0xD0000000 || entry > 0xD0FFFFFF)
+        /* The shadow indexes only the low 20 bits. */
+        if (entry < 0xD0000000 || entry > 0xD00FFFFC || (entry & 3))
         {
             return 0xFF;
         }
@@ -318,13 +319,22 @@ uint32_t edmac_get_connection(uint32_t channel, uint32_t direction)
         return shamem_read(entry);
     }
 
+    /* Read code zero is valid for channel 26. Unused selectors may
+     * also contain zero, so do not choose between duplicate matches.
+     * This reports a selector match only, not an active transfer. */
+    uint32_t match = 0xFF;
     for (uint32_t conn = 0; conn < NUM_EDMAC_CONNECTIONS; conn++)
     {
-        if (shamem_read(0xD0005020 + 4 * conn) == entry)
+        uint32_t offset = MEM(EDMAC_READ_ROUTES + 12 * conn);
+        /* Read routes must remain in the selector register page. */
+        if ((offset & 3) || offset >= 0x1000) return 0xFF;
+        if (shamem_read(EDMAC_SELECTOR_BASE + offset) == entry)
         {
-            return conn;
+            if (match != 0xFF) return 0xFF;
+            match = conn;
         }
     }
+    return match;
 #else
     (void)channel;
     (void)direction;

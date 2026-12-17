@@ -26,10 +26,12 @@
 #define MLEV_TRIGGER_ZEBRAS_FOR_PLAYBACK -18
 #define MLEV_JOYSTICK_LONG -19
 
-/* half-shutter button codes (they are consecutive after BGMT_PRESS_HALFSHUTTER) */
+/* 5D4 uses internal SW1 events. Its next Canon codes are file notifications. */
+#ifndef CONFIG_5D4
 #define BGMT_UNPRESS_HALFSHUTTER (BGMT_PRESS_HALFSHUTTER+1)
 #define BGMT_PRESS_FULLSHUTTER   (BGMT_PRESS_HALFSHUTTER+2)
 #define BGMT_UNPRESS_FULLSHUTTER (BGMT_PRESS_HALFSHUTTER+3)
+#endif
 
 /* make sure all cameras have a Q event, to simplify portable code */
 /* negative events are not passed to Canon firmware */
@@ -225,7 +227,12 @@ gui_hide_menu( int redisplay_time );
 #endif
 
 void fake_simple_button(int bgmt_code);
+#ifdef CONFIG_5D4
+/* FE1718EE forwards (0, code, object, argument) to FE1716E0. */
+void GUI_Control(int bgmt_code, void *obj, int arg);
+#else
 void GUI_Control(int bgmt_code, int obj, int arg, int unknown);
+#endif
 
 #define QR_MODE (gui_state == GUISTATE_QR || gui_state == GUISTATE_QR_ZOOM)
 #define PLAY_OR_QR_MODE (PLAY_MODE || QR_MODE)
@@ -345,6 +352,6 @@ int is_play_or_qr_mode();
 int is_menu_mode();
 
 /* wrapper for GUI timers */
-void delayed_call(int delay_ms, void(*function)(), void* arg);
+void delayed_call(int delay_ms, void (*function)(int, void *), void *arg);
 
 #endif

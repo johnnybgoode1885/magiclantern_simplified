@@ -16,9 +16,15 @@ int beep_playing = 0;
 
 /* ASIF interface (private) */
 extern void StartASIFDMADAC(void* buf1, int N1, int buf2, int N2, void (*continue_cbr)(void*), void* cbr_arg_maybe);
+#ifdef CONFIG_5D4
+extern int StopASIFDMADAC(void (*stop_cbr)(void*), int cbr_arg_maybe);
+#else
 extern void StopASIFDMADAC(void (*stop_cbr)(void*), int cbr_arg_maybe);
+#endif
 extern void SetSamplingRate(int sample_rate, int unknown);
+#ifndef CONFIG_5D4
 extern void PowerAudioOutput();
+#endif
 extern void SetAudioVolumeOut(int volume);
 
 #define BEEP_LONG -1

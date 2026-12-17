@@ -940,6 +940,8 @@ void io_trace_dump()
     }
 
     qprintf("Saving MMIO log %X size %X...\n", msg_buffer, msg_len);
+#ifndef CONFIG_5D4
     extern void dump_file(char* name, uint32_t addr, uint32_t size);
+#endif
     dump_file("MMIO.LOG", (uint32_t) msg_buffer, msg_len);
 }
