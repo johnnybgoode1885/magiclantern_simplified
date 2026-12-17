@@ -17,3 +17,17 @@ length or aperture is needed. Not available in the optical viewfinder.
 5D4 1.3.3: the Live View buffer address is traced from firmware but not
 yet confirmed on camera. Check "Image source" in the submenu.
 See `the focus study <../../doc/research/manual-focus.md>`_ for details.
+
+Focus marks on 5D4 1.3.3
+-------------------------
+
+In idle Live View, select Focus marks and press Q. With an electronic
+lens, store A, turn the ring, then store B at a different reported
+distance. Storing enables the guide independently of MF Confirm.
+The middle number is the current lens report. Nearer and Farther mean
+outside both marks. Inf means infinity. A missing report hides the guide.
+Matching a distance bucket cannot guarantee sharpness. Check the image.
+
+Clear marks forgets both points. Closing Live View, a detected lens
+change or a focal length change also clears them. The module never
+moves the lens. Distance reporting still needs camera validation.

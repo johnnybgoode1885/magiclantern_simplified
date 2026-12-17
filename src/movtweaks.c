@@ -344,7 +344,7 @@ int movie_was_stopped_by_set = 0;
 
 static int wait_for_lv_err_msg(int wait) // 1 = msg appeared, 0 = did not appear
 {
-    extern thunk ErrCardForLVApp_handler;
+    extern canon_dialog_fn ErrCardForLVApp_handler;
     for(int i = 0; i <= wait/20; i++)
     {
         if((intptr_t)get_current_dialog_handler() == (intptr_t)&ErrCardForLVApp_handler)

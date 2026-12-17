@@ -17,6 +17,15 @@
 #ifdef CONFIG_5D4
 #include "platform/live_buffers.h"
 
+/* Read one validated snapshot for the optional module display. */
+int movie_5d4_snapshot(unsigned *frames, uint64_t *bytes, unsigned *usage, unsigned *file_index)
+{
+    struct movie_5d4_stats s;
+    if (!RECORDING_H264_STARTED || !movie_5d4_read(&s) || !RECORDING_H264_STARTED) return 0;
+    *frames=s.frames; *bytes=s.bytes; *usage=s.usage; *file_index=s.file_index;
+    return 1;
+}
+
 int movie_5d4_frames(void)
 {
     struct movie_5d4_stats s;
