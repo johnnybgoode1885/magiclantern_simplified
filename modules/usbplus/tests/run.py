@@ -27,6 +27,8 @@ def test(name, *options):
     run(sys.executable, "-B", tests / (name + ".py"), *options)
 
 
+test("stack")
+test("restart")
 run("make", "-C", "modules/usbplus")
 run("make", "-C", "modules/usbplus/recorder")
 imports = set(Path("modules/usbplus/build/rawusb.dep").read_text().split())
@@ -42,7 +44,7 @@ with tempfile.TemporaryDirectory() as tmp:
     if required - exports:
         sys.exit(f"missing paired symbols {sorted(required - exports)}")
     print(len(required), "resolved paired imports")
-    for name in ("check", "ui", "native", "mirror_lifetime", "disk_owner", "sd", "camera_fs"):
+    for name in ("check", "ui", "recovery", "native", "mirror_lifetime", "disk_owner", "sd", "camera_fs"):
         binary = Path(tmp) / name
         libs = ["-lusb-1.0"] if name == "native" else ["-no-pie"] if name=="disk_owner" else []
         run("cc", "-O2", "-Wall", "-Wextra", "-Werror", tests / (name + ".c"), "-o", binary, *libs)

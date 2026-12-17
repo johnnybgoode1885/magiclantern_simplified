@@ -27,6 +27,8 @@ PEPPER_FRAME_DOWNLOAD = 0x52415714
 PEPPER_BURST_DOWNLOAD = (0x52415715, 0x52415716)
 PEPPER_FRAME_BYTES = 6156 * 2166
 FILE_LIMIT = 512 * 1024
+MLV_CHUNK_PAGE = 0x46000000
+MLV_CHUNK_BYTES = 1 << 20
 UPDATE_LIMIT = 2 * 1024 * 1024
 LOG_FILES = ("RAWTRACE.CSV", "RAWEDMAC.CSV", "RAWVIDEO.TXT", "USBTRACE.CSV")
 
@@ -127,6 +129,8 @@ def exchange(incoming, outgoing, opcode, transaction, *params, upload=None, down
         if kind == 2:
             download_limit = (PEPPER_FRAME_BYTES if opcode == RAWUSB_OPCODE and
                               params in ((PEPPER_FRAME_DOWNLOAD,), (PEPPER_BURST_DOWNLOAD[0],), (PEPPER_BURST_DOWNLOAD[1],)) else FILE_LIMIT)
+            if opcode == RAWUSB_OPCODE and len(params) == 1 and (params[0] & 0xff000000) == MLV_CHUNK_PAGE:
+                download_limit = MLV_CHUNK_BYTES
             if code != opcode or tid != transaction or not 12 <= length <= 12 + download_limit:
                 raise RuntimeError("invalid PTP data container")
             packet = bytearray(response)

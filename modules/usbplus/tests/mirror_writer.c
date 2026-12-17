@@ -24,12 +24,15 @@ int fixture_writer(unsigned kind, uint8_t *src, unsigned size)
         {
             if (!take.ok || size < sizeof(mlv_vidf_hdr_t)) return 0;
             uint32_t base = (uintptr_t)src & 0x3fffffffu;
+            lj_nareas = 1;
+            lj_area_start[0] = base;
+            lj_area_end[0] = base + size;
             lj_q[0].hdr = base;
             lj_q[0].addr = base + sizeof(mlv_vidf_hdr_t);
             lj_q[0].end = base + size;
             lj_q[0].frame = 0; lj_q[0].tick = 100;
             int written = 0;
-            return lj_write_run(&take, 0, 1, 100, &written) && written == 1;
+            return lj_write_run(&take, 0, 1, 100, &written, ~0u) && written == 1;
         }
         case 3:
             return take.ok && size > sizeof(mlv_audf_hdr_t) &&
@@ -40,4 +43,48 @@ int fixture_writer(unsigned kind, uint8_t *src, unsigned size)
             return take.ok && take.frames == 1;
         default: return 0;
     }
+}
+
+/* Drive the production callback and worker with an idle movie fixture.
+ * The ARM scheduler stub yields when the real successor parks in msleep. */
+void fixture_restart_setup(unsigned fault)
+{
+    static int enabled = 1, format = 1;
+    raw_video_enabled_ptr = &enabled;
+    raw_lossless_ptr = &format;
+    task_running = fault != 1;
+    restart_parked = fault != 2;
+    session_active = fault == 3;
+    ml_rec_request = fault == 4;
+    review_mode = fault == 5;
+    srm_late = fault == 6 ? 0 : -1;
+    lj_in_job = fault == 7;
+    lj_writing = fault == 8;
+    lj_engine_dead = fault == 9;
+    lj_aud_take = fault == 10;
+    lj_qhead = 15;
+    lj_qtail = fault == 11 ? 14 : 15;
+    lj_aud_on = 1;
+    lj_aud_wpos = 99;
+    meter.valid = 1;
+    fhd_capture_alive = fault == 12;
+    lj_enc_alive = fault == 13;
+}
+void fixture_restart_notify(void *data)
+{
+    mlv_lite_5d4_restart(RAW_RESTART_EVENT, data);
+}
+int fixture_restart_tick(unsigned fault)
+{
+    if (restart_phase != RR_QUEUED) return -1;
+    restart_parked = 0;
+    if (fault == 14) ml_rec_request = 1;
+    if (fault == 15) restart_when -= 251;
+    return restart_handoff();
+}
+int fixture_restart_ok(void)
+{
+    return restart_phase == RR_READY && restart_parked && restart_hold_lv &&
+        !lj_qhead && !lj_qtail && !meter.valid && lj_aud_on && lj_aud_wpos == 99 &&
+        raw4k_enabled && raw_lossless == 1;
 }

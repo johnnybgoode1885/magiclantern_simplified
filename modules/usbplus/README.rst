@@ -13,8 +13,10 @@ USB mode
 
 Connect at startup or while idle. The full-screen list highlights the
 last choice until SET confirms. PTP stays active while browsing. Use the dial or joystick to navigate.
-Unplug to cancel. Switch later under
-Prefs > USB mode. Normal config saving remembers the choice.
+Host controls accept PTP and dismiss the list. Inspect leaves it open.
+Turn off Prefs > USB chooser to start each connection in PTP without the
+list. Switch later under Prefs > USB mode. Restore the chooser for native
+storage, which requires physical SET. Normal config saving remembers both settings.
 
 Unmount or stop capture first. Files starts read-only. Enable USB
 card writes only before mounting if needed. RAW uses stock 1080p25
@@ -46,3 +48,20 @@ with full read and write access. Keep card changes inside this directory.
 Only use a backed-up card. Eject CAMERA_FS before unplugging.
 Stock movie 1080p25 Live View retains the V14 read-only card view and
 sensor disk.
+
+Recorder restart on 5D4
+-----------------------
+
+With a matching mlv_lite and rawusb, use
+``python3 tools/5d4_control.py restart-recorder`` from the ML checkout
+in idle movie Live View. Leave USB writes off. The command returns
+the previous and new RAW task IDs, generation and before/after checked
+camera state. An unanswered chooser accepts PTP, while an explicitly
+selected other mode blocks the command.
+
+Only the idle RAW supervisor task is replaced. The command cannot load
+updated code, recover a dead encoder, repair exposure or restart Canon.
+It does not pause Live View. Automatic RAW geometry retry is inhibited
+until Live View exits externally. An error can mean a missing ACK after
+handoff. Inspect state before considering another request. Never use
+a camera reboot as an automatic fallback.

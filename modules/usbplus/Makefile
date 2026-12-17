@@ -15,3 +15,5 @@ $(BUILD_DIR)/rawusb.o: $(BUILD_DIR)/usb_masks.h
 $(BUILD_DIR)/usb_masks.h: panel_font.py check_menu_face | $(BUILD_DIR)
 	@if test -f "$(USB_MENU_ROM)"; then python3 $< "$(USB_MENU_ROM)" > $@.tmp; else echo '/* No local ROM. Use RBF fallback. */' > $@.tmp; fi
 	@cmp -s $@.tmp $@ || mv $@.tmp $@
+
+include ../ptp_stack.mk

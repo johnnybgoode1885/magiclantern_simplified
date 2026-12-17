@@ -20,13 +20,13 @@
 #define USBSTOR_RENAME 0x16
 #define USBSTOR_TRUNC  0x17
 
-extern int ptp_5d4_find_operation(uint32_t opcode, int (**handler)(void *, struct ptp_context *, uint32_t, uint32_t, uint32_t, uint32_t));
-extern int ptp_5d4_add_operation(uint32_t opcode, int (*handler)(void *, struct ptp_context *, uint32_t, uint32_t, uint32_t, uint32_t), int notify);
-extern int ptp_5d4_remove_operation(uint32_t opcode, int notify);
+#include "../ptp_5d4.h"
 
 static int registered;
 static volatile int busy;
 static char current_path[120];
+/* Only the handler holding busy uses these workspaces. Keep discard
+ * storage separate: a rejected upload never owns the filesystem lease. */
 
 #ifdef USB_COMBINED
 #include "../usbplus/service.h"
@@ -37,8 +37,10 @@ static char current_path[120];
 static uint8_t *read_window;
 static int disk_lease;
 #include "msc/camera.h"
+#include "sequential.h"
 void usb_files_release(void)
 {
+    seq_close();
     disk_lease = 0;
     image_close();
     if (read_window) fio_free(read_window);
@@ -126,7 +128,7 @@ static int discard_upload(struct ptp_context *context, int size);
 
 static int take_path(struct ptp_context *context)
 {
-    uint8_t text[sizeof(current_path)];
+    static uint8_t text[sizeof(current_path)];
     int size;
     int offset;
     current_path[0] = 0; /* failed selection must not target the last file */
@@ -186,7 +188,7 @@ static int stat_path(struct ptp_msg *response)
     return 1;
 }
 
-static int list_path(struct ptp_context *context, struct ptp_msg *response, uint32_t skip)
+static __attribute__((noinline)) int list_path(struct ptp_context *context, struct ptp_msg *response, uint32_t skip)
 {
     uint8_t *buf;
     struct fio_file *entry;
@@ -220,7 +222,7 @@ static int list_path(struct ptp_context *context, struct ptp_msg *response, uint
         struct file_info info = convert_fio_file_info(entry);
         unsigned int nlen = 0;
         unsigned int need;
-        char child[240];
+        static char child[240];
         uint32_t size = 0;
         uint32_t stamp;
         uint8_t kind;
@@ -338,7 +340,7 @@ static int recv_exact(struct ptp_context *context, uint8_t *buf, int size)
 
 static int discard_upload(struct ptp_context *context, int size)
 {
-    uint8_t junk[512];
+    static uint8_t junk[512] __attribute__((aligned(32)));
     while (size > 0)
     {
         int part = size > (int)sizeof(junk) ? (int)sizeof(junk) : size;
@@ -373,7 +375,7 @@ static int path_is_dir(void)
 /* Canon FIO_RemoveFile cannot remove an empty directory on 5D4.133.
  * Use the separate, nonrecursive rmdir entry verified by usbclean v2.
  * Never route a failed directory check to the regular unlink operation. */
-static int remove_directory(void)
+static __attribute__((noinline)) int remove_directory(void)
 {
     if (card_root()) return 0;
     struct fio_file *entry=alloc_fio_file();
@@ -535,9 +537,9 @@ static int checked_move(const char *src, const char *dst, uint32_t size)
 
 static int rename_paths(struct ptp_context *context)
 {
-    uint8_t buf[240];
-    char src[120];
-    char dst[120];
+    static uint8_t buf[240];
+    static char src[120];
+    static char dst[120];
     int size;
     int slen;
     int dlen;
@@ -620,8 +622,10 @@ static int disk_transfer(struct ptp_context *ctx, unsigned cmd, struct ptp_msg *
 #endif
 
 static int usbstor_handle(void *unused, struct ptp_context *context, uint32_t opcode,
-                          uint32_t session, uint32_t transaction, uint32_t cmd)
+                          uint32_t session, uint32_t transaction, uint32_t cmd,
+                          uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5)
 {
+    (void)p2; (void)p3; (void)p4; (void)p5;
     struct ptp_msg response = {
         .id = PTP_RC_GeneralError,
         .session = session,
@@ -646,6 +650,10 @@ static int usbstor_handle(void *unused, struct ptp_context *context, uint32_t op
     }
 #endif
     busy = 1;
+#ifdef USB_COMBINED
+    /* A path change or any other command invalidates the stream. */
+    if ((cmd >> 28) != 6) seq_close();
+#endif
     if (cmd == 0)
     {
         response.param[0] = USBSTOR_MAGIC;
@@ -685,6 +693,14 @@ static int usbstor_handle(void *unused, struct ptp_context *context, uint32_t op
     }
     else if (cmd == 0x34)
         reject_upload(context, cmd);
+    else if (cmd == 8 && read_window)
+    {
+        response.param_count = 1;
+        response.param[0] = 0x60000000;
+        ok = 1;
+    }
+    else if ((cmd >> 28) == 6)
+        ok = seq_read(context, &response, cmd & 0x0fffffffu);
     else if ((cmd >> 28) == 4)
         ok = read_path(context, &response, cmd);
 #endif
@@ -717,6 +733,9 @@ static int usbstor_handle(void *unused, struct ptp_context *context, uint32_t op
     if (ok)
         response.id = PTP_RC_OK;
     rc = context->send_resp(context->handle, &response);
+#ifdef USB_COMBINED
+    if (rc) seq_close();
+#endif
     busy = 0;
 #ifdef USB_COMBINED
     usb_files_leave();
@@ -726,7 +745,7 @@ static int usbstor_handle(void *unused, struct ptp_context *context, uint32_t op
 
 static int register_usbstor(void)
 {
-    int (*handler)(void *, struct ptp_context *, uint32_t, uint32_t, uint32_t, uint32_t) = NULL;
+    canon_ptp_handler handler = NULL;
     int result = ptp_5d4_find_operation(USBSTOR_OPCODE, &handler);
     registered = (result == 0 && handler == usbstor_handle) ||
                  (result == 25 && ptp_5d4_add_operation(USBSTOR_OPCODE, usbstor_handle, 0) == 0);
@@ -738,7 +757,7 @@ int usb_files_register(void) { return register_usbstor(); }
 
 int usb_files_remove(void)
 {
-    int (*handler)(void *, struct ptp_context *, uint32_t, uint32_t, uint32_t, uint32_t) = NULL;
+    canon_ptp_handler handler = NULL;
     if (busy) return 0;
     if (registered && (ptp_5d4_find_operation(USBSTOR_OPCODE, &handler) != 0 ||
         handler != usbstor_handle || ptp_5d4_remove_operation(USBSTOR_OPCODE, 0) != 0))
@@ -759,7 +778,7 @@ static unsigned int usbstor_init(void)
 
 static unsigned int usbstor_deinit(void)
 {
-    int (*handler)(void *, struct ptp_context *, uint32_t, uint32_t, uint32_t, uint32_t) = NULL;
+    canon_ptp_handler handler = NULL;
     if (busy)
         return 1;
     if (registered &&

@@ -16,6 +16,7 @@ fuse = ModuleType("fuse")
 fuse.Operations, fuse.FUSE, fuse.FuseOSError = object, object, OSError
 with patch.dict(sys.modules, {"usb": ModuleType("usb"), "usb.core": ModuleType("usb.core"),
                               "usb.util": ModuleType("usb.util"), "fuse": fuse}):
+    fetch = runpy.run_path(str(tests.parents[2] / "tools/5d4_ptp_fetch.py"))
     host = runpy.run_path(str(tests.parents[2] / "tools/5d4_storage.py"))
 
 
@@ -88,6 +89,7 @@ def exercise():
     fs.backend.close()
     assert ptp.calls.count(6) == 1 and ptp.closed
 
+    sequential_reads()
     disk_faults()
     camera = Camera(media)
     media.options(0, 1, 0)
@@ -103,6 +105,49 @@ def exercise():
     print("PTP/FUSE + C FIO shim passed. CRUD, 600 entries, path guards, "
           "1 MiB and 64 KiB, write faults, lease and disconnect")
 
+
+
+def sequential_reads():
+    name = "B:/TEST.MLV"
+    data = bytes(range(251)) * 18000
+    Path(name).write_bytes(data)
+    for low in (0, 1):
+        media.options(0, low, 0)
+        camera = Camera(media)
+        fs = host["ModuleBackend"](camera, lease=True)
+        part = ["B", "TEST.MLV"]
+        reader = fs.stream_file(part, len(data))
+        assert next(reader) == data[:fs.step]
+        if not low:
+            # Further opens now fail. Sequential reads must use the first handle.
+            media.options(0, 0, 1)
+        assert b"".join(reader) == data[fs.step:]
+        if not low:
+            assert camera.call(0xa1ea, 0x60000000)[0] == 0x2002  # closed at EOF
+            media.options(0, 0, 0)
+            assert camera.call(0xa1ea, 0x60000000)[1] == data[:fs.step]
+            assert camera.call(0xa1ea, 0x60000002)[1] == data[2*fs.step:3*fs.step]
+            assert camera.call(0xa1ea, 0x60001000)[0] == 0x2002
+        out = Path("download" + str(low))
+        out.mkdir()
+        partial = out / "B_TEST.MLV.part"
+        partial.write_bytes(bytes(fs.step))
+        try:
+            fetch["copy_stream"](fs, name, len(data), out)
+            raise AssertionError("accepted mismatching partial")
+        except RuntimeError as error:
+            assert "does not match" in str(error)
+        partial.write_bytes(data[:2*fs.step+33])
+        result = fetch["copy_stream"](fs, name, len(data), out)
+        assert result.read_bytes() == data and not partial.exists()
+        try:
+            fetch["copy_stream"](fs, name, len(data), out)
+            raise AssertionError("overwrote existing file")
+        except FileExistsError:
+            pass
+        fs.close()
+    Path(name).unlink()
+    print("Sequential read, EOF cleanup, random seek, fallback and resume passed")
 
 
 def disk_faults():

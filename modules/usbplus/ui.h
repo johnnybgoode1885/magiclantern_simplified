@@ -1,6 +1,7 @@
 #include "selector.h"
 
 static CONFIG_INT("usb.service", usb_last_service, USB_PTP);
+static CONFIG_INT("usb.chooser", usb_chooser, 1);
 static volatile int usb_service = USB_PTP;
 static const char *const usb_labels[] = {"PTP", "PTP files", "RAW video", "Webcam", "File storage", "Camera FS"};
 static volatile struct usb_selector popup;
@@ -13,6 +14,19 @@ static int usb_play_attempted;
 static int usb_waiting(void)
 {
     return popup.visible || popup.pending;
+}
+
+/* Caller owns usb_transaction. The shoot task restores the screen.
+ * Mark even a very early request connected so the first poll cannot
+ * reopen the chooser or overwrite a host-selected service. */
+static void usb_claim_ptp(void)
+{
+    if (usb_service == USB_PTP && usb_cable_in() && !usb_disconnect_pending &&
+        !ml_shutdown_requested)
+    {
+        popup.connected = 1;
+        popup.visible = popup.pending = 0;
+    }
 }
 
 static int usb_blocked(void)
@@ -176,13 +190,19 @@ static void usb_poll_ui(void)
         usb_files_leave();
     }
     uint32_t now = get_ms_clock();
+    int blocked = usb_blocked() || usb_mounted || usb_stream_active() ||
+                  gui_menu_shown() || ml_shutdown_requested || sensor_cleaning;
+    uint32_t irq = cli();
+    if (usb_transaction || usb_disconnect_pending)
+    {
+        sei(irq);
+        return;
+    }
     if (cable && !popup.connected) usb_service = USB_PTP;
-    /* usb_select_poll already waits for 750 ms of cable presence,
-     * including when the cable was detected at module startup. */
-    int result = usb_select_poll(&popup, cable,
-        usb_blocked() || usb_mounted || usb_stream_active() || gui_menu_shown() ||
-        ml_shutdown_requested || sensor_cleaning,
-        usb_last_service, now);
+    int result = usb_select_poll(&popup, cable, blocked, usb_last_service, now);
+    if (!usb_chooser && usb_service == USB_PTP)
+        popup.visible = popup.pending = 0;
+    sei(irq);
     if (ml_shutdown_requested) return;
     if (!popup.visible)
     {
@@ -268,6 +288,8 @@ static MENU_UPDATE_FUNC(usb_write_value)
 static struct menu_entry usb_prefs[] = {
     { .name = "USB mode", .select = usb_select_mode, .update = usb_mode_value,
       .help = "PTP, Files, RAW video or Webcam. Stop or unmount first." },
+    { .name = "USB chooser", .priv = &usb_chooser, .min = 0, .max = 1,
+      .help = "Show mode list on connect. Off starts in PTP." },
     { .name = "USB card writes", .select = usb_select_writes, .update = usb_write_value,
       .help = "Allow file changes in Files until unmount or disconnect." },
 };
