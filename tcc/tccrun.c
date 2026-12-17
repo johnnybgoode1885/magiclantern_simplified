@@ -85,6 +85,7 @@ LIBTCCAPI int tcc_relocate(TCCState *s1, void *ptr)
     }
 #else
     s1->runtime_mem = tcc_malloc(ret);
+    if (!s1->runtime_mem) return -1;
     ret = tcc_relocate_ex(s1, s1->runtime_mem);
 #endif
     return ret;
@@ -168,31 +169,23 @@ static int tcc_relocate_ex(TCCState *s1, void *ptr)
 #ifdef TCC_HAS_RUNTIME_PLTGOT
     s1->runtime_plt_and_got_offset = 0;
     s1->runtime_plt_and_got = (char *)(mem + offset);
-    /* double the size of the buffer for got and plt entries
-       XXX: calculate exact size for them? */
-    
-    //~ offset *= 2;
-    
-    /* g3gg0 says it will never happen:
-     * "i would really be surprised if we encountered PLT/GOT with the style we use .mo now "
-     * 
-     * but it does happen with RscMgr boot
-     */
-
-    /* see how much extra RAM is needed in each section */
-    for(i = 1; i < s1->nb_sections; i++) {
-        s = s1->sections[i];
-        if (s->reloc)
-        {
-            int extra_ram = get_plt_got_size_for_relocate_section(s1, s);
-            if (1)
-            {
-                #warning FIXME: why does it overflow without this extra RAM when loading the big adtg_gui?
-                offset += extra_ram + 10240;
-                printf("%s: %d\n", s->name, extra_ram);
-            }
+#ifdef TCC_TARGET_ARM
+    if (!mem) {
+        s1->arm_veneer_bytes = 0;
+        for (i = 1; i < s1->nb_sections; i++) {
+            int bytes;
+            s = s1->sections[i];
+            if (!s->reloc) continue;
+            bytes = get_plt_got_size_for_relocate_section(s1, s);
+            /* Retain the existing per-section adtg_gui allowance.
+             * It is not part of the writable jump table. */
+            if (bytes < 0 || bytes > 0x7fffffff - 10240 ||
+                offset > 0x7fffffffu - 10240 - bytes) return -1;
+            s1->arm_veneer_bytes += bytes;
+            offset += bytes + 10240;
         }
     }
+#endif
 #endif
 
     if (0 == mem)
@@ -203,6 +196,7 @@ static int tcc_relocate_ex(TCCState *s1, void *ptr)
         s = s1->sections[i];
         if (s->reloc)
             relocate_section(s1, s);
+        if (s1->nb_errors) return -1;
     }
 
     for(i = 1; i < s1->nb_sections; i++) {

@@ -495,7 +495,7 @@ static addr_t add_got_table(TCCState *s1, addr_t val)
 }
 #elif defined TCC_TARGET_ARM
 #define JMP_TABLE_ENTRY_SIZE 8
-static addr_t add_jmp_table(TCCState *s1, int val)
+static addr_t add_jmp_table(TCCState *s1, uint32_t val)
 {
     uint32_t *p = (uint32_t *)(s1->runtime_plt_and_got + s1->runtime_plt_and_got_offset);
     s1->runtime_plt_and_got_offset += JMP_TABLE_ENTRY_SIZE;
@@ -506,6 +506,10 @@ static addr_t add_jmp_table(TCCState *s1, int val)
 }
 #endif
 #endif /* def TCC_HAS_RUNTIME_PLTGOT */
+
+#ifdef TCC_TARGET_ARM
+#include "arm-branch.h"
+#endif
 
 /* relocate a given section (CPU dependent) */
 ST_FUNC void relocate_section(TCCState *s1, Section *s)
@@ -603,37 +607,27 @@ ST_FUNC void relocate_section(TCCState *s1, Section *s)
         case R_ARM_JUMP24:
         case R_ARM_PLT32:
             {
-                int x, is_thumb, is_call, h, blx_avail;
-                x = (*(int *)ptr)&0xffffff;
-                (*(int *)ptr) &= 0xff000000;
-                if (x & 0x800000)
-                    x -= 0x1000000;
-                x <<= 2;
-                blx_avail = (TCC_ARM_VERSION >= 5);
-                is_thumb = val & 1;
-                is_call = (type == R_ARM_CALL);
-                x += val - addr;
-                h = x & 2;
+                uint32_t word = *(uint32_t *)ptr;
+                uint32_t target = arm_branch_target(word, val);
+                int blx = TCC_ARM_VERSION >= 5 && type == R_ARM_CALL;
+                if (!arm_branch_encode(&word, addr, target, blx)) {
 #ifdef TCC_HAS_RUNTIME_PLTGOT
-                if (s1->output_type == TCC_OUTPUT_MEMORY) {
-                    if ((x & 3) || x >= 0x2000000 || x < -0x2000000)
-                        if (!(x & 3) || !blx_avail || !is_call) {
-                            x += add_jmp_table(s1, val) - val; /* add veneer */
-                            is_thumb = 0; /* Veneer uses ARM instructions */
-                        }
-                }
+                    unsigned used = s1->runtime_plt_and_got_offset;
+                    addr_t stub = (addr_t)s1->runtime_plt_and_got + used;
+                    if (s1->output_type == TCC_OUTPUT_MEMORY &&
+                        (target & 3u) != 2u && !(stub & 3u) &&
+                        used <= s1->arm_veneer_bytes &&
+                        s1->arm_veneer_bytes - used >= JMP_TABLE_ENTRY_SIZE &&
+                        arm_branch_encode(&word, addr, stub, 0)) {
+                        add_jmp_table(s1, target);
+                    } else
 #endif
-                if ((x & 3) || x >= 0x2000000 || x < -0x2000000)
-                    if (!(x & 3) || !blx_avail || !is_call)
-                        tcc_error("can't relocate value at %x",addr);
-                x >>= 2;
-                x &= 0xffffff;
-                /* Only reached if blx is avail and it is a call */
-                if (is_thumb) {
-                    x |= h << 24;
-                    (*(int *)ptr) = 0xfa << 24; /* bl -> blx */
+                    {
+                        tcc_error_noabort("can't relocate ARM branch at %x", addr);
+                        return;
+                    }
                 }
-                (*(int *)ptr) |= x;
+                *(uint32_t *)ptr = word;
             }
             break;
         /* Since these relocations only concern Thumb-2 and blx instruction was
@@ -888,67 +882,29 @@ ST_FUNC void relocate_section(TCCState *s1, Section *s)
         sr->link = s1->dynsym;
 }
 
-/* hacked and arm only */
-/* it's a stripped_down relocate_section, without side effects, that counts how much extra RAM it needs for relocations */
+/* The sizing pass runs before malloc, with no module base. Budget
+ * one entry per possible branch rather than guessing the final distance.
+ * The actual pass emits entries only for branches that need them. */
 ST_FUNC int get_plt_got_size_for_relocate_section(TCCState *s1, Section *s)
 {
-    Section *sr;
-    ElfW_Rel *rel, *rel_end, *qrel;
-    ElfW(Sym) *sym;
-    int type, sym_index;
-    unsigned char *ptr;
-    addr_t val, addr;
-    
     int extra_ram = 0;
-
-    sr = s->reloc;
-    rel_end = (ElfW_Rel *)(sr->data + sr->data_offset);
-    qrel = (ElfW_Rel *)sr->data;
-    for(rel = qrel;
-        rel < rel_end;
-        rel++) {
-        ptr = s->data + rel->r_offset;
-
-        sym_index = ELFW(R_SYM)(rel->r_info);
-        sym = &((ElfW(Sym) *)symtab_section->data)[sym_index];
-        val = sym->st_value;
-        type = ELFW(R_TYPE)(rel->r_info);
-        addr = s->sh_addr + rel->r_offset;
-
-        /* CPU specific */
-        switch(type) {
-#if defined(TCC_TARGET_ARM)
+#if defined(TCC_TARGET_ARM) && defined(TCC_HAS_RUNTIME_PLTGOT)
+    Section *sr = s->reloc;
+    ElfW_Rel *rel = (ElfW_Rel *)sr->data;
+    ElfW_Rel *end = (ElfW_Rel *)(sr->data + sr->data_offset);
+    if (s1->output_type != TCC_OUTPUT_MEMORY) return 0;
+    for (; rel < end; rel++) {
+        switch (ELFW(R_TYPE)(rel->r_info)) {
         case R_ARM_PC24:
         case R_ARM_CALL:
         case R_ARM_JUMP24:
         case R_ARM_PLT32:
-            {
-                int x, is_thumb, is_call, blx_avail;
-                x = (*(int *)ptr)&0xffffff;
-                if (x & 0x800000)
-                    x -= 0x1000000;
-                x <<= 2;
-                blx_avail = (TCC_ARM_VERSION >= 5);
-                is_thumb = val & 1;
-                is_call = (type == R_ARM_CALL);
-                x += val - addr;
-#ifdef TCC_HAS_RUNTIME_PLTGOT
-                if (s1->output_type == TCC_OUTPUT_MEMORY) {
-                    if ((x & 3) || x >= 0x2000000 || x < -0x2000000)
-                        if (!(x & 3) || !blx_avail || !is_call) {
-                            extra_ram += JMP_TABLE_ENTRY_SIZE;
-                        }
-                }
-#endif
-            }
+            if (extra_ram > 0x7fffffff - JMP_TABLE_ENTRY_SIZE) return -1;
+            extra_ram += JMP_TABLE_ENTRY_SIZE;
             break;
-        default:
-            break;
-#else
-#error unsupported processor
-#endif
         }
     }
+#endif
     return extra_ram;
 }
 
