@@ -179,7 +179,44 @@ static int transparent_overlay_hidden = 0;
 #endif
 
 #ifdef CONFIG_5D4
+#include "platform/level_read.h"
+static CONFIG_INT("5d4.lcd.level", level_enabled, 0);
+static volatile struct level_reading level_report;
+static volatile unsigned level_generation;
+PROP_HANDLER(PROP_ROLLING_PITCHING_LEVEL)
+{
+    level_generation++;
+    level_report=level_parse((const uint8_t *)buf,len,get_ms_clock());
+    level_generation++;
+}
+static struct level_reading level_snapshot(void)
+{
+    unsigned generation=level_generation;
+    struct level_reading r=level_report;
+    if ((generation&1) || generation!=level_generation || !level_fresh(r,get_ms_clock()))
+        r.valid=0;
+    return r;
+}
+static MENU_UPDATE_FUNC(level_status)
+{
+    struct level_reading r=level_snapshot();
+    if (!level_enabled) MENU_SET_VALUE("OFF");
+    else if (!r.valid) MENU_SET_VALUE("No data");
+    else MENU_SET_VALUE("Posture %u",r.posture);
+}
+static CONFIG_INT("5d4.lcd.point", lcd_point, 0);
+#include "platform/preview_aids.h"
+#include "fps.h"
 static CONFIG_INT("5d4.scopes", global_draw, 0);
+static CONFIG_INT("5d4.lcd.aid", lcd_aid, 0);
+static CONFIG_INT("5d4.lcd.large", aid_large, 0);
+static aid_tile ghost_ref;
+static volatile int ghost_pending=1;
+static MENU_SELECT_FUNC(ghost_replace) { ghost_pending=1; }
+static CONFIG_INT("5d4.lcd.low", aid_low, 16);
+static CONFIG_INT("5d4.lcd.high", aid_high, 235);
+static CONFIG_INT("5d4.lcd.peak", aid_threshold, 48);
+static CONFIG_INT("5d4.lcd.angle", show_angle, 0);
 #else
 static CONFIG_INT( "global.draw",   global_draw, 3 );
 #endif
@@ -2714,13 +2751,81 @@ struct menu_entry zebra_menus[] = {
         .icon_type = IT_DICE_OFF,
         .choices = (const char *[]) {"OFF", "LiveView", "QuickReview", "ON, all modes"},
         #ifdef CONFIG_5D4
-        .help = "Histogram and waveform in idle FHD25 movie LV on the LCD.",
+        .help = "Scopes and LCD aids in idle FHD25 movie Live View.",
         #else
         .help = "Enable/disable ML overlay graphics (zebra, cropmarks...)",
         #endif
         //.essential = FOR_LIVEVIEW,
     },
     #endif
+#ifdef CONFIG_5D4
+    {
+        .name = "LCD aid",
+        .priv = &lcd_aid,
+        .max = AID_LAST,
+        .choices = (const char *[]) {"OFF", "Focus Peak", "False Color", "Zebras",
+            "Spot YUV", "Vectorscope", "Zoom point", "Zoom left", "Zoom right",
+            "Peak+Zebra", "1.33x", "1.5x", "1.8x", "2x anam.",
+            "RGB zebras", "RGB histogram", "Spot RGB", "Gray balance", "Ghost", "Difference"},
+        .depends_on = DEP_GLOBAL_DRAW,
+        .help = "Idle FHD25. RGB from LCD. Gray balance shows R-G, B-G.",
+        .help2 = "RGB stripes above high, dark below low. Hist R/G/B down.",
+        .children = (struct menu_entry[]) {
+            {
+                .name = "Level (test)", .priv=&level_enabled, .max=1, .update=level_status,
+                .help="Passive roll and pitch. Enable Canon level first.",
+                .help2="Experimental 70D units. No request sent to Canon.",
+            },
+            {
+                .name = "Replace ghost", .select = ghost_replace,
+                .help = "Freeze next valid Ghost or Difference view in RAM.",
+                .help2 = "Ghost blends both views. Difference brightens changes.",
+            },
+            {
+                .name = "Large preview", .priv = &aid_large, .max = 2,
+                .choices = CHOICES("OFF","Enlarge","Full anam."),
+                .help2 = "Full anamorphic samples LCD luma at 720 pixels wide.",
+                .help = "Enlarge anamorphic, Ghost and Difference insets.",
+            },
+            {
+                .name = "Focus point", .priv = &lcd_point, .max = 8,
+                .choices = CHOICES("Center","Top left","Top","Top right","Left",
+                                   "Right","Bottom left","Bottom","Bottom right"),
+                .help = "ML point for MF Confirm, peak, zoom and spot readings.",
+                .help2 = "Independent of Canon AF. Left/right zoom stays fixed.",
+            },
+            {
+                .name = "Peak threshold",
+                .priv = &aid_threshold,
+                .min = 1,
+                .max = 255,
+                .help = "Lower values highlight finer edges and more noise.",
+            },
+            {
+                .name = "Luma low",
+                .priv = &aid_low,
+                .max = 254,
+                .help = "Lower luma limit. Set below the upper limit.",
+            },
+            {
+                .name = "Luma high",
+                .priv = &aid_high,
+                .min = 1,
+                .max = 255,
+                .help = "Upper luma limit. Four equal bands inside the range.",
+            },
+            MENU_EOL
+        },
+    },
+    {
+        .name = "Shutter angle",
+        .priv = &show_angle,
+        .max = 1,
+        .depends_on = DEP_GLOBAL_DRAW,
+        .help = "Estimate from FPS and Canon's rounded shutter in idle FHD25.",
+        .help2 = "Display only. No shutter override.",
+    },
+#endif
     #ifdef FEATURE_ZEBRA
     {
         .name = "Zebras",
@@ -3605,12 +3710,12 @@ int liveview_display_idle()
  */
     struct gui_task * current = gui_task_list.current;
     struct dialog * dialog = current->priv;
-    extern thunk LiveViewApp_handler;
+    extern canon_dialog_fn LiveViewApp_handler;
 
     #if defined(CONFIG_5D3)
-    extern thunk LiveViewLevelApp_handler;
+    extern canon_dialog_fn LiveViewLevelApp_handler;
     #elif defined(CONFIG_DIGIC_V)
-    extern thunk LiveViewShutterApp_handler;
+    extern canon_dialog_fn LiveViewShutterApp_handler;
     #endif
 
     #if defined(CONFIG_6D)
@@ -3739,6 +3844,202 @@ int should_draw_bottom_graphs()
     return 0;
 }
 
+#ifdef CONFIG_5D4
+static int ana_visible;
+static void ana_clear(void)
+{
+    if (!ana_visible) return;
+    ana_visible=0;
+    if (lv && !gui_menu_shown() && !hdmi_code && !RECORDING) redraw();
+}
+
+static void ana_display(struct vram_info *v,const void *src,int mode)
+{
+    uint8_t *image=malloc(ANA_W*ANA_MAX);
+    if (!image || src!=get_lcd_422_buf())
+    {
+        if (image) free(image);
+        ana_clear();
+        return;
+    }
+    int shown=0;
+    uint32_t t=get_us_clock();
+    unsigned rows=ana_render(image,src,v->width,v->height,v->pitch,mode);
+    BMP_LOCK(
+        uint8_t *dst=bmp_vram();
+        if (dst && rows && src==get_lcd_422_buf() && (uint32_t)get_us_clock()-t<40000 &&
+            zebra_should_run() && !gui_menu_shown() && !get_halfshutter_pressed() &&
+            !RECORDING && !hdmi_code && mode==lcd_aid && aid_large==2)
+        {
+            unsigned top=(480-rows)/2;
+            for (unsigned y=0;y<480;y++)
+            {
+                if (y<top || y>=top+rows) memset(dst+y*BMPPITCH,COLOR_BLACK,ANA_W);
+                else memcpy(dst+y*BMPPITCH,image+(y-top)*ANA_W,ANA_W);
+            }
+            ml_refresh_display_needed=1;
+            shown=1;
+        }
+    )
+    free(image);
+    if (shown) ana_visible=1;
+    else ana_clear();
+}
+
+static void draw_passive_level(void)
+{
+    if (get_halfshutter_pressed() || gui_menu_shown() || !zebra_should_run()) return;
+    if (level_enabled && !hdmi_code && !RECORDING)
+    {
+        struct level_reading r=level_snapshot();
+        BMP_LOCK(
+            if (bmp_vram() && zebra_should_run() && !gui_menu_shown())
+            {
+                bmp_fill(COLOR_EMPTY,212,354,330,36);
+                if (r.valid)
+                {
+                    unsigned a=ABS(r.roll); unsigned b=ABS(r.pitch);
+                    bmp_printf(FONT_SMALL,212,354,"R%s%u.%u P%s%u.%u  #%u",
+                        r.roll<0?"-":"+",a/100,(a/10)%10,
+                        r.pitch<0?"-":"+",b/100,(b/10)%10,r.posture);
+                    int offset=COERCE(r.roll/10,-135,135);
+                    bmp_fill(COLOR_WHITE,359,376,2,12);
+                    bmp_fill(a<=50?COLOR_GREEN1:COLOR_RED,357+offset,378,6,8);
+                }
+                else bmp_printf(FONT_SMALL,212,354,"Level: no fresh report");
+                ml_refresh_display_needed=1;
+            }
+        )
+    }
+}
+
+/* Called only by the existing low-priority scope path. Stage before taking
+ * the bitmap lock and discard the tile if the completed buffer changed. */
+static void draw_lcd_aid(void)
+{
+#ifdef CONFIG_5D4
+    if (ana_visible && (aid_large!=2 || lcd_aid<AID_133 || lcd_aid>AID_200 ||
+        gui_menu_shown() || get_halfshutter_pressed() || !zebra_should_run() ||
+        RECORDING || hdmi_code)) ana_clear();
+#endif
+    if (!lcd_aid && !show_angle) return;
+    if (!zebra_should_run() || gui_menu_shown() || get_halfshutter_pressed()) return;
+    struct vram_info *v = get_yuv422_vram();
+    const void *src = v ? v->vram : 0;
+    if (!src)
+    {
+#ifdef CONFIG_5D4
+        ana_clear();
+#endif
+        return;
+    }
+    uint32_t started = (uint32_t)get_us_clock();
+    aid_tile tile;
+    int mode = lcd_aid, low = aid_low, high = aid_high;
+    int point=0, scale=2;
+#ifdef CONFIG_5D4
+    point=lcd_point;
+    if (aid_large==2 && mode>=AID_133 && mode<=AID_200)
+    {
+        ana_display(v,src,mode);
+        return;
+    }
+    if (aid_large && ((mode>=AID_133 && mode<=AID_200) || mode==AID_GHOST || mode==AID_DIFF))
+        scale=7;
+#endif
+    int valid = mode && aid_build_at(tile, src, v->width, v->height, v->pitch,
+                                  mode, low, high, aid_threshold,point);
+    struct aid_spot spot = {0};
+    if (valid && (mode == AID_SPOT || mode == AID_RGB_SPOT || mode == AID_NEUTRAL))
+    {
+        spot = aid_spot_at(src,1856,point);
+        int x0=46+24*(aid_grid(point)%3-1), y0=25+13*(aid_grid(point)/3-1);
+        /* Mark a spot average outside the configured luma range. */
+        if (low < high && (spot.y < low || spot.y > high))
+            for (int y=y0; y<y0+4; y++)
+                for (int x=x0; x<x0+4; x++)
+                    if (tile[y][x] == COLOR_CYAN)
+                        tile[y][x] = spot.y < low ? COLOR_BLUE : COLOR_RED;
+    }
+#ifdef CONFIG_5D4
+    if (valid && (mode==AID_GHOST || mode==AID_DIFF))
+    {
+        if (src!=get_lcd_422_buf() || (uint32_t)get_us_clock()-started>=40000 ||
+            gui_menu_shown() || !zebra_should_run() || get_halfshutter_pressed()) return;
+        int capture=ghost_pending;
+        ghost_pending=0;
+        aid_compare(tile,ghost_ref,mode,capture);
+    }
+#endif
+    unsigned shutter = lens_info.shutter;
+    int angle = show_angle && lens_info.raw_shutter >= 88 ?
+                aid_angle(fps_get_current_x1000(), shutter) : 0;
+    BMP_LOCK(
+        uint8_t *dst = bmp_vram();
+        if (dst && !gui_menu_shown() && zebra_should_run() && !get_halfshutter_pressed())
+        {
+            if (src != get_lcd_422_buf() || (uint32_t)get_us_clock() - started >= 40000)
+                valid = 0;
+            if (mode)
+            {
+                if (!valid && scale==7) bmp_fill(COLOR_EMPTY,24,51,672,378);
+                if (scale==2) bmp_fill(COLOR_EMPTY, 16, 132, 200, 132);
+                if (valid)
+                {
+                    for (int y = 0; y < AID_H; y++)
+                        for (int x = 0; x < AID_W; x++)
+                            for (int j = 0; j < scale; j++)
+                                for (int i = 0; i < scale; i++)
+                                    bmp_putpixel_fast(dst, (scale==2?16:24)+scale*x+i,
+                                        (scale==2?152:51)+scale*y+j, tile[y][x]);
+                    if (mode == AID_PEAK)
+                        bmp_printf(FONT_SMALL, 16, 132, point ? "Peak  Point" : "Peak  Center");
+                    else if (mode == AID_SPOT)
+                        bmp_printf(FONT_SMALL, 16, 132, "Y%d U%d V%d",spot.y,spot.u,spot.v);
+                    else if (mode == AID_VECTOR)
+                        bmp_printf(FONT_SMALL, 16, 132, "UV   U right V up");
+                    else if (mode == AID_RGB_HIST)
+                        bmp_printf(FONT_SMALL,16,132,"LCD hist R/G/B");
+                    else if (mode == AID_RGB_ZEBRA)
+                        bmp_printf(FONT_SMALL,16,132,"LCD RGB >%d",high);
+                    else if (mode == AID_RGB_SPOT || mode == AID_NEUTRAL)
+                    {
+                        struct aid_rgb c=aid_convert(spot.y,spot.u,spot.v);
+                        if (mode == AID_RGB_SPOT)
+                            bmp_printf(FONT_SMALL,16,132,"R%d G%d B%d",c.r,c.g,c.b);
+                        else if (!c.r || !c.g || !c.b || c.r==255 || c.g==255 || c.b==255)
+                            bmp_printf(FONT_SMALL,16,132,"Gray: at limit");
+                        else
+                            bmp_printf(FONT_SMALL,16,132,"R-G %d B-G %d",c.r-c.g,c.b-c.g);
+                    }
+                    else if (mode==AID_GHOST || mode==AID_DIFF)
+                        bmp_printf(FONT_SMALL,16,scale==2?132:30,mode==AID_DIFF?"Difference":"Ghost");
+                    else if (mode >= AID_133)
+                        bmp_printf(FONT_SMALL,16,scale==2?132:30,"Anam. %s",mode == AID_133 ? "1.33x" :
+                            mode == AID_150 ? "1.5x" : mode == AID_180 ? "1.8x" : "2x");
+                    else if (mode == AID_COMBO)
+                        bmp_printf(FONT_SMALL,16,132,"Peak + Zebra");
+                    else if (mode >= AID_ZOOM)
+                        bmp_printf(FONT_SMALL, 16, 132, "2x %s",
+                            mode == AID_LEFT ? "Left" : mode == AID_RIGHT ? "Right" : point ? "Point" : "Center");
+                    else
+                        bmp_printf(FONT_SMALL, 16, 132, "Luma %d - %d", low, high);
+                }
+                else if ((mode == AID_FALSE || mode == AID_ZEBRA || mode == AID_RGB_ZEBRA || mode == AID_COMBO) && low >= high)
+                    bmp_printf(FONT_SMALL, 16, 132, "Set low below high");
+            }
+            if (show_angle)
+            {
+                bmp_fill(COLOR_EMPTY, 16, 108, 210, 22);
+                if (angle)
+                    bmp_printf(FONT_SMALL, 16, 108, "~%d.%d deg  1/%d", angle/10, angle%10, shutter);
+            }
+            ml_refresh_display_needed = 1;
+        }
+    )
+}
+#endif
+
 void draw_histogram_and_waveform(int allow_play)
 {
 
@@ -3820,6 +4121,11 @@ void draw_histogram_and_waveform(int allow_play)
     vectorscope_redraw();
 #endif
 #ifdef CONFIG_5D4
+    if (!allow_play)
+    {
+        draw_lcd_aid();
+        if (level_enabled) draw_passive_level();
+    }
     if (hist_draw || waveform_draw) ml_refresh_display_needed = 1;
 #endif
 }

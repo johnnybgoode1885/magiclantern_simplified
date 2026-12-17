@@ -25,6 +25,7 @@
  */
 
 #include "dryos.h"
+#include "ml-format.h"
 #include "bmp.h"
 #include "font.h"
 #include "compositor.h"
@@ -372,8 +373,14 @@ static uint32_t indexed2uyvyLUT[COLOR_ORANGE + 1] = {
 #endif
 
 
+#ifdef CONFIG_5D4
+#include "platform/review_color.h"
+#endif
 uint32_t indexed2rgb(uint8_t color)
 {
+#ifdef CONFIG_5D4
+    if (color>=REVIEW_BASE && color<REVIEW_END) return review_rgb(color);
+#endif
     if (color < RGB_LUT_SIZE)
     {
         return indexed2rgbLUT[color];
@@ -483,7 +490,7 @@ bmp_printf(
     char bmp_printf_buf[128];
 
     va_start( ap, fmt );
-    vsnprintf( bmp_printf_buf, sizeof(bmp_printf_buf)-1, fmt, ap );
+    ml_vsnprintf( bmp_printf_buf, sizeof(bmp_printf_buf)-1, fmt, ap );
     va_end( ap );
 
     return bmp_puts( fontspec, &x, &y, bmp_printf_buf );
@@ -506,7 +513,7 @@ big_bmp_printf(
         static char bmp_printf_buf[1024];
 
         va_start( ap, fmt );
-        vsnprintf( bmp_printf_buf, sizeof(bmp_printf_buf)-1, fmt, ap );
+        ml_vsnprintf( bmp_printf_buf, sizeof(bmp_printf_buf)-1, fmt, ap );
         va_end( ap );
 
         ans = bmp_puts( fontspec, &x, &y, bmp_printf_buf );
