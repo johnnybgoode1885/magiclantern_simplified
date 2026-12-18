@@ -91,6 +91,8 @@ static int mcp_handler(void *unused, struct ptp_context *context, uint32_t opcod
     if (p1 == MCP_SUB_SUBMIT || p1 == MCP_SUB_BULK_WRITE) {
         uint32_t n = p1 == MCP_SUB_SUBMIT ? p3 : p5;
         if (n > sizeof(rxbuf) || mcp_recv(context, rxbuf, n) < 0) {
+            /* Host already queued an OUT data phase; drain leftovers before the response. */
+            mcp_drain(context);
             response.id = PTP_RC_ERROR;
             mcp_core_lock = 0;
             handler_busy = 0;

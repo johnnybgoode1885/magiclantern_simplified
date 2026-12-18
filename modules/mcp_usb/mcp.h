@@ -25,6 +25,8 @@
 #define MCP_ID_MAX 40
 #define MCP_UPLOADS 4
 #define MCP_STAGE_MAX 65536
+/* One Live View / preview frame may exceed STAGE_MAX; allocated on the handle blob. */
+#define MCP_LV_FRAME_MAX (2 * 1024 * 1024)
 #define MCP_FILE_STAGE_MAX 1048576
 #define MCP_FS_FILES 64
 #define MCP_FS_DATA 1048576

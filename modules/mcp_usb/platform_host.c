@@ -143,6 +143,20 @@ int plat_lv_on(void) { return fake_lv; }
 int plat_battery_bars(int *bars) { *bars = 3; return 0; }
 int plat_battery_percent(int *pct) { *pct = 80; return 0; }
 int plat_efic_temp(int *raw) { *raw = 42; return 0; }
+int plat_efic_temp_c(int *celsius)
+{
+    if (!celsius) return -1;
+    *celsius = 28; /* host-only fake; not a camera conversion */
+    return 0;
+}
+int plat_restart(void) { return 0; }
+int plat_shutter_lines(int sw1, int sw2, int hold_ms)
+{
+    (void)sw1;
+    (void)sw2;
+    (void)hold_ms;
+    return 0;
+}
 int plat_lens_focal_mm(int *mm) { if (!mm) return -1; *mm = 50; return 0; }
 int plat_lens_focus_cm(int *cm) { if (!cm) return -1; *cm = 150; return 0; }
 int plat_shutter_count(int *count) { if (!count) return -1; *count = fake_actuations; return 0; }
@@ -213,13 +227,18 @@ int plat_fs_stat(const char *native, int *is_dir, uint32_t *size, uint32_t *mtim
     *attr = f->is_dir ? 0x10 : 0x20;
     return 0;
 }
-int plat_fs_list(const char *native, int index, char *name, int ncap, int *is_dir, uint32_t *size, uint32_t *mtime)
+int plat_fs_list_page(const char *native, int start, int limit,
+                      char *names, int ncap,
+                      int *is_dir, uint32_t *size, uint32_t *mtime,
+                      int *has_more)
 {
-    int i, seen = 0;
+    int i, seen = 0, filled = 0;
     fake_file *dir;
     char prefix[MCP_PATH_MAX];
     const char *path;
     char vol[4];
+    if (has_more) *has_more = 0;
+    if (start < 0 || limit < 1 || !names || ncap < 2) return -1;
     ensure_seed();
     dir = find_file(native);
     if (!dir || !dir->is_dir) return -1;
@@ -228,9 +247,10 @@ int plat_fs_list(const char *native, int index, char *name, int ncap, int *is_di
     vol[2] = 0;
     path = native + 2;
     strncpy(prefix, path[0] ? path : "/", MCP_PATH_MAX - 1);
-    prefix[MCP_PATH_MAX-1] = 0;
+    prefix[MCP_PATH_MAX - 1] = 0;
     for (i = 0; i < MCP_FS_FILES; i++) {
         const char *rest;
+        char *slot;
         if (!files[i].used || strcmp(files[i].volume, vol) != 0) continue;
         if (strcmp(files[i].path, prefix) == 0) continue;
         if (strcmp(prefix, "/") == 0) {
@@ -243,15 +263,40 @@ int plat_fs_list(const char *native, int index, char *name, int ncap, int *is_di
             rest = files[i].path + plen + 1;
             if (strchr(rest, '/')) continue;
         }
-        if (seen++ != index) continue;
-        strncpy(name, rest, (size_t)ncap - 1);
-        name[ncap-1] = 0;
-        *is_dir = files[i].is_dir;
-        *size = files[i].size;
-        *mtime = files[i].mtime;
-        return 1;
+        if (seen < start) {
+            seen++;
+            continue;
+        }
+        if (filled >= limit) {
+            if (has_more) *has_more = 1;
+            break;
+        }
+        if ((int)strlen(rest) >= ncap) return -1;
+        slot = names + filled * ncap;
+        strncpy(slot, rest, (size_t)ncap - 1);
+        slot[ncap - 1] = 0;
+        if (is_dir) is_dir[filled] = files[i].is_dir;
+        if (size) size[filled] = files[i].size;
+        if (mtime) mtime[filled] = files[i].mtime;
+        filled++;
+        seen++;
     }
-    return 0;
+    return filled;
+}
+
+int plat_fs_list(const char *native, int index, char *name, int ncap, int *is_dir, uint32_t *size, uint32_t *mtime)
+{
+    int di = 0;
+    uint32_t sz = 0, mt = 0;
+    int more = 0;
+    int n = plat_fs_list_page(native, index, 1, name, ncap, &di, &sz, &mt, &more);
+    (void)more;
+    if (n < 0) return -1;
+    if (n == 0) return 0;
+    if (is_dir) *is_dir = di;
+    if (size) *size = sz;
+    if (mtime) *mtime = mt;
+    return 1;
 }
 int plat_fs_mkdir(const char *native)
 {
@@ -611,8 +656,8 @@ int plat_lv_disable(void) { fake_lv = 0; return 0; }
 int plat_lv_geometry(int *w, int *h, int *pitch, char *fmt, int fcap)
 {
     if (!fake_lv) return -1;
-    if (w) *w = 16;
-    if (h) *h = 16;
+    if (w) *w = 64;
+    if (h) *h = 48;
     if (pitch) *pitch = 0;
     if (fmt && fcap > 1) {
         strncpy(fmt, "jpeg", (size_t)fcap - 1);
@@ -622,15 +667,22 @@ int plat_lv_geometry(int *w, int *h, int *pitch, char *fmt, int fcap)
 }
 int plat_lv_frame(uint8_t *buf, int cap, int *len, int *w, int *h, char *fmt, int fcap, int *truncated, int *pitch)
 {
-    const char *jpeg = "FAKEJPEG";
-    int n = 8;
-    if (n > cap) n = cap;
-    memcpy(buf, jpeg, (size_t)n);
+    static const uint8_t jpeg[] = {
+#include "fake_lv_jpeg.inc"
+    };
+    int n = (int)sizeof(jpeg);
+    if (n > cap) {
+        if (truncated) *truncated = 1;
+        n = cap;
+    } else if (truncated) {
+        *truncated = 0;
+    }
+    if (buf && n > 0) memcpy(buf, jpeg, (size_t)n);
     *len = n;
-    *w = 16;
-    *h = n >= 8 ? 16 : 1;
-    if (truncated) *truncated = n < 8;
+    *w = 64;
+    *h = 48;
     strncpy(fmt, "jpeg", (size_t)fcap - 1);
+    fmt[fcap - 1] = 0;
     if (pitch) *pitch = 0;
     return 0;
 }
@@ -674,8 +726,9 @@ int plat_powersave(int prohibit)
     (void)prohibit;
     return 0;
 }
-int plat_standby(void) { fake_lv = 0; return 0; }
-int plat_wake(void) { fake_lv = 1; return 0; }
+/* Handlers reject standby/wake as UNSUPPORTED; do not pretend success here. */
+int plat_standby(void) { return -1; }
+int plat_wake(void) { return -1; }
 int plat_raw_copy(uint8_t *buf, int cap, int *len, int *w, int *h, int *pitch, int *bpp, int *truncated)
 {
     static const uint8_t sample[8] = {1, 2, 3, 4, 5, 6, 7, 8};
@@ -741,8 +794,9 @@ int plat_is_fake(void) { return 1; }
 const char *plat_backend_name(void) { return "host"; }
 const char *plat_unavailable_reason(const char *tool)
 {
-    (void)tool;
-    return NULL;
+    /* Fake implements a software photo/video mode toggle; ML body does not. */
+    if (tool && strcmp(tool, "camera_mode_set") == 0) return NULL;
+    return mcp_common_unavailable(tool);
 }
 
 void plat_host_reset_fs(void) { seeded = 0; ensure_seed(); }

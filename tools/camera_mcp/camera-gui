@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""5D4 local operator console (Qt): MCP and/or rawusb."""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE  # tools/camera_mcp
+TOOLS = HERE.parent  # tools/
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(TOOLS))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="camera-gui")
+    parser.add_argument(
+        "--backend",
+        default="rawusb",
+        choices=["rawusb", "fake", "usb"],
+        help="default connector: rawusb (direct), fake MCP, or MCP USB",
+    )
+    parser.add_argument(
+        "--profile",
+        default="read-only",
+        choices=["read-only", "control", "destructive", "maintenance", "debug-ram"],
+        help="MCP risk profile when using MCP connectors (default read-only)",
+    )
+    parser.add_argument("--device", default=None, help="camera serial for MCP USB")
+    parser.add_argument("--path", default=None, help="USB bus:address for MCP USB")
+    args = parser.parse_args(argv)
+
+    # Prefer a project venv if present
+    from PySide6.QtWidgets import QApplication
+    from gui.main_window import MainWindow
+
+    os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
+    app = QApplication(sys.argv)
+    app.setApplicationName("5D4 Console")
+    win = MainWindow(
+        backend=args.backend,
+        profile=args.profile,
+        device=args.device,
+        path=args.path,
+    )
+    win.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -456,6 +456,15 @@ int mcp_svc_ram(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         mcp_err_set(err, "UNSUPPORTED", "existing RAM region access requires a validated firmware map", 0, "not_applied");
         return -1;
     }
+    if (strcmp(name, "ram_execute") == 0) {
+        mcp_err_set(err, "UNSUPPORTED", "no validated execute trampoline for owned or firmware RAM", 0, "not_applied");
+        return -1;
+    }
+    if (strncmp(name, "cpu_regs_", 9) == 0 || strncmp(name, "sensor_regs_", 12) == 0) {
+        const char *why = mcp_common_unavailable(name);
+        mcp_err_set(err, "UNSUPPORTED", why && why[0] ? why : "hardware register path not available", 0, "not_applied");
+        return -1;
+    }
     mcp_err_set(err, "UNSUPPORTED", "unknown RAM tool", 0, "not_applied");
     return -1;
 }

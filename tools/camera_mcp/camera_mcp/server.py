@@ -244,6 +244,25 @@ class Server:
                     "method": "tools/call",
                     "params": {"name": name, "arguments": arguments, "_mcp": envelope},
                 })
+                if isinstance(reply, dict) and reply.pop("_mcp_cancel_requested", False):
+                    self.cancel_ids.discard(mid)
+                    # Work may already have run; surface the camera body as outcome-unknown.
+                    payload = {
+                        "ok": False,
+                        "error": {
+                            "code": "OUTCOME_UNKNOWN",
+                            "message": "cancel requested after the camera started the mutation",
+                            "retryable": False,
+                            "outcome": "unknown",
+                        },
+                        "cancelled_result": reply,
+                    }
+                    self._result(mid, {
+                        "content": [{"type": "text", "text": json.dumps(payload)}],
+                        "structuredContent": payload,
+                        "isError": True,
+                    })
+                    return
             except Exception as exc:
                 text = str(exc)
                 if text == "cancelled":
@@ -707,12 +726,57 @@ class Server:
                 self._error(mid, -32603, "internal error")
 
 
+def _serve_tcp(server: "Server", host: str, port: int) -> None:
+    """Newline-delimited JSON-RPC front-door for agents (stdio alternative)."""
+    import socket
+
+    with socket.create_server((host, port), reuse_address=True) as sock:
+        print(f"camera-mcp listening on {host}:{port}", file=sys.stderr)
+        while True:
+            conn, _addr = sock.accept()
+            with conn:
+                buf = b""
+                while True:
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        break
+                    buf += chunk
+                    while b"\n" in buf:
+                        line, buf = buf.split(b"\n", 1)
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            msg = json.loads(line.decode("utf-8"), object_pairs_hook=_no_dupes)
+                        except Exception:
+                            conn.sendall(b'{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}\n')
+                            continue
+                        out_q: list[str] = []
+
+                        def _capture(obj: dict) -> None:
+                            out_q.append(json.dumps(obj, separators=(",", ":")) + "\n")
+
+                        old_write = server._write
+                        server._write = _capture  # type: ignore[method-assign]
+                        try:
+                            server.handle(msg)
+                        except Exception as exc:
+                            print(str(exc), file=sys.stderr)
+                            mid = msg.get("id") if isinstance(msg, dict) else None
+                            _capture({"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": "internal error"}})
+                        finally:
+                            server._write = old_write  # type: ignore[method-assign]
+                        for piece in out_q:
+                            conn.sendall(piece.encode("utf-8"))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="camera-mcp")
     parser.add_argument("--device", default=None, help="camera serial")
     parser.add_argument("--path", default=None, help="USB bus:address")
     parser.add_argument("--profile", default="read-only", choices=sorted(PROFILES))
     parser.add_argument("--backend", default="usb", choices=["fake", "usb"])
+    parser.add_argument("--listen", default=None, help="host:port TCP JSON-RPC lines for agents (optional; stdio is default)")
     parser.add_argument("--register-artifact", default=None, help="register a local file and print its artifact id")
     args = parser.parse_args(argv)
     if args.register_artifact:
@@ -721,7 +785,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     server = Server(args.backend, args.profile, args.device, args.path)
     try:
-        server.serve()
+        if args.listen:
+            host, _, port_s = args.listen.rpartition(":")
+            if not host:
+                host = "127.0.0.1"
+            if host not in ("127.0.0.1", "localhost", "::1"):
+                print(
+                    "refusing --listen on non-loopback host; use 127.0.0.1 or ::1",
+                    file=sys.stderr,
+                )
+                return 2
+            _serve_tcp(server, host, int(port_s))
+        else:
+            server.serve()
     finally:
         server.close()
     return 0

@@ -73,11 +73,11 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
             mcp_puts(r, ",\"writable\":");
             mcp_puts(r, writable ? "true" : "false");
             mcp_puts(r, ",\"unit\":");
-            if (strcmp(key, "iso") == 0) mcp_puts(r, "\"iso\"");
+            if (strcmp(key, "iso") == 0) mcp_puts(r, "\"raw_iso\"");
             else if (strcmp(key, "aperture") == 0) mcp_puts(r, "\"raw_aperture\"");
             else if (strcmp(key, "shutter") == 0) mcp_puts(r, "\"raw_shutter\"");
             else if (strcmp(key, "wb_kelvin") == 0) mcp_puts(r, "\"kelvin\"");
-            else if (strcmp(key, "exposure_compensation") == 0) mcp_puts(r, "\"ae\"");
+            else if (strcmp(key, "exposure_compensation") == 0) mcp_puts(r, "\"raw_ae\"");
             else if (strcmp(key, "wb_mode") == 0) mcp_puts(r, "\"mode\"");
             else if (strcmp(key, "image_quality") == 0) mcp_puts(r, "\"quality\"");
             else if (strcmp(key, "movie_audio") == 0) mcp_puts(r, "\"state\"");

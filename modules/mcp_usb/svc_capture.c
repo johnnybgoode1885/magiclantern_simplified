@@ -122,20 +122,23 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
                 return -1;
             }
             mcp_capture_busy = 0;
-            if (mcp_job_create("succeeded", file, job) < 0) job[0] = 0;
-            mcp_event_push(4, file);
-            mcp_bump_revision();
-            mcp_write_ok_prefix(r);
-            mcp_puts(r, "{\"job_id\":");
-            mcp_put_job_id(r, job);
             {
                 int have_after = plat_shutter_count(&shutter_after) == 0;
                 int have_rem_after = plat_remaining_shots(&rem_after) == 0;
                 int have_free_after = plat_shooting_free(&free_after) == 0;
                 int advanced = have_before && have_after && shutter_after > shutter_before;
                 int rem_moved = have_rem_before && have_rem_after && rem_after < rem_before;
-                int free_moved = have_free_before && have_free_after && free_after + bytes == free_before;
-                mcp_puts(r, ",\"state\":\"succeeded\",\"file\":");
+                int free_ok = have_free_before && have_free_after && free_after + bytes == free_before;
+                const char *job_state = advanced ? "succeeded" : "unconfirmed";
+                if (mcp_job_create(job_state, file, job) < 0) job[0] = 0;
+                mcp_event_push(4, file);
+                mcp_bump_revision();
+                mcp_write_ok_prefix(r);
+                mcp_puts(r, "{\"job_id\":");
+                mcp_put_job_id(r, job);
+                mcp_puts(r, ",\"state\":");
+                mcp_put_json_str(r, job_state);
+                mcp_puts(r, ",\"file\":");
                 mcp_put_json_str(r, file);
                 mcp_puts(r, ",\"exposure\":");
                 mcp_put_json_str(r, advanced ? "complete" : "unconfirmed");
@@ -153,9 +156,10 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
                 if (have_free_after) mcp_put_u64s(r, free_after); else mcp_puts(r, "null");
                 mcp_puts(r, ",\"finalized\":true,\"bytes\":");
                 mcp_put_u64s(r, bytes);
+                mcp_puts(r, ",\"free_space_check\":");
+                mcp_put_json_str(r, free_ok ? "ok" : "inconclusive");
                 if (!advanced) mcp_puts(r, ",\"reason\":\"shutter count did not advance\"");
                 else if (!rem_moved) mcp_puts(r, ",\"reason\":\"remaining shot counter did not change\"");
-                else if (!free_moved) mcp_puts(r, ",\"reason\":\"card free space did not fall by the file size\"");
                 if (have_timeout > 0) {
                     mcp_puts(r, ",\"requested_timeout_ms\":");
                     mcp_put_u32(r, timeout_ms);
@@ -577,6 +581,8 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
                 return -1;
             }
             mcp_video_max_s = 0;
+            mcp_video_pending_clip[0] = 0;
+            mcp_video_stop_unknown = 0;
             mcp_video_start_ms = plat_now_ms();
             if (plat_video_start() < 0) {
                 mcp_err_set(err, "IO_ERROR", "recording did not start", 1, "not_applied");
@@ -586,6 +592,7 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
             mcp_recording_owned = 1;
         }
         if (!plat_is_fake() && !plat_is_recording()) {
+            plat_video_stop();
             mcp_recording_owned = 0;
             mcp_video_max_s = 0;
             mcp_err_set(err, "TIMEOUT", "recording start was not confirmed", 1, "unknown");
@@ -619,6 +626,11 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
         if (have_free) mcp_put_u64s(r, freeb); else mcp_puts(r, "null");
         mcp_puts(r, ",\"max_duration_s\":");
         mcp_put_u32(r, mcp_video_max_s);
+        mcp_puts(r, ",\"pending_clip\":");
+        if (mcp_video_pending_clip[0] == '/') mcp_put_json_str(r, mcp_video_pending_clip);
+        else mcp_puts(r, "null");
+        mcp_puts(r, ",\"max_duration_unfinalized\":");
+        mcp_puts(r, mcp_video_stop_unknown ? "true" : "false");
         mcp_puts(r, ",\"reason\":\"frames, drops and recorded bytes are not observed\"}");
         mcp_write_ok_suffix(r);
         return 0;
@@ -632,9 +644,41 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
             return -1;
         }
         if (mcp_video_stop_unknown) {
-            mcp_video_stop_unknown = 0;
+            /* Keep the flag until a later successful finalize path clears it. */
             mcp_err_set(err, "OUTCOME_UNKNOWN", "recording stopped at max duration but the clip file was not identified", 0, "unknown");
             return -1;
+        }
+        if (mcp_video_pending_clip[0] == '/') {
+            char clip[80];
+            uint32_t bytes = 0;
+            int n = 0;
+            while (mcp_video_pending_clip[n] && n + 1 < (int)sizeof(clip)) {
+                clip[n] = mcp_video_pending_clip[n];
+                n++;
+            }
+            clip[n] = 0;
+            mcp_video_pending_clip[0] = 0;
+            mcp_recording_owned = 0;
+            mcp_video_max_s = 0;
+            if (saved_file_bytes(clip, &bytes) < 0) {
+                mcp_video_stop_unknown = 1;
+                mcp_apply_deferred_expired_lock();
+                mcp_err_set(err, "OUTCOME_UNKNOWN", "max duration clip path was not on the card", 0, "unknown");
+                return -1;
+            }
+            if (mcp_job_create("succeeded", clip, job) < 0) job[0] = 0;
+            mcp_bump_revision();
+            mcp_apply_deferred_expired_lock();
+            mcp_write_ok_prefix(r);
+            mcp_puts(r, "{\"job_id\":");
+            if (job[0]) mcp_put_job_id(r, job); else mcp_puts(r, "null");
+            mcp_puts(r, ",\"state\":\"succeeded\",\"finalized\":true,\"file\":");
+            mcp_put_json_str(r, clip);
+            mcp_puts(r, ",\"bytes\":");
+            mcp_put_u64s(r, bytes);
+            mcp_puts(r, ",\"reason\":\"recording stopped at max duration\"}");
+            mcp_write_ok_suffix(r);
+            return 0;
         }
         if (!plat_is_fake() && !mcp_recording_owned) {
             mcp_err_set(err, "PERMISSION_DENIED", "recording was not started by MCP", 0, "not_applied");
@@ -657,6 +701,7 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
         }
         mcp_recording_owned = 0;
         mcp_video_max_s = 0;
+        mcp_video_pending_clip[0] = 0;
         {
             char clip[80];
             uint32_t bytes = 0;
@@ -666,32 +711,140 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
             if (clip[0] == '/' && saved_file_bytes(clip, &bytes) == 0) have = 1;
             have_free_after = plat_shooting_free(&free_after) == 0;
             if (have && have_free_before && have_free_after && free_after + bytes == free_before) free_ok = 1;
-            if (!have && !plat_is_fake()) {
+            if (!have) {
+                mcp_video_stop_unknown = 1;
+                mcp_apply_deferred_expired_lock();
                 mcp_err_set(err, "OUTCOME_UNKNOWN", "recording stopped but the clip file was not identified", 0, "unknown");
                 return -1;
             }
-            if (mcp_job_create("succeeded", have ? clip : "stopped", job) < 0) job[0] = 0;
+            if (mcp_job_create("succeeded", clip, job) < 0) job[0] = 0;
             mcp_bump_revision();
+            mcp_apply_deferred_expired_lock();
             mcp_write_ok_prefix(r);
             mcp_puts(r, "{\"job_id\":");
             if (job[0]) mcp_put_job_id(r, job); else mcp_puts(r, "null");
-            mcp_puts(r, ",\"state\":\"succeeded\",\"finalized\":");
-            mcp_puts(r, have ? "true" : "false");
-            mcp_puts(r, ",\"file\":");
-            if (have) mcp_put_json_str(r, clip); else mcp_puts(r, "null");
+            mcp_puts(r, ",\"state\":\"succeeded\",\"finalized\":true,\"file\":");
+            mcp_put_json_str(r, clip);
             mcp_puts(r, ",\"bytes\":");
-            if (have) mcp_put_u64s(r, bytes); else mcp_puts(r, "null");
+            mcp_put_u64s(r, bytes);
             mcp_puts(r, ",\"free_before\":");
             if (have_free_before) mcp_put_u64s(r, free_before); else mcp_puts(r, "null");
             mcp_puts(r, ",\"free_after\":");
             if (have_free_after) mcp_put_u64s(r, free_after); else mcp_puts(r, "null");
-            if (!have) mcp_puts(r, ",\"reason\":\"recording stopped; no clip file was identified\"");
-            else if (!free_ok) mcp_puts(r, ",\"reason\":\"card free space did not fall by the clip size\"");
+            mcp_puts(r, ",\"free_space_check\":");
+            mcp_put_json_str(r, free_ok ? "ok" : "inconclusive");
             mcp_putc(r, '}');
         }
         }
         mcp_write_ok_suffix(r);
         return 0;
+    }
+    if (strcmp(name, "photo_focus_stack") == 0) {
+        int32_t count = 0, steps = 0;
+        char dir[8];
+        int af_first = 0, near, i, shot = 0;
+        char files[9][80];
+        if (json_get_i32(args, "count", &count, 1, err) < 0) return -1;
+        if (json_get_str(args, "direction", dir, sizeof(dir), 1, err) < 0) return -1;
+        if (json_get_i32(args, "steps_per_shot", &steps, 1, err) < 0) return -1;
+        json_get_bool(args, "autofocus_first", &af_first, 0, 0, err);
+        if (count < 2 || count > 9) {
+            mcp_err_set(err, "OUT_OF_RANGE", "focus stack count must be 2..9", 0, "not_applied");
+            return -1;
+        }
+        if (strcmp(dir, "near") != 0 && strcmp(dir, "far") != 0) {
+            mcp_err_set(err, "INVALID_ARGUMENT", "direction must be near or far", 0, "not_applied");
+            return -1;
+        }
+        if (steps < 1 || steps > 100) {
+            mcp_err_set(err, "OUT_OF_RANGE", "steps_per_shot must be 1..100", 0, "not_applied");
+            return -1;
+        }
+        if (plat_is_recording()) {
+            mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "recording is active", 0, "not_applied");
+            return -1;
+        }
+        near = strcmp(dir, "near") == 0;
+        mcp_capture_busy = 1;
+        if (af_first) {
+            int confirmed = 0, waited = 0, applied = 0;
+            (void)plat_focus_af(2000, &confirmed, &waited, &applied);
+        }
+        for (i = 0; i < count; i++) {
+            files[i][0] = 0;
+            if (i > 0 && plat_focus_drive(near, steps) < 0) {
+                mcp_capture_busy = 0;
+                mcp_err_set(err, "PARTIAL", "focus drive failed mid-stack", 1, "unknown");
+                return -1;
+            }
+            if (plat_photo_capture(0, files[i], (int)sizeof(files[i])) < 0 || files[i][0] != '/') {
+                mcp_capture_busy = 0;
+                mcp_bump_revision();
+                mcp_err_set(err, shot ? "PARTIAL" : "OUTCOME_UNKNOWN",
+                            shot ? "focus stack stopped after a missing file" : "first stack file was not identified",
+                            0, "unknown");
+                return -1;
+            }
+            {
+                uint32_t bytes = 0;
+                if (saved_file_bytes(files[i], &bytes) < 0) {
+                    mcp_capture_busy = 0;
+                    mcp_bump_revision();
+                    mcp_err_set(err, shot ? "PARTIAL" : "OUTCOME_UNKNOWN",
+                                shot ? "focus stack stopped after an unverified file" : "first stack file was not on the card",
+                                0, "unknown");
+                    return -1;
+                }
+            }
+            shot++;
+        }
+        mcp_capture_busy = 0;
+        mcp_bump_revision();
+        mcp_write_ok_prefix(r);
+        mcp_puts(r, "{\"completed\":");
+        mcp_put_i32(r, shot);
+        mcp_puts(r, ",\"files\":[");
+        for (i = 0; i < shot; i++) {
+            if (i) mcp_putc(r, ',');
+            mcp_put_json_str(r, files[i]);
+        }
+        mcp_puts(r, "],\"direction\":");
+        mcp_put_json_str(r, dir);
+        mcp_puts(r, ",\"steps_per_shot\":");
+        mcp_put_i32(r, steps);
+        mcp_putc(r, '}');
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "shutter_control") == 0) {
+        int sw1 = 0, sw2 = 0;
+        int32_t hold = 0;
+        json_get_bool(args, "sw1", &sw1, 0, 0, err);
+        json_get_bool(args, "sw2", &sw2, 0, 0, err);
+        if (json_get_i32(args, "hold_ms", &hold, 0, err) < 0) return -1;
+        if (hold < 0 || hold > 5000) {
+            mcp_err_set(err, "OUT_OF_RANGE", "hold_ms must be 0..5000", 0, "not_applied");
+            return -1;
+        }
+        if (plat_shutter_lines(sw1, sw2, (int)hold) < 0) {
+            mcp_err_set(err, "IO_ERROR", "shutter lines were not accepted", 1, "not_applied");
+            return -1;
+        }
+        mcp_write_ok_prefix(r);
+        mcp_puts(r, "{\"sw1\":");
+        mcp_puts(r, sw1 ? "true" : "false");
+        mcp_puts(r, ",\"sw2\":");
+        mcp_puts(r, sw2 ? "true" : "false");
+        mcp_puts(r, ",\"hold_ms\":");
+        mcp_put_i32(r, hold);
+        mcp_puts(r, ",\"file\":null,\"reason\":\"direct shutter lines do not report a saved path\"}");
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "mirror_control") == 0 || strcmp(name, "lens_stabilizer_set") == 0) {
+        const char *why = mcp_common_unavailable(name);
+        mcp_err_set(err, "UNSUPPORTED", why && why[0] ? why : "not available", 0, "not_applied");
+        return -1;
     }
     mcp_err_set(err, "UNSUPPORTED", "unknown capture tool", 0, "not_applied");
     return -1;

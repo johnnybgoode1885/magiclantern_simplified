@@ -8,4 +8,6 @@ All MCP service state is RAM-only except explicit file writes performed by appro
 4. Keep one known-good `autoexec.bin` and `ML/MODULES` backup.
 5. Do not cut power during unsupported writes on valuable media.
 
+6. If PTP is stuck after an unclean host exit, unplug USB, power-cycle the camera, and ensure only one host claims the interface (MCP bridge **or** RawUSB GUI, never both).
+
 Automatic boot rollback is not advertised. There is no independent recovery bootstrap.

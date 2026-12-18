@@ -69,6 +69,13 @@ class SimTransport:
             self.call(GOODBYE, 0, 0, 0, 0, b"")
         except Exception:
             pass
+        try:
+            if self.proc.stdin:
+                self.proc.stdin.close()
+            if self.proc.stdout:
+                self.proc.stdout.close()
+        except Exception:
+            pass
         if self.proc.poll() is None:
             self.proc.kill()
             self.proc.wait(timeout=2)
@@ -503,12 +510,39 @@ class UsbTransport:
                 check = getattr(self, "cancel_check", None)
                 if check and check():
                     self.call(CANCEL, rid, 0, 0, 0, b"")
+                    # If the worker already started, keep FETCHing the real body.
+                    cancel_pending = 0
+                    assembled = b""
+                    offset = 0
+                    while cancel_pending < 3000:
+                        rc2, frame2 = self.call(FETCH, rid, offset, 16384, 0, b"")
+                        if rc2 == 0x2019:
+                            cancel_pending += 1
+                            time.sleep(0.02)
+                            continue
+                        if rc2 != self.OK:
+                            raise RuntimeError("cancelled")
+                        st2, total2, plen2, payload2 = _parse_fetch(frame2, offset)
+                        if st2 == 0:
+                            cancel_pending += 1
+                            time.sleep(0.02)
+                            continue
+                        if st2 == 2:
+                            raise RuntimeError("cancelled")
+                        assembled += payload2
+                        offset += plen2
+                        if offset >= total2:
+                            break
+                    else:
+                        raise RuntimeError("cancelled")
                     try:
-                        self.call(FETCH, rid, 0, 16384, 0, b"")
                         self.call(ACK, rid, 0, 0, 0, b"")
                     except Exception:
                         pass
-                    raise RuntimeError("cancelled")
+                    reply = json.loads(assembled.decode("utf-8"))
+                    if isinstance(reply, dict):
+                        reply["_mcp_cancel_requested"] = True
+                    return reply
                 time.sleep(0.02)
                 continue
             if state == 2:

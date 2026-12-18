@@ -1274,6 +1274,135 @@
       "host": false
     },
     {
+      "name": "photo_focus_stack",
+      "description": "Drive focus between shots and capture a bounded stack on the card.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "count": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 9
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "near",
+              "far"
+            ]
+          },
+          "steps_per_shot": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "autofocus_first": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "count",
+          "direction",
+          "steps_per_shot"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false
+    },
+    {
+      "name": "shutter_control",
+      "description": "Direct half/full shutter lines (SW1/SW2). Does not invent a saved file path.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sw1": {
+            "type": "boolean"
+          },
+          "sw2": {
+            "type": "boolean"
+          },
+          "hold_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 5000
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false
+    },
+    {
+      "name": "mirror_control",
+      "description": "Request mirror up/down when a validated primitive exists.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "up",
+              "down",
+              "cycle"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "action"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "risk": "X",
+      "profile": 4,
+      "host": false
+    },
+    {
+      "name": "lens_stabilizer_set",
+      "description": "Set lens image stabilizer when a validated setter exists.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "enabled"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false
+    },
+    {
       "name": "focus_autofocus",
       "description": "Run autofocus and report confirmed or unknown result.",
       "inputSchema": {
@@ -2175,6 +2304,251 @@
       },
       "risk": "X",
       "profile": 4,
+      "host": false
+    },
+    {
+      "name": "ram_execute",
+      "description": "Execute at an owned or allowlisted address when a trampoline exists.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "object_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "entry_offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "arg0": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "object_id",
+          "entry_offset"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "risk": "X",
+      "profile": 4,
+      "host": false
+    },
+    {
+      "name": "cpu_regs_read",
+      "description": "Read CPU registers when a debug path exists.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "maxItems": 16,
+            "minItems": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "names"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "risk": "X",
+      "profile": 4,
+      "host": false
+    },
+    {
+      "name": "cpu_regs_write",
+      "description": "Write CPU registers when a debug path exists.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "values": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "values"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "risk": "X",
+      "profile": 4,
+      "host": false
+    },
+    {
+      "name": "cpu_regs_execute",
+      "description": "Continue or step CPU execution when a debug path exists.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "continue",
+              "step",
+              "halt"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "action"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "risk": "X",
+      "profile": 4,
+      "host": false
+    },
+    {
+      "name": "sensor_regs_read",
+      "description": "Read allowlisted imaging/sensor MMIO.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "length": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "region_id",
+          "offset",
+          "length"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "risk": "X",
+      "profile": 4,
+      "host": false
+    },
+    {
+      "name": "sensor_regs_write",
+      "description": "Write allowlisted imaging/sensor MMIO.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "value": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "region_id",
+          "offset",
+          "value"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "risk": "X",
+      "profile": 4,
+      "host": false
+    },
+    {
+      "name": "sensor_regs_execute",
+      "description": "Trigger an allowlisted sensor command sequence.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sequence_id": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "sequence_id"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "risk": "X",
+      "profile": 4,
+      "host": false
+    },
+    {
+      "name": "sidechannel_info",
+      "description": "Advertise high-rate USB media backends that must not use MCP JSON for frame bytes.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "risk": "R",
+      "profile": 0,
       "host": false
     },
     {

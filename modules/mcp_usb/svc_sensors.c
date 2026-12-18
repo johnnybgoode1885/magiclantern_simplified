@@ -32,9 +32,24 @@ static void emit_sample(mcp_out *r, const char *id, int first)
         if (plat_efic_temp(&temp) == 0) {
             mcp_puts(r, ",\"value\":");
             mcp_put_i32(r, temp);
-            mcp_puts(r, ",\"unit\":\"raw\",\"quality\":\"measured\",\"source\":\"ml\",\"reason\":\"raw EFIC code; not Celsius\"}");
+            mcp_puts(r, ",\"unit\":\"raw\",\"quality\":\"measured\",\"source\":\"ml\",\"reason\":\"raw EFIC / board thermistor code; not Celsius\"}");
         } else {
             mcp_puts(r, ",\"value\":null,\"unit\":\"raw\",\"quality\":\"unknown\",\"source\":\"ml\",\"reason\":\"unavailable\"}");
+        }
+        return;
+    }
+    if (strcmp(id, "efic_temp_c") == 0 || strcmp(id, "camera_temp_c") == 0) {
+        int c = 0;
+        if (plat_efic_temp_c(&c) == 0) {
+            mcp_puts(r, ",\"value\":");
+            mcp_put_i32(r, c);
+            mcp_puts(r, ",\"unit\":\"C\",\"quality\":");
+            mcp_puts(r, plat_is_fake() ? "\"estimated\"" : "\"measured\"");
+            mcp_puts(r, ",\"source\":\"ml\",\"reason\":");
+            mcp_puts(r, plat_is_fake() ? "\"host fake only\"" : "null");
+            mcp_putc(r, '}');
+        } else {
+            mcp_puts(r, ",\"value\":null,\"unit\":\"C\",\"quality\":\"unknown\",\"source\":\"ml\",\"reason\":\"no validated EFIC_CELSIUS conversion on 5D4.133; use efic_temp_raw\"}");
         }
         return;
     }
@@ -126,7 +141,11 @@ int mcp_svc_sensors(const char *name, const jobject *args, mcp_out *r, mcp_err *
         mcp_puts(r, "{\"id\":\"battery_percent\",\"unit\":\"percent\",\"source\":\"ml\",\"available\":");
         mcp_puts(r, plat_is_fake() ? "true" : "false");
         mcp_puts(r, "},{\"id\":\"efic_temp_raw\",\"unit\":\"raw\",\"source\":\"ml\",\"available\":true},");
-        mcp_puts(r, "{\"id\":\"heap_free\",\"unit\":\"bytes\",\"source\":\"ml\",\"available\":true},");
+        mcp_puts(r, "{\"id\":\"efic_temp_c\",\"unit\":\"C\",\"source\":\"ml\",\"available\":");
+        mcp_puts(r, plat_is_fake() ? "true" : "false");
+        mcp_puts(r, "},{\"id\":\"camera_temp_c\",\"unit\":\"C\",\"source\":\"ml\",\"available\":");
+        mcp_puts(r, plat_is_fake() ? "true" : "false");
+        mcp_puts(r, "},{\"id\":\"heap_free\",\"unit\":\"bytes\",\"source\":\"ml\",\"available\":true},");
         mcp_puts(r, "{\"id\":\"focal_length_mm\",\"unit\":\"mm\",\"source\":\"lens\",\"available\":true},");
         mcp_puts(r, "{\"id\":\"focus_distance_cm\",\"unit\":\"cm\",\"source\":\"lens\",\"available\":true},");
         mcp_puts(r, "{\"id\":\"shutter_count\",\"unit\":\"count\",\"source\":\"ml\",\"available\":true},");

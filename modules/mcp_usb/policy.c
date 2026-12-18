@@ -422,19 +422,41 @@ int mcp_policy_check(const struct mcp_tool_desc *tool, const jobject *args, cons
         mcp_err_set(err, "UNSUPPORTED", "host-only tool", 0, "not_applied");
         return -1;
     }
-    if (strcmp(tool->name, "device_lease_release") == 0) return 0;
+    if (mcp_lease_finalize_only) {
+        if (strcmp(tool->name, "video_stop") != 0 &&
+            strcmp(tool->name, "video_status") != 0 &&
+            strcmp(tool->name, "camera_info") != 0 &&
+            strcmp(tool->name, "camera_state") != 0 &&
+            strcmp(tool->name, "camera_capabilities") != 0 &&
+            strcmp(tool->name, "power_status") != 0 &&
+            strcmp(tool->name, "events_poll") != 0 &&
+            strcmp(tool->name, "job_get") != 0 &&
+            strcmp(tool->name, "job_list") != 0) {
+            mcp_err_set(err, "NOT_AVAILABLE_IN_STATE",
+                        "lease expired; only video_stop (and status reads) until the clip is finalized",
+                        0, "not_applied");
+            return -1;
+        }
+    }
     if (tool->read_only && tool->profile == 0) return 0;
-    if (!plat_writes_unlocked() && tool->profile > 0) {
-        mcp_err_set(err, "PERMISSION_DENIED", "firmware is locked read-only", 0, "not_applied");
-        return -1;
-    }
-    if (mcp_host_profile >= 0 && mcp_host_profile < tool->profile) {
-        mcp_err_set(err, "PERMISSION_DENIED", "operator profile does not allow this tool", 0, "not_applied");
-        return -1;
-    }
-    if (plat_profile() < tool->profile) {
-        mcp_err_set(err, "PERMISSION_DENIED", "operator profile does not allow this tool", 0, "not_applied");
-        return -1;
+    {
+        int need_profile = tool->profile;
+        int overwrite = 0;
+        json_get_bool(args, "overwrite", &overwrite, 0, 0, err);
+        /* Overwrite replaces an existing file; require destructive profile (≥2). */
+        if (overwrite && need_profile < 2) need_profile = 2;
+        if (!plat_writes_unlocked() && need_profile > 0) {
+            mcp_err_set(err, "PERMISSION_DENIED", "firmware is locked read-only", 0, "not_applied");
+            return -1;
+        }
+        if (mcp_host_profile >= 0 && mcp_host_profile < need_profile) {
+            mcp_err_set(err, "PERMISSION_DENIED", "operator profile does not allow this tool", 0, "not_applied");
+            return -1;
+        }
+        if (plat_profile() < need_profile) {
+            mcp_err_set(err, "PERMISSION_DENIED", "operator profile does not allow this tool", 0, "not_applied");
+            return -1;
+        }
     }
     {
         const jfield *rev = json_get(args, "expected_revision");

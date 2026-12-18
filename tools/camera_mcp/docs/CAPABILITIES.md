@@ -1,0 +1,64 @@
+# Capability report
+
+Grade: host/simulator unless marked otherwise. Hardware gates H01–H15 are blocked (no Canon USB device on 2026-12-18).
+ISO/AE Canon units are `raw_iso` / `raw_ae` until a verified conversion exists. `power_standby` / `power_wake` stay `UNSUPPORTED` (PauseLiveView is not standby).
+
+## Available on host (fake) and implemented for camera where noted
+
+| Area | Status | Notes |
+|---|---|---|
+| Native PTP vendor opcode `0xA1EC` | implemented | module `mcpusb.mo`; probe `mcphello.mo` for HELLO only |
+| Host MCP stdio bridge | implemented | `camera-mcp --backend fake\|usb` |
+| Wire HELLO/SUBMIT/FETCH/ACK/bulk/POLL/CANCEL/GOODBYE | implemented | versioned in `protocol/wire.md` |
+| Tool schemas | implemented | 120 tools; generated `protocol/tools.schema.json` |
+| Filesystem CRUD (ordinary files) | host tested | journaled overwrite; protected paths refused |
+| Canon setting get/set (allowlisted) | host tested | picture style read-only; clock read-only |
+| Photo / burst / bracket | host tested | finalized only when file exists |
+| Video start/stop / max duration | host tested | clip path kept after auto-stop |
+| Live View enable/disable/frame/stream | host tested | full-frame heap blob up to 2 MiB when geometry exceeds 64 KiB stage |
+| Owned RAM CRUD | host tested | |
+| Sensors / watch | host tested | long ids rejected; watch expires |
+| ML settings allowlist | host tested | save reports `durable:false` |
+| Keep-awake | host tested | expires; restores powersave |
+| Standby / wake | `UNSUPPORTED` | PauseLiveView is not power standby |
+| Camera restart | experimental | `ml_5d4_recovery_request` / `PROP_REBOOT`; host accepted; H13 unrun |
+| Focus stack | host tested | `photo_focus_stack` drives focus between shots |
+| Direct shutter SW1/SW2 | host tested | `shutter_control`; no file path claimed |
+| System monitor | host tested | `diag_status` adds battery, EFIC raw/°C (host), task_max; CPU % null |
+| Side-channel advertise | implemented | `sidechannel_info`; high-rate media stays off MCP JSON |
+| Artifacts | host-owned | camera returns `UNSUPPORTED` |
+| Agent TCP front-door | host | `camera-mcp --listen host:port` newline JSON-RPC |
+
+See [FEATURES.md](FEATURES.md) for the full operator request map and [SIDECHANNEL.md](SIDECHANNEL.md) for video/RAW ingest.
+
+## Unavailable or partial (with missing prerequisites)
+
+| Capability | Code | Missing prerequisite / cause | Required work |
+|---|---|---|---|
+| Software shutdown | `PHYSICAL_ACTION_REQUIRED` | no validated power-off | verified shutdown + H13 |
+| RAM / CPU / sensor execute & sensor MMIO | `UNSUPPORTED` | tools present; no allowlist/trampoline | map + hang policy + H09 |
+| Stabilizer / mirror-only | `UNSUPPORTED` | no validated setter/primitive | IS/MLU remote API + H05 |
+| Camera °C on body | null | no `EFIC_CELSIUS` on 5D4.133 | calibrated conversion + H10 |
+| Empty directory delete on camera | implemented (host untested on body) | `FE4946A3` empty-dir remove, same as usbstor | H03 |
+| Nested recursive delete | implemented (host tested) | up to 16 files, depth 4; dirs removed bottom-up | H03 |
+| Existing firmware RAM regions | `UNSUPPORTED` | no validated address allowlist | map + coherence rules + H09 |
+| Package install / non-dry rollback | `UNSUPPORTED` | no validated package format | signed package verifier + H12 |
+| Boot confirm after install | `UNSUPPORTED` | install never reaches `INSTALLED_PENDING_BOOT` | depends on package install |
+| ML settings import apply / live reload | `UNSUPPORTED` | not proven safe | validated import path + H11 |
+| Canon settings factory reset | `UNSUPPORTED` | defaults not validated | allowlisted reset + H04 |
+| Camera mode set (still/movie selector) | body: `PHYSICAL_ACTION_REQUIRED`; fake: succeeds | physical switch on camera; host sim toggles state | local action; H05 |
+| Autosleep setter | `UNSUPPORTED` | property not on 5D4 write allowlist | allowlist evidence + H13 |
+| ML RAW recording | `UNSUPPORTED` on hardware | pipeline not validated | ML RAW control proof + H07 |
+| Video format catalog | partial | only current movie mode observed | enumerate validated modes + H07 |
+| Photo `timeout_ms` wait | reported unused | does not fire a second shutter | optional AF/shutter wait + H06 |
+| Stream `timeout_ms` wait | waits for frame interval only | does not invent a later `after_seq`; waits up to timeout for the pull interval | H08 |
+| Photo result path on hardware | best-effort `/DCIM/.../IMG_####.*` | waits for `file_number` then probes CR2/JPG/JPEG/CR3 under `get_dcim_dir()`; still `OUTCOME_UNKNOWN` if missing | H06 |
+| Video clip path on hardware | best-effort `/DCIM/.../MVI_|IMG_####.{MOV,MP4}` | recorded around stop via `file_number` + `get_dcim_dir()`; empty if missing | H07 |
+| Battery percent | null on hardware | getter not exported | export or alternate source + H10 |
+| Audio meters as dB | not claimed | unvalidated on 5D4 | calibration + H10 |
+| >=4 GiB files | refused | 32-bit seek advertised | 64-bit FIO proof + H03 |
+| Enrolled device keys | development HMAC only | no verified key store | pairing + H14 |
+
+## Hardware validation
+
+See [HARDWARE.md](HARDWARE.md). Simulator results are not hardware passes.

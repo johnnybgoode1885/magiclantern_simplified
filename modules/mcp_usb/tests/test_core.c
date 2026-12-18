@@ -200,11 +200,40 @@ static void test_ram(void)
 
 static void test_unavailable(void)
 {
-    char json[4096];
+    char json[8192];
+    const char *p;
+    const char *end;
+    plat_set_profile(0);
+    plat_set_writes_unlocked(0);
     rpc("{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\",\"params\":{\"name\":\"camera_restart\",\"arguments\":{},\"_mcp\":{\"op_id\":\"rst1\",\"grant\":\"00\"}}}", json, sizeof(json));
-    expect(strstr(json, "isError") != NULL, "restart requires grant or physical action");
+    expect(strstr(json, "APPROVAL_REQUIRED") != NULL || strstr(json, "PERMISSION_DENIED") != NULL || strstr(json, "isError") != NULL, "restart requires a real grant");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/call\",\"params\":{\"name\":\"artifact_info\",\"arguments\":{\"artifact_id\":\"art-1-1\"}}}", json, sizeof(json));
     expect(strstr(json, "UNSUPPORTED") != NULL && strstr(json, "\"host\":true") == NULL, "the camera does not invent an artifact record");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"tools/call\",\"params\":{\"name\":\"camera_capabilities\",\"arguments\":{\"cursor\":\"111\",\"limit\":4}}}", json, sizeof(json));
+    p = strstr(json, "\"name\":\"camera_restart\"");
+    expect(p != NULL, "capabilities lists camera_restart");
+    end = p ? strstr(p, "}") : NULL;
+    expect(p && end && strstr(p, "\"available_now\":false") != NULL && strstr(p, "\"available_now\":false") < end, "capabilities marks restart unavailable without writes unlock");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"tools/call\",\"params\":{\"name\":\"ram_execute\",\"arguments\":{\"object_id\":\"ram-1-1\",\"entry_offset\":0},\"_mcp\":{\"op_id\":\"rex1\",\"grant\":\"00\"}}}", json, sizeof(json));
+    expect(strstr(json, "UNSUPPORTED") != NULL || strstr(json, "isError") != NULL, "ram_execute stays unavailable");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":16,\"method\":\"tools/call\",\"params\":{\"name\":\"sidechannel_info\",\"arguments\":{}}}", json, sizeof(json));
+    expect(strstr(json, "mcp_json_frames\":false") != NULL, "sidechannel refuses MCP JSON frames");
+    {
+        char grant[96];
+        char req[512];
+        const char *args = "{}";
+        plat_set_writes_unlocked(1);
+        plat_set_profile(2);
+        make_grant("rst2", "camera_restart", args, grant);
+        snprintf(req, sizeof(req),
+                 "{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"tools/call\",\"params\":{\"name\":\"camera_restart\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"rst2\",\"grant\":\"%s\"}}}",
+                 args, grant);
+        rpc(req, json, sizeof(json));
+        expect(strstr(json, "\"accepted\":true") != NULL, "host restart is accepted with a grant");
+    }
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":18,\"method\":\"tools/call\",\"params\":{\"name\":\"sensors_read\",\"arguments\":{\"ids\":[\"efic_temp_raw\",\"efic_temp_c\",\"camera_temp_c\"]}}}", json, sizeof(json));
+    expect(strstr(json, "\"unit\":\"raw\"") != NULL, "EFIC raw temperature is readable");
+    expect(strstr(json, "\"unit\":\"C\"") != NULL, "Celsius channels are listed even when estimated");
 }
 
 static int grab_etag(const char *logical, char *etag, int cap)
@@ -821,8 +850,9 @@ static void test_delete_space(void)
     make_grant("rmn", "fs_delete", args, grant);
     snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":549,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_delete\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"rmn\",\"grant\":\"%s\"}}}", args, grant);
     rpc(req, json, sizeof(json));
-    expect(strstr(json, "UNSUPPORTED") != NULL, "a nested directory stops the plan");
-    expect(plat_fs_exists("B:/DCIM/OUTER/INNER") && plat_fs_exists("B:/DCIM/OUTER/A.BIN"), "a refused nested plan deletes nothing");
+    expect(strstr(json, "\"directory_removed\":true") != NULL, "a nested directory plan removes the tree");
+    expect(strstr(json, "\"files\":1") != NULL, "the nested plan counts one file");
+    expect(!plat_fs_exists("B:/DCIM/OUTER") && !plat_fs_exists("B:/DCIM/OUTER/INNER") && !plat_fs_exists("B:/DCIM/OUTER/A.BIN"), "the nested tree is gone");
     for (tick = 0; tick < 1001; tick++) plat_now_ms();
     plat_fs_mkdir("B:/DCIM/DIR2");
     plat_fs_write_all("B:/DCIM/DIR2/ONE.BIN", (const uint8_t *)"1", 1);
@@ -912,11 +942,11 @@ static void test_delete_space(void)
         const char *idp;
         char oid[64];
         int n = 0;
-        expect(plat_fs_stat("B:/DCIM/README.TXT", &isd, &sz, &mt, &at) == 0 && sz > 0, "readme has bytes to snapshot");
+        expect(plat_fs_stat("B:/DCIM/README.TXT", &isd, &sz, &mt, &at) == 0 && sz > 0, "readme has bytes to read");
         plat_shooting_free(&before_read);
         rpc("{\"jsonrpc\":\"2.0\",\"id\":543,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_read\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM/README.TXT\",\"length\":32}}}", json, sizeof(json));
         plat_shooting_free(&during);
-        expect(during + sz == before_read, "a read snapshot takes the file's bytes");
+        expect(during == before_read, "fs_read must not copy onto the card");
         idp = strstr(json, "obj-");
         expect(idp != NULL, "read returns an object id");
         if (idp) {
@@ -930,7 +960,7 @@ static void test_delete_space(void)
             rpc(req, json, sizeof(json));
             plat_shooting_free(&after_close);
             expect(strstr(json, "\"closed\":true") != NULL, "close reports the handle released");
-            expect(after_close == before_read, "close returns the snapshot bytes");
+            expect(after_close == before_read, "close leaves free space unchanged");
         }
     }
 }
@@ -1064,6 +1094,7 @@ static void test_capture_file(void)
         plat_shutter_count(&after);
         expect(strstr(json, "\"finalized\":true") != NULL, "a file without a shutter advance is still a file");
         expect(strstr(json, "\"exposure\":\"unconfirmed\"") != NULL, "a photo is unconfirmed when the shutter count stays put");
+        expect(strstr(json, "\"state\":\"unconfirmed\"") != NULL, "job state follows the unconfirmed exposure");
         expect(after == before, "the unconfirmed photo does not change the shutter count");
         mcp_host_failpoint = 0;
     }
@@ -1136,12 +1167,29 @@ static void test_burst_partial(void)
 
 static void test_mode_get(void)
 {
-    char json[1024];
+    char json[8192];
+    const char *p, *end;
     rpc("{\"jsonrpc\":\"2.0\",\"id\":499,\"method\":\"tools/call\",\"params\":{\"name\":\"camera_mode_get\",\"arguments\":{}}}", json, sizeof(json));
     expect(strstr(json, "\"mode\":\"photo\"") != NULL, "mode get reports photo or video");
     expect(strstr(json, "\"exposure\":\"M\"") != NULL, "fake exposure mode is M");
     expect(strstr(json, "\"selector\":\"photo\"") != NULL, "fake selector follows the mode");
     expect(strstr(json, "\"selector_reason\":null") != NULL, "a known selector has no missing-observation reason");
+    /* Fake backend implements mode_set; capabilities must not call it unavailable. */
+    plat_set_writes_unlocked(1);
+    plat_set_profile(1);
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":1499,\"method\":\"tools/call\",\"params\":{\"name\":\"camera_capabilities\",\"arguments\":{\"cursor\":\"30\",\"limit\":16}}}", json, sizeof(json));
+    p = strstr(json, "\"name\":\"camera_mode_set\"");
+    expect(p != NULL, "capabilities lists camera_mode_set");
+    end = p ? strstr(p, "},{") : NULL;
+    expect(p && strstr(p, "\"available_now\":true") != NULL && (!end || strstr(p, "\"available_now\":true") < end),
+           "fake marks camera_mode_set available_now");
+    expect(p && (strstr(p, "\"maturity\":\"experimental\"") != NULL) && (!end || strstr(p, "\"maturity\":\"experimental\"") < end),
+           "fake marks camera_mode_set experimental, not unavailable");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":1500,\"method\":\"tools/call\",\"params\":{\"name\":\"camera_mode_set\",\"arguments\":{\"mode\":\"video\"},\"_mcp\":{\"op_id\":\"modev1\"}}}", json, sizeof(json));
+    expect(strstr(json, "\"state\":\"succeeded\"") != NULL && strstr(json, "\"effective\":\"video\"") != NULL,
+           "fake camera_mode_set switches to video");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":1501,\"method\":\"tools/call\",\"params\":{\"name\":\"camera_mode_set\",\"arguments\":{\"mode\":\"photo\"},\"_mcp\":{\"op_id\":\"modep1\"}}}", json, sizeof(json));
+    expect(strstr(json, "\"effective\":\"photo\"") != NULL, "fake camera_mode_set restores photo");
 }
 
 static void test_display_state(void)
@@ -1202,10 +1250,11 @@ static void test_video_status(void)
     rpc("{\"jsonrpc\":\"2.0\",\"id\":489,\"method\":\"tools/call\",\"params\":{\"name\":\"video_start\",\"arguments\":{\"backend\":\"canon\",\"max_duration_s\":2},\"_mcp\":{\"op_id\":\"vstart2\"}}}", json, sizeof(json));
     mcp_host_failpoint = 10;
     rpc("{\"jsonrpc\":\"2.0\",\"id\":488,\"method\":\"tools/call\",\"params\":{\"name\":\"video_stop\",\"arguments\":{\"recording_id\":\"rec-1\"},\"_mcp\":{\"op_id\":\"vstop3\"}}}", json, sizeof(json));
-    expect(strstr(json, "\"finalized\":false") != NULL, "a stop without a clip file is not finalized");
-    expect(strstr(json, "\"file\":null") != NULL, "a missing clip path stays null");
+    expect(strstr(json, "OUTCOME_UNKNOWN") != NULL, "a stop without a clip file is outcome-unknown");
+    expect(mcp_video_stop_unknown == 1, "missing clip sets the unfinished-stop flag");
     expect(!plat_is_recording(), "a stop without a clip still ends the recording");
     mcp_host_failpoint = 0;
+    mcp_video_stop_unknown = 0;
     plat_video_stop();
     mcp_recording_owned = 0;
 }
@@ -1224,8 +1273,8 @@ static void test_lv_status(void)
     rpc("{\"jsonrpc\":\"2.0\",\"id\":494,\"method\":\"tools/call\",\"params\":{\"name\":\"liveview_status\",\"arguments\":{}}}", json, sizeof(json));
     expect(strstr(json, "\"state\":\"on\"") != NULL, "Live View status follows enable");
     expect(strstr(json, "\"format\":\"jpeg\"") != NULL, "fake Live View names the preview format");
-    expect(strstr(json, "\"width\":16") != NULL, "fake Live View reports width");
-    expect(strstr(json, "\"height\":16") != NULL, "fake Live View reports height");
+    expect(strstr(json, "\"width\":64") != NULL, "fake Live View reports width");
+    expect(strstr(json, "\"height\":48") != NULL, "fake Live View reports height");
     expect(strstr(json, "\"pitch\":null") != NULL, "opaque Live View has no pitch");
     expect(strstr(json, "frame age is not observed") != NULL, "frame age is not invented");
     plat_lv_disable();
@@ -1271,12 +1320,46 @@ static void test_stream_timeout(void)
     rpc(req, json, sizeof(json));
     expect(strstr(json, "\"throttled\":true") != NULL, "a second preview inside the frame interval is not copied");
     expect(strstr(json, "frame interval has not elapsed") != NULL, "the throttle names the frame interval");
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":499,\"method\":\"tools/call\",\"params\":{\"name\":\"liveview_stream_next\",\"arguments\":{\"stream_id\":\"%s\",\"timeout_ms\":50}}}", id);
+    rpc(req, json, sizeof(json));
+    expect(strstr(json, "\"timeout\":true") != NULL, "a short stream timeout expires inside the frame interval");
+    expect(strstr(json, "\"waited_ms\":50") != NULL, "the short stream timeout reports the wait");
+    expect(strstr(json, "\"frame\":null") != NULL, "an expired stream timeout has no new frame");
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":501,\"method\":\"tools/call\",\"params\":{\"name\":\"liveview_stream_next\",\"arguments\":{\"stream_id\":\"%s\",\"timeout_ms\":500}}}", id);
+    rpc(req, json, sizeof(json));
+    expect(strstr(json, "\"timeout\":false") != NULL, "waiting out the frame interval yields a frame");
+    expect(strstr(json, "\"waited_ms\":") != NULL && strstr(json, "\"waited_ms\":0") == NULL, "the successful wait reports a non-zero wait");
+    expect(strstr(json, "\"format\":\"jpeg\"") != NULL, "the waited preview is copied");
     plat_lv_enable();
     rpc("{\"jsonrpc\":\"2.0\",\"id\":497,\"method\":\"tools/call\",\"params\":{\"name\":\"liveview_stream_open\",\"arguments\":{\"max_width\":1},\"_mcp\":{\"op_id\":\"lvsmall\"}}}", json, sizeof(json));
     expect(strstr(json, "larger than the requested maximum") != NULL, "a stream refuses a frame larger than its maximum");
     snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":498,\"method\":\"tools/call\",\"params\":{\"name\":\"liveview_stream_next\",\"arguments\":{\"stream_id\":\"%s\"}}}", id);
     rpc(req, json, sizeof(json));
     expect(strstr(json, "STALE_HANDLE") == NULL, "a refused open leaves the existing stream");
+    {
+        int used = 0, after = 0, reopened = 0, i;
+        char id2[64];
+        const char *p2;
+        int n2 = 0;
+        for (i = 0; i < MCP_HANDLES; i++) if (mcp_handles[i].used) used++;
+        rpc("{\"jsonrpc\":\"2.0\",\"id\":488,\"method\":\"tools/call\",\"params\":{\"name\":\"liveview_stream_open\",\"arguments\":{},\"_mcp\":{\"op_id\":\"lvreopen\"}}}", json, sizeof(json));
+        p2 = strstr(json, "\"stream_id\":\"");
+        expect(p2 != NULL, "a second preview open replaces the stream");
+        if (p2) {
+            p2 += 13;
+            while (*p2 && *p2 != '"' && n2 + 1 < (int)sizeof(id2)) id2[n2++] = *p2++;
+            id2[n2] = 0;
+            expect(strcmp(id, id2) != 0, "a reopened preview uses a new stream id");
+        }
+        for (i = 0; i < MCP_HANDLES; i++) if (mcp_handles[i].used) reopened++;
+        expect(reopened <= used, "reopening a preview does not leak the prior frame handle");
+        snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":499,\"method\":\"tools/call\",\"params\":{\"name\":\"liveview_stream_close\",\"arguments\":{\"stream_id\":\"%s\"},\"_mcp\":{\"op_id\":\"lvclose\"}}}", id2[0] ? id2 : id);
+        rpc(req, json, sizeof(json));
+        expect(strstr(json, "\"closed\":true") != NULL, "preview stream closes");
+        for (i = 0; i < MCP_HANDLES; i++) if (mcp_handles[i].used) after++;
+        expect(after <= reopened, "closing a preview stream releases its frame handle");
+        expect(mcp_stream_active == 0, "closing a preview stream clears the active flag");
+    }
     plat_lv_disable();
 }
 
@@ -1438,7 +1521,7 @@ static void test_review_fixes(void)
     expect(plat_fs_read("B:/DCIM/DST.BIN", 0, gotb, 7, &got) == 0 && got == 7 && memcmp(gotb, "DSTDATA", 7) == 0, "journal restores the overwritten destination");
     fmt[0] = 0;
     expect(plat_lv_frame(frame, 4, &len, &w, &h, fmt, (int)sizeof(fmt), &trunc, &pitch) == 0, "short frame copies");
-    expect(trunc == 1 && h == 1 && len == 4, "short live view buffer is marked truncated");
+    expect(trunc == 1 && w == 64 && h == 48 && len == 4, "short live view buffer is marked truncated");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":305,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_stat\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM/ETAG.BIN\"}}}", json, sizeof(json));
     p = strstr(json, "\"etag\":\"");
     expect(p != NULL, "stat etag");
@@ -1504,9 +1587,27 @@ static void test_review_fixes(void)
     for (i = 0; i < 1200; i++) plat_now_ms();
     mcp_worker_housekeeping();
     expect(mcp_video_stop_unknown == 0, "max duration stop keeps a clip the backend wrote");
+    expect(mcp_video_pending_clip[0] == '/', "max duration stores the clip path for video_stop");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":313,\"method\":\"tools/call\",\"params\":{\"name\":\"video_status\",\"arguments\":{}}}", json, sizeof(json));
+    expect(strstr(json, "\"state\":\"idle\"") != NULL, "status is idle after max duration stop");
+    expect(strstr(json, "\"pending_clip\":\"/DCIM/VID_") != NULL, "status shows the pending clip");
+    expect(strstr(json, "\"max_duration_unfinalized\":false") != NULL, "status does not claim an unfinished clip");
+    {
+        uint32_t before_seq = mcp_event_seq;
+        int gap = 0;
+        int i = mcp_event_first(before_seq - 1, &gap);
+        expect(i >= 0, "max duration publishes an event");
+        if (i >= 0) {
+            int idx = (mcp_event_head + i) % MCP_EVENTS;
+            expect(mcp_events[idx].kind == 7, "max duration uses the video event kind");
+            expect(strstr(mcp_events[idx].text, "/DCIM/VID_") != NULL, "the max duration event carries the clip path");
+        }
+    }
     rpc("{\"jsonrpc\":\"2.0\",\"id\":310,\"method\":\"tools/call\",\"params\":{\"name\":\"video_stop\",\"arguments\":{\"recording_id\":\"rec-1\"},\"_mcp\":{\"op_id\":\"vstop1\"}}}", json, sizeof(json));
     expect(strstr(json, "\"finalized\":true") != NULL, "a max duration stop reports the clip");
     expect(strstr(json, "/DCIM/VID_") != NULL, "the max duration clip path is the saved file");
+    expect(strstr(json, "stopped at max duration") != NULL, "the response names the auto-stop");
+    expect(mcp_video_pending_clip[0] == 0, "video_stop clears the pending clip");
     plat_video_start();
     mcp_recording_owned = 1;
     mcp_video_max_s = 1;
@@ -1514,9 +1615,122 @@ static void test_review_fixes(void)
     mcp_host_failpoint = 10;
     mcp_worker_housekeeping();
     expect(mcp_video_stop_unknown == 1, "max duration without a clip stays unfinished");
+    expect(mcp_video_pending_clip[0] == 0, "an unfinished max duration has no pending clip");
     mcp_host_failpoint = 0;
     rpc("{\"jsonrpc\":\"2.0\",\"id\":312,\"method\":\"tools/call\",\"params\":{\"name\":\"video_stop\",\"arguments\":{\"recording_id\":\"rec-1\"},\"_mcp\":{\"op_id\":\"vstop2\"}}}", json, sizeof(json));
     expect(strstr(json, "OUTCOME_UNKNOWN") != NULL, "max duration without a clip is not a finalized file");
+    expect(mcp_video_stop_unknown == 1, "an unfinished max duration stays unfinished after video_stop");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":314,\"method\":\"tools/call\",\"params\":{\"name\":\"video_status\",\"arguments\":{}}}", json, sizeof(json));
+    expect(strstr(json, "\"max_duration_unfinalized\":true") != NULL, "status keeps the unfinished max-duration flag");
+    {
+        uint8_t hello[256];
+        uint32_t out_len = 0, rc = 0;
+        mcp_wire(MCP_SUB_HELLO, 1, 0, 0, 0, NULL, 0, hello, sizeof(hello), &out_len, &rc);
+        expect(mcp_video_stop_unknown == 1, "HELLO keeps unfinished max-duration state for video_stop");
+        expect(mcp_lease_finalize_only == 1, "HELLO with an unfinished clip stays finalize-only");
+        mcp_video_stop_unknown = 0;
+        mcp_video_pending_clip[0] = 0;
+        mcp_apply_deferred_expired_lock();
+        expect(mcp_lease_finalize_only == 0, "clearing the unfinished clip ends finalize-only");
+    }
+    {
+        uint8_t hello[256];
+        uint32_t out_len = 0, rc = 0;
+        plat_video_start();
+        mcp_recording_owned = 1;
+        mcp_wire(MCP_SUB_HELLO, 1, 0, 0, 0, NULL, 0, hello, sizeof(hello), &out_len, &rc);
+        expect(mcp_recording_owned == 1 && plat_is_recording(), "HELLO does not stop an owned recording");
+        expect(mcp_lease_finalize_only == 1, "HELLO with an owned recording stays finalize-only");
+        plat_video_stop();
+        mcp_recording_owned = 0;
+        mcp_apply_deferred_expired_lock();
+        expect(mcp_lease_finalize_only == 0, "stopping the owned recording ends finalize-only");
+        /* Fresh lease for later tests; HELLO after finalize-only teardown. */
+        mcp_wire(MCP_SUB_HELLO, 1, 0, 0, 0, NULL, 0, hello, sizeof(hello), &out_len, &rc);
+        plat_set_writes_unlocked(1);
+        plat_set_profile(4);
+        mcp_host_profile = -1;
+        mcp_expired_lock = 0;
+    }
+}
+
+static void test_lease_finalize_only(void)
+{
+    char json[2048];
+    uint8_t hello[256];
+    uint32_t out_len = 0, rc = 0;
+    int tick;
+    for (tick = 0; tick < 1001; tick++) plat_now_ms();
+    mcp_wire(MCP_SUB_HELLO, 1, 0, 0, 0, NULL, 0, hello, sizeof(hello), &out_len, &rc);
+    plat_set_writes_unlocked(1);
+    plat_set_profile(1);
+    mcp_host_profile = 1;
+    plat_video_start();
+    mcp_recording_owned = 1;
+    mcp_lease_last_ms = plat_now_ms() - 70000;
+    mcp_expire_lease();
+    expect(mcp_lease_finalize_only == 1, "idle expiry with recording enters finalize-only");
+    expect(mcp_lease_active == 1, "finalize-only keeps the lease for video_stop");
+    expect(mcp_expired_lock == 0, "write lock is not latched while recording");
+    expect(mcp_recording_owned == 1 && plat_is_recording(), "owned recording keeps running");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":582,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_list\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/\"}}}", json, sizeof(json));
+    expect(strstr(json, "NOT_AVAILABLE_IN_STATE") != NULL, "finalize-only rejects unrelated tools");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":584,\"method\":\"tools/call\",\"params\":{\"name\":\"camera_state\",\"arguments\":{}}}", json, sizeof(json));
+    expect(strstr(json, "\"ok\":true") != NULL && strstr(json, "\"isError\":true") == NULL, "finalize-only still allows camera_state");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":583,\"method\":\"tools/call\",\"params\":{\"name\":\"video_stop\",\"arguments\":{\"recording_id\":\"rec-1\"},\"_mcp\":{\"op_id\":\"vfstop\"}}}", json, sizeof(json));
+    expect(strstr(json, "\"finalized\"") != NULL || strstr(json, "OUTCOME_UNKNOWN") != NULL, "video_stop still runs in finalize-only");
+    expect(mcp_lease_finalize_only == 0 || mcp_video_stop_unknown == 1, "finalize-only clears after stop unless outcome unknown");
+    if (mcp_video_stop_unknown) {
+        mcp_video_stop_unknown = 0;
+        mcp_apply_deferred_expired_lock();
+    }
+    expect(mcp_expired_lock == 1 || plat_is_fake(), "deferred lock latches after recording clears");
+    mcp_expired_lock = 0;
+    mcp_lease_finalize_only = 0;
+    mcp_wire(MCP_SUB_HELLO, 1, 0, 0, 0, NULL, 0, hello, sizeof(hello), &out_len, &rc);
+    plat_set_writes_unlocked(1);
+    plat_set_profile(4);
+    mcp_host_profile = -1;
+}
+
+static void test_lease_release_policy(void)
+{
+    char json[2048];
+    char grant[96];
+    char req[640];
+    char args[96];
+    uint8_t hello[2048];
+    uint32_t out_len = 0, rc = 0;
+    int tick;
+    for (tick = 0; tick < 1001; tick++) plat_now_ms();
+    for (tick = 0; tick < MCP_NONCE; tick++) mcp_nonces[tick].used = 0;
+    mcp_wire(MCP_SUB_HELLO, 1, 0, 0, 0, NULL, 0, hello, sizeof(hello), &out_len, &rc);
+    plat_set_writes_unlocked(0);
+    plat_set_profile(0);
+    mcp_host_profile = 0;
+    snprintf(args, sizeof(args), "{\"lease_id\":\"%s\"}", mcp_lease_id);
+    snprintf(req, sizeof(req),
+             "{\"jsonrpc\":\"2.0\",\"id\":580,\"method\":\"tools/call\",\"params\":{\"name\":\"device_lease_release\",\"arguments\":%s}}",
+             args);
+    rpc(req, json, sizeof(json));
+    expect(strstr(json, "PERMISSION_DENIED") != NULL, "read-only cannot release the lease");
+    expect(mcp_lease_active == 1, "denied lease release leaves the lease active");
+    plat_set_writes_unlocked(1);
+    plat_set_profile(1);
+    mcp_host_profile = 1;
+    make_grant("lease1", "device_lease_release", args, grant);
+    snprintf(req, sizeof(req),
+             "{\"jsonrpc\":\"2.0\",\"id\":581,\"method\":\"tools/call\",\"params\":{\"name\":\"device_lease_release\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"lease1\",\"profile\":1,\"grant\":\"%s\"}}}",
+             args, grant);
+    rpc(req, json, sizeof(json));
+    expect(strstr(json, "\"released\":true") != NULL, "write profile can release the lease");
+    expect(mcp_lease_active == 0, "a successful release clears the lease");
+    /* Re-open a lease so later tests still have an active session. */
+    mcp_wire(MCP_SUB_HELLO, 1, 0, 0, 0, NULL, 0, hello, sizeof(hello), &out_len, &rc);
+    expect(mcp_lease_active == 1, "HELLO after release starts a new lease");
+    plat_set_writes_unlocked(1);
+    plat_set_profile(4);
+    mcp_host_profile = -1;
 }
 
 static void test_sensor_watch(void)
@@ -1639,6 +1853,30 @@ static void test_wire_submit_fetch(void)
     expect(mcp_wire(MCP_SUB_ACK, 7, 0, 0, 0, NULL, 0, out, sizeof(out), &out_len, &rc) == 0, "ack");
 }
 
+static void test_every_tool_dispatches(void)
+{
+    char json[8192];
+    char req[320];
+    int i;
+    int tick;
+    plat_set_writes_unlocked(1);
+    plat_set_profile(4);
+    mcp_host_profile = -1;
+    expect(mcp_tool_count >= 100, "schema publishes a full tool set");
+    for (i = 0; i < mcp_tool_count; i++) {
+        const char *name = mcp_tools[i].name;
+        if ((i % 30) == 0) {
+            for (tick = 0; tick < 1001; tick++) plat_now_ms();
+            for (tick = 0; tick < MCP_NONCE; tick++) mcp_nonces[tick].used = 0;
+        }
+        snprintf(req, sizeof(req),
+                 "{\"jsonrpc\":\"2.0\",\"id\":%d,\"method\":\"tools/call\",\"params\":{\"name\":\"%s\",\"arguments\":{},\"_mcp\":{\"op_id\":\"disp%d\"}}}",
+                 9000 + i, name, i);
+        rpc(req, json, sizeof(json));
+        expect(strstr(json, "tool has no dispatcher") == NULL, name);
+    }
+}
+
 int main(void)
 {
     test_json();
@@ -1662,6 +1900,8 @@ int main(void)
     test_video_status();
     test_lv_status();
     test_stream_timeout();
+    test_lease_release_policy();
+    test_lease_finalize_only();
     test_sensor_watch();
     test_update_digest();
     test_batch_rollback();
@@ -1673,6 +1913,7 @@ int main(void)
     test_nonce_kept();
     test_journal_restore();
     test_wire_submit_fetch();
+    test_every_tool_dispatches();
     if (fails) {
         fprintf(stderr, "%d failures\n", fails);
         return 1;

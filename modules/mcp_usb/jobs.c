@@ -10,7 +10,9 @@ int mcp_menu_profile;
 int mcp_priv_confirm;
 int mcp_recording_owned;
 int mcp_video_stop_unknown;
+char mcp_video_pending_clip[80];
 int mcp_expired_lock;
+int mcp_lease_finalize_only;
 uint32_t mcp_event_seq;
 int mcp_capture_busy;
 uint32_t mcp_video_max_s;
@@ -55,6 +57,45 @@ int mcp_log_head;
 int mcp_log_count;
 int mcp_log_dropped;
 
+const char *mcp_common_unavailable(const char *tool)
+{
+    if (!tool || !tool[0]) return NULL;
+    if (strcmp(tool, "power_shutdown") == 0)
+        return "this firmware build has no validated software shutdown call";
+    if (strcmp(tool, "camera_mode_set") == 0)
+        return "photo/video selector has no software setter";
+    if (strcmp(tool, "ram_region_read") == 0 || strcmp(tool, "ram_region_write") == 0 || strcmp(tool, "ram_dump") == 0)
+        return "no bounded RAM map is linked into this build";
+    if (strcmp(tool, "ram_execute") == 0)
+        return "no validated execute trampoline for owned or firmware RAM";
+    if (strcmp(tool, "cpu_regs_read") == 0 || strcmp(tool, "cpu_regs_write") == 0 || strcmp(tool, "cpu_regs_execute") == 0)
+        return "CPU register access is not exposed over the PTP MCP path";
+    if (strcmp(tool, "sensor_regs_read") == 0 || strcmp(tool, "sensor_regs_write") == 0 || strcmp(tool, "sensor_regs_execute") == 0)
+        return "imaging/sensor MMIO map is not allowlisted; reads can hang the body";
+    if (strcmp(tool, "lens_stabilizer_set") == 0)
+        return "no validated image-stabilizer setter on this port";
+    if (strcmp(tool, "mirror_control") == 0)
+        return "no remote mirror-only primitive; use shutter_control or MLU paths when validated";
+    if (strcmp(tool, "ml_update_commit") == 0)
+        return "package install is not implemented";
+    if (strcmp(tool, "ml_update_rollback") == 0)
+        return "update rollback is not implemented";
+    if (strcmp(tool, "ml_settings_import") == 0)
+        return "ML settings import apply is not validated";
+    if (strcmp(tool, "ml_settings_load") == 0)
+        return "safe live reload of ML configuration is not proven";
+    if (strcmp(tool, "canon_settings_reset") == 0)
+        return "factory-safe defaults are not validated for reset";
+    if (strcmp(tool, "power_autosleep_set") == 0)
+        return "autosleep setter is not validated";
+    if (strcmp(tool, "power_standby") == 0 || strcmp(tool, "power_wake") == 0)
+        return "no verified power standby/wake primitive; PauseLiveView is not standby";
+    if (strcmp(tool, "artifact_info") == 0 || strcmp(tool, "artifact_download") == 0 ||
+        strcmp(tool, "artifact_upload") == 0 || strcmp(tool, "artifact_release") == 0)
+        return "artifact tools are host-owned";
+    return NULL;
+}
+
 void mcp_log(const char *msg)
 {
     int i = mcp_log_head;
@@ -85,9 +126,39 @@ void mcp_touch_lease(void)
     mcp_lease_last_ms = plat_now_ms();
 }
 
+void mcp_clear_capture_state(void)
+{
+    mcp_recording_owned = 0;
+    mcp_video_stop_unknown = 0;
+    mcp_video_pending_clip[0] = 0;
+    mcp_video_max_s = 0;
+    mcp_video_start_ms = 0;
+    mcp_capture_busy = 0;
+}
+
+void mcp_apply_deferred_expired_lock(void)
+{
+    if (!mcp_lease_finalize_only) return;
+    if ((mcp_recording_owned && plat_is_recording()) ||
+        mcp_video_pending_clip[0] || mcp_video_stop_unknown)
+        return;
+    mcp_lease_finalize_only = 0;
+    mcp_lease_active = 0;
+    mcp_expired_lock = 1;
+    mcp_priv_confirm = 0;
+    if (!plat_is_fake()) {
+        plat_set_writes_unlocked(0);
+        plat_set_profile(0);
+    }
+}
+
 void mcp_release_owned(void)
 {
     int i;
+    /* Do not stop an in-progress recording on lease teardown / HELLO / GOODBYE.
+     * Keep ownership and any max-duration pending clip for a later video_stop. */
+    int keep_recording = mcp_recording_owned && plat_is_recording();
+    int keep_pending = mcp_video_pending_clip[0] || mcp_video_stop_unknown;
     for (i = 0; i < MCP_HANDLES; i++) {
         if (mcp_handles[i].used) mcp_handle_release(&mcp_handles[i]);
     }
@@ -98,25 +169,57 @@ void mcp_release_owned(void)
         }
         memset(&mcp_rams[i], 0, sizeof(mcp_rams[i]));
     }
+    mcp_liveview_reset_owned();
+    if (keep_recording) {
+        mcp_capture_busy = 0;
+    } else if (keep_pending) {
+        mcp_recording_owned = 0;
+        mcp_video_max_s = 0;
+        mcp_video_start_ms = 0;
+        mcp_capture_busy = 0;
+    } else {
+        mcp_clear_capture_state();
+    }
     mcp_watch_active = 0;
     mcp_stream_active = 0;
+    if (mcp_keepawake_id[0]) plat_powersave(0);
     mcp_keepawake_until = 0;
+    mcp_keepawake_id[0] = 0;
 }
 
 void mcp_expire_lease(void)
 {
+    int needs_finalize;
+    if (mcp_lease_finalize_only) {
+        mcp_apply_deferred_expired_lock();
+        return;
+    }
     if (!mcp_lease_active) return;
-    if (plat_now_ms() - mcp_lease_last_ms > 60000) {
-        mcp_lease_active = 0;
+    if (plat_now_ms() - mcp_lease_last_ms <= 60000) return;
+
+    needs_finalize = (mcp_recording_owned && plat_is_recording()) ||
+                     mcp_video_pending_clip[0] || mcp_video_stop_unknown;
+    if (needs_finalize) {
+        /* Keep the lease alive so video_stop can still be submitted. Do not
+         * latch the write-lock until the recording/pending clip is cleared. */
         mcp_release_owned();
         mcp_grant_reset();
         memset(mcp_nonces, 0, sizeof(mcp_nonces));
-        mcp_expired_lock = 1;
         mcp_priv_confirm = 0;
-        if (!plat_is_fake()) {
-            plat_set_writes_unlocked(0);
-            plat_set_profile(0);
-        }
+        mcp_lease_finalize_only = 1;
+        mcp_touch_lease();
+        return;
+    }
+
+    mcp_lease_active = 0;
+    mcp_release_owned();
+    mcp_grant_reset();
+    memset(mcp_nonces, 0, sizeof(mcp_nonces));
+    mcp_expired_lock = 1;
+    mcp_priv_confirm = 0;
+    if (!plat_is_fake()) {
+        plat_set_writes_unlocked(0);
+        plat_set_profile(0);
     }
 }
 

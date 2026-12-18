@@ -68,6 +68,7 @@ void mcp_init(void)
 void mcp_reset(void)
 {
     int i;
+    mcp_release_owned();
     memset(mcp_rams, 0, sizeof(mcp_rams));
     memset(mcp_handles, 0, sizeof(mcp_handles));
     memset(mcp_jobs, 0, sizeof(mcp_jobs));
@@ -75,15 +76,10 @@ void mcp_reset(void)
     memset(mcp_events, 0, sizeof(mcp_events));
     memset(mcp_nonces, 0, sizeof(mcp_nonces));
     mcp_event_head = mcp_event_count = mcp_event_overflow = 0;
-    mcp_recording_owned = 0;
-    mcp_video_stop_unknown = 0;
-    mcp_video_max_s = 0;
     mcp_next_id = 1;
     mcp_state_revision = 1;
     mcp_lease_active = 0;
-    if (mcp_keepawake_id[0]) plat_powersave(0);
-    mcp_keepawake_until = 0;
-    mcp_keepawake_id[0] = 0;
+    mcp_lease_finalize_only = 0;
     mcp_watch_active = 0;
     mcp_stream_active = 0;
     mcp_update_used = 0;
@@ -143,9 +139,25 @@ void mcp_worker_housekeeping(void)
             plat_last_clip(clip, (int)sizeof(clip));
             mcp_video_max_s = 0;
             mcp_recording_owned = 0;
-            mcp_video_stop_unknown = clip[0] == '/' ? 0 : 1;
-            mcp_event_push(7, mcp_video_stop_unknown ? "max_duration_unfinalized" : "max_duration");
-        } else mcp_event_push(7, "max_duration");
+            mcp_video_pending_clip[0] = 0;
+            if (clip[0] == '/') {
+                int n = 0;
+                while (clip[n] && n + 1 < (int)sizeof(mcp_video_pending_clip)) {
+                    mcp_video_pending_clip[n] = clip[n];
+                    n++;
+                }
+                mcp_video_pending_clip[n] = 0;
+                mcp_video_stop_unknown = 0;
+                mcp_event_push(7, mcp_video_pending_clip);
+            } else {
+                mcp_video_stop_unknown = 1;
+                mcp_event_push(7, "max_duration_unfinalized");
+            }
+        } else {
+            /* Latch the limit so housekeeping does not spam stop attempts. */
+            mcp_video_max_s = 0;
+            mcp_event_push(7, "max_duration_stop_failed");
+        }
     }
     mcp_expire_keepawake();
     if (mcp_watch_active && mcp_watch_until_ms && plat_now_ms() > mcp_watch_until_ms) {
@@ -233,6 +245,10 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
         plat_identity(model, sizeof(model), serial, sizeof(serial), fw, sizeof(fw),
                       mlver, sizeof(mlver), build, sizeof(build), boot, sizeof(boot));
         mcp_release_owned();
+        /* Keep finalize-only when a recording/pending/unknown clip survives release. */
+        mcp_lease_finalize_only =
+            ((mcp_recording_owned && plat_is_recording()) ||
+             mcp_video_pending_clip[0] || mcp_video_stop_unknown) ? 1 : 0;
         mcp_host_profile = -1;
         mcp_host_signed_profile = -1;
         mcp_priv_confirm = 0;
@@ -481,12 +497,17 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
             return -1;
         }
         if (h->kind == 4 || h->kind == 5) {
+            uint8_t *bytes = mcp_handle_bytes(h);
+            if (!bytes) {
+                *rc = PTP_RC_ERROR;
+                return -1;
+            }
             if (offset > h->size || length > h->size - offset) {
                 *rc = PTP_RC_PARAM;
                 return -1;
             }
             if (length > h->size - offset) length = h->size - offset;
-            memcpy(out, h->stage + offset, length);
+            memcpy(out, bytes + offset, length);
             *out_len = length;
             return 0;
         }
@@ -526,9 +547,17 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
             {
                 int is_dir = 0;
                 uint32_t now_size = 0, now_mtime = 0, now_attr = 0;
+                char now_etag[48];
                 if (plat_fs_stat(h->path, &is_dir, &now_size, &now_mtime, &now_attr) < 0 || now_size != h->size) {
                     *rc = PTP_RC_ERROR;
                     return -1;
+                }
+                if (h->expected_etag[0]) {
+                    mcp_etag_of_path(h->path, now_etag, (int)sizeof(now_etag));
+                    if (!now_etag[0] || strcmp(now_etag, h->expected_etag) != 0) {
+                        *rc = PTP_RC_ERROR;
+                        return -1;
+                    }
                 }
             }
             if (plat_fs_read(h->path, h->offset + offset, out, length, &got) < 0) {
@@ -593,17 +622,28 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
         return 0;
     }
     if (sub == MCP_SUB_GOODBYE) {
-        mcp_lease_active = 0;
+        int needs_finalize;
         mcp_grant_reset();
         mcp_release_owned();
+        needs_finalize = (mcp_recording_owned && plat_is_recording()) ||
+                         mcp_video_pending_clip[0] || mcp_video_stop_unknown;
         memset(mcp_nonces, 0, sizeof(mcp_nonces));
         memset(mcp_slots, 0, sizeof(mcp_slots));
         memset(mcp_jobs, 0, sizeof(mcp_jobs));
         mcp_used_n = 0;
-        plat_set_profile(0);
         mcp_host_profile = -1;
         mcp_host_signed_profile = -1;
         mcp_priv_confirm = 0;
+        if (needs_finalize) {
+            /* Same as idle expiry: keep lease for video_stop; do not open a full lease. */
+            mcp_lease_finalize_only = 1;
+            mcp_lease_active = 1;
+            mcp_touch_lease();
+            return 0;
+        }
+        mcp_lease_active = 0;
+        mcp_lease_finalize_only = 0;
+        plat_set_profile(0);
         if (!plat_is_fake()) plat_set_writes_unlocked(0);
         return 0;
     }

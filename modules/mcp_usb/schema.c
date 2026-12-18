@@ -39,11 +39,16 @@ int mcp_dispatch_tool(const char *name, const jobject *args, const char *raw_arg
     if (starts_with(name, "fs_")) return mcp_svc_fs(name, args, result, err);
     if (starts_with(name, "canon_"))
         return mcp_svc_canon(name, args, result, err);
-    if (starts_with(name, "photo_") || starts_with(name, "focus_") || starts_with(name, "video_"))
+    if (starts_with(name, "photo_") || starts_with(name, "focus_") || starts_with(name, "video_") ||
+        strcmp(name, "shutter_control") == 0 || strcmp(name, "mirror_control") == 0 ||
+        strcmp(name, "lens_stabilizer_set") == 0)
         return mcp_svc_capture(name, args, result, err);
     if (starts_with(name, "liveview_") || strcmp(name, "raw_snapshot") == 0)
         return mcp_svc_liveview(name, args, result, err);
-    if (starts_with(name, "ram_")) return mcp_svc_ram(name, args, result, err);
+    if (starts_with(name, "ram_") || starts_with(name, "cpu_regs_") || starts_with(name, "sensor_regs_"))
+        return mcp_svc_ram(name, args, result, err);
+    if (strcmp(name, "sidechannel_info") == 0)
+        return mcp_svc_diag(name, args, result, err);
     if (starts_with(name, "sensors_")) return mcp_svc_sensors(name, args, result, err);
     if (starts_with(name, "ml_settings_")) return mcp_svc_ml_config(name, args, result, err);
     if (starts_with(name, "ml_core_") || starts_with(name, "ml_module") || starts_with(name, "ml_update_"))
