@@ -1,4 +1,4 @@
-/* From mlv_lite: cc -std=c99 tests/fhd_aids.c -o ./fhd_aids && ./fhd_aids */
+/* From mlv_lite: cc -std=c99 tests/fhd_aids.c -o /tmp/fhd_aids && /tmp/fhd_aids */
 #include <assert.h>
 #include "../fhd_meter.h"
 #include "../fhd_settings.h"

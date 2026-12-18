@@ -2,34 +2,11 @@
 #include "../fhd_lj_verify.h"
 
 static uint16_t slot[LJ_CAPTURE_BYTES/2];
-static void put_bits(uint8_t *scan, unsigned *bit, unsigned code, unsigned length)
-{
-    while (length--)
-    {
-        scan[*bit / 8] |= ((code >> length) & 1u) << (7 - *bit % 8);
-        ++*bit;
-    }
-}
-
 int main(void)
 {
     /* SOF14, Canon pair, predictor 1 and a constant 1023 scan. */
-    uint8_t p[110]={[86]=0xff,0xda,0,10,2,1,0,2,16,1,0,0};
-    uint8_t scan[11] = {0};
-    unsigned bit = 0, pos = 98;
-    for (unsigned component = 0; component < 2; ++component)
-    {
-        put_bits(scan, &bit, 0x1fe, 9);
-        put_bits(scan, &bit, 1022, 13);
-    }
-    for (unsigned pixel = 0; pixel < 8; ++pixel) put_bits(scan, &bit, 0x1c, 5);
-    put_bits(scan, &bit, 0xe, 4);
-    for (unsigned i = 0; i < sizeof(scan); ++i)
-    {
-        p[pos++] = scan[i];
-        if (scan[i] == 0xff) p[pos++] = 0;
-    }
-    assert(pos == sizeof(p));
+    uint8_t p[110]={[86]=0xff,0xda,0,10,2,1,0,2,16,1,0,0,
+                     0xff,0,0x0f,0xfb,0xfc,0x3f,0xee,0x73,0x9c,0xe7,0x39,0xce};
     uint16_t first=3000<<2;
     assert(lj_white_mismatch(p,sizeof p,10,&first));
     assert(!lj_white_mismatch(p,sizeof p-1,10,&first));

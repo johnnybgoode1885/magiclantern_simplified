@@ -7,31 +7,17 @@
  * frame. On 5D4 sample a held slot instead, before the encoder owns it
  * and after Stop. First pixel of each RAW14 group is word[0] >> 2. */
 /* Canon combined DHT, 14-bit SOF, predictor 1. The first pair
- * at 1023 followed by zero residuals produces a predictable prefix. A fully white JPEG cannot represent an unclipped first
+ * at 1023 with zero residuals following starts with these stuffed
+ * bytes. A fully white JPEG cannot represent an unclipped first
  * source pixel. Only inspect the pinned RAW14 word for candidates. */
 static inline int lj_white_mismatch(const volatile uint8_t *p, uint32_t size,
                                     unsigned bits, const volatile uint16_t *first)
 {
     if (bits!=10 || size<110 || p[86]!=0xff || p[87]!=0xda ||
         p[88]!=0 || p[89]!=10 || p[95]!=1) return 0;
-    /* Canon's category 13 code is 0x1fe (9 bits), for an initial
-     * difference of 1023 - 8192 in each component. Category zero is
-     * 0x1c (5 bits). Generate the prefix without a captured JPEG. */
-    const unsigned delta = (1u << 13) - 1u + 1023u - 8192u;
-    const unsigned initial = (0x1feu << 13) | delta;
-    unsigned index = 98;
-    for (unsigned i = 0; i < 88; i += 8)
-    {
-        unsigned byte = 0;
-        for (unsigned j = i; j < i + 8; j++)
-        {
-            unsigned bit = j < 44 ? (initial >> (21 - j % 22)) & 1u
-                                  : (0x1cu >> (4 - (j - 44) % 5)) & 1u;
-            byte = (byte << 1) | bit;
-        }
-        if (index >= size || p[index++] != byte) return 0;
-        if (byte == 0xff && (index >= size || p[index++] != 0)) return 0;
-    }
+    static const uint8_t white[]={0xff,0,0x0f,0xfb,0xfc,0x3f,0xee,0x73,0x9c,0xe7,0x39,0xce};
+    for (unsigned i=0;i<sizeof(white);i++)
+        if (p[98+i]!=white[i]) return 0;
     return ((*first>>2)+8)/16 < 1023;
 }
 

@@ -1,17 +1,4 @@
 #ifndef FHD_LJ_HUFFMAN_H
-/* Compare the actual DHT with the camera's own first bank. */
-#define LJ_STOCK_DHT ((const uint32_t *)0xfeb1a448u)
-
-/* Measured total bit cost per residual category (prefix plus amplitude).
- * The host estimator needs neither the codewords nor their symbol order. */
-static inline unsigned lj_stock_cost(const unsigned hist[15])
-{
-    static const uint8_t bits[15] = { 5, 7, 7, 7, 7, 8, 8, 10, 11, 13, 15, 19, 19, 22, 24 };
-    unsigned cost = 0;
-    for (unsigned i = 0; i < 15; ++i) cost += bits[i] * hist[i];
-    return cost;
-}
-
 #define FHD_LJ_HUFFMAN_H
 
 #include <stdint.h>
@@ -45,6 +32,8 @@ static inline int lj_other_table(int format)
 {
     switch (format)
     {
+        case LJ_CANON14: return LJ_FIT14;
+        case LJ_FIT14:   return LJ_CANON14;
         case LJ_CANON12: return LJ_NAVY12;
         case LJ_NAVY12:  return LJ_CANON12;
         default: return format;
@@ -55,6 +44,19 @@ static inline unsigned lj_depth(int format)
 {
     return format == LJ_NAVY10 || format == LJ_CANON10 ? 10 :
            format == LJ_NAVY12 || format == LJ_CANON12 ? 12 : 14;
+}
+
+/* Compare the actual DHT with the camera's own first bank. */
+#define LJ_STOCK_DHT ((const uint32_t *)0xfeb1a448u)
+
+/* Measured total bit cost per residual category (prefix plus amplitude).
+ * The host estimator needs neither the codewords nor their symbol order. */
+static inline unsigned lj_stock_cost(const unsigned hist[15])
+{
+    static const uint8_t bits[15] = { 5, 7, 7, 7, 7, 8, 8, 10, 11, 13, 15, 19, 19, 22, 24 };
+    unsigned cost = 0;
+    for (unsigned i = 0; i < 15; ++i) cost += bits[i] * hist[i];
+    return cost;
 }
 
 /* Navy's 7D2 LJ92 tables (navy-huffman-tables, GPL-2.0).
@@ -68,8 +70,18 @@ static const uint32_t lj_navy10[8] = {
     0x03020100, 0x07060504, 0x0d0a0908, 0x000e0c0b
 };
 
+/* Trained on 5D4 RAW14 predictor-1 differences with eos-m10-raw
+ * 94e2eff tools/m10huff.py (ssss_hist shift=0, add 30000
+ * counts per category before table() to limit rare code lengths). Both components
+ * use this same codebook. Keep Canon levels and precision. */
+static const uint32_t lj_fit14[8] = {
+    0x01040100, 0x00010503, 0x00000000, 0x00000000,
+    0x03050400, 0x01080706, 0x0b0a0902, 0x000d0e0c
+};
+
 static inline const uint32_t *lj_custom_table(int format)
 {
+    if (format == LJ_FIT14) return lj_fit14;
     return format == LJ_NAVY12 ? lj_navy12 : format == LJ_NAVY10 ? lj_navy10 : 0;
 }
 

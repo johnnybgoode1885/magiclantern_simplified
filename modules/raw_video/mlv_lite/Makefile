@@ -3,6 +3,7 @@ MODULE_NAME = mlv_lite
 MODULE_OBJS = $(BUILD_DIR)/mlv_lite.o \
               $(BUILD_DIR)/mlv.o \
               $(BUILD_DIR)/lossless.o \
+              $(BUILD_DIR)/jp_recorder.o \
               $(BUILD_DIR)/mlv_lite_5d4.o
 TOP_DIR = ../../..
 
