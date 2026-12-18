@@ -36,8 +36,8 @@ static inline int lj_select_table(const volatile uint16_t *base, const struct lj
 {
     *stock = *alternative = 0;
     unsigned depth = lj_depth(format);
-    if (depth != 12) return lj_record_format(format);
-    int canon = LJ_CANON12;
+    if (!format || depth == 10) return format;
+    int canon = depth == 14 ? LJ_CANON14 : LJ_CANON12;
     if (!base || !window || window->width < 128 || window->height < 64 ||
         window->x % 8 || window->x + window->width > LJ_CAPTURE_W ||
         window->y + window->height > LJ_CAPTURE_H) return canon;

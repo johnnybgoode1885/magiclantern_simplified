@@ -39,7 +39,7 @@ int main(void)
                 hist[category]++;
             }
         }
-        const uint32_t *alt=bits==14?lj_canon:bits==12?lj_navy12:lj_navy10;
+        const uint32_t *alt=bits==14?lj_fit14:bits==12?lj_navy12:lj_navy10;
         printf("%s %d %u %u\n",patterns[p],bits,bits==10?0:cost(lj_canon,hist),cost(alt,hist));
     }
 }

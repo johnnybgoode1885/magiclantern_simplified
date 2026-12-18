@@ -13,8 +13,8 @@ static void sampling(void)
     assert(lj_sample_level(2002,0)==2002);
     assert(lj_select_table(NULL,lj_windows,LJ_FIT14,&stock,&alt)==LJ_CANON14);
     assert(!stock && !alt);
-    assert(lj_select_table(frame,lj_windows,LJ_NAVY10,&stock,&alt)==LJ_CANON10);
-    assert(lj_select_table(frame,lj_windows,LJ_CANON14,&stock,&alt)==LJ_CANON14);
+    assert(lj_select_table(frame,lj_windows,LJ_NAVY10,&stock,&alt)==LJ_NAVY10);
+    assert(lj_select_table(frame,lj_windows,LJ_CANON14,&stock,&alt)==LJ_FIT14);
     assert(lj_select_table(frame,lj_windows,LJ_CANON12,&stock,&alt)==LJ_NAVY12);
     /* Both deltas 4, then both 32. Exercise all four packed samples
      * across nonzero word boundaries and every supported crop. */
@@ -25,11 +25,11 @@ static void sampling(void)
             for (int k=0;k<4;k++) frame[i+k]=packed>>(48-16*k);
         }
         unsigned hist[15]={0};
-        hist[shift-1]=2048;
+        hist[shift+1]=2048;
         for (unsigned i=0;i<LJ_WINDOW_COUNT;i++) {
-            int choice=lj_select_table(frame,&lj_windows[i],LJ_CANON12,&stock,&alt);
-            assert(stock==lj_table_bits(hist,lj_canon) && alt==lj_table_bits(hist,lj_navy12));
-            assert(choice==(alt * 100 < stock * 97 ? LJ_NAVY12 : LJ_CANON12));
+            int choice=lj_select_table(frame,&lj_windows[i],LJ_CANON14,&stock,&alt);
+            assert(stock==lj_table_bits(hist,lj_canon) && alt==lj_table_bits(hist,lj_fit14));
+            assert(choice==(shift==2 ? LJ_FIT14 : LJ_CANON14));
         }
     }
     assert(budget_pressure(12,5,6)==1 && budget_pressure(12,6,6)==1);
@@ -59,13 +59,14 @@ int main(void)
     assert(lj_depth(1) == 14 && lj_depth(2) == 12);
     assert(lj_depth(3) == 12 && lj_custom_table(3) == lj_navy12);
     assert(lj_depth(4) == 10 && lj_custom_table(4) == lj_navy10);
-    assert(lj_depth(5) == 14 && !lj_custom_table(5));
+    assert(lj_depth(5) == 14 && lj_custom_table(5) == lj_fit14);
+    assert(bank_crc(lj_fit14) == 0x080da8ab);
     for (int mode=0; mode<LJ_FORMAT_COUNT; ++mode)
     {
         int other = lj_other_table(mode);
         assert(lj_depth(other) == lj_depth(mode));
         assert(lj_other_table(other) == mode);
-        assert((other == mode) == (mode != LJ_CANON12 && mode != LJ_NAVY12));
+        assert((other == mode) == (mode == LJ_PLAIN || mode == LJ_NAVY10 || mode == LJ_CANON10));
         if (mode != other) assert(!!lj_custom_table(mode) != !!lj_custom_table(other));
     }
     assert(lj_depth(LJ_CANON10)==10);
@@ -86,7 +87,7 @@ int main(void)
     uint32_t banks[32];
     memset(banks, 0xa5, sizeof(banks));
     assert(lj_write_banks(banks, lj_canon));
-    for (int mode = 3; mode <= LJ_NAVY10; mode++)
+    for (int mode = 3; mode <= LJ_FIT14; mode++)
     {
         const uint32_t *t = lj_custom_table(mode);
         assert(lj_banks_match(banks, lj_canon));

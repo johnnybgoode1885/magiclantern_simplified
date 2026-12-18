@@ -38,6 +38,7 @@
 #include <exmem.h>
 #include <bmp.h>
 #include "mlv_lite_5d4.h"
+#include "jp_recorder.h"
 #include "fhd_ring.h"
 #include "../mlv_rec/mlv.h"
 
@@ -1934,6 +1935,7 @@ static void lj_lv_auto_restart(int now)
 }
 
 #include "recorder_restart.h"
+#include "jp_dispatch.h"
 
 /* The recorder task owns standby. Never start DMA, allocate shooting
  * buffers or cycle Live View here. After a take we still stop channel 8
@@ -1988,6 +1990,7 @@ static void raw4k_task(void)
 {
     while (task_running)
     {
+        if (jp_dispatch()) continue;
         if (fhd_retiring)
         {
             /* No timeout is permission to free a DMA target. Reap a late
