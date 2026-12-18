@@ -1,0 +1,15 @@
+#define AREA 1
+#define FORMAT 1
+#define SOUND 1
+#define METER 0
+#define PRE 0
+#define WRITE_POLICY 1
+#define EXTRA_RAW_BUFFER 4
+#define RAW_STANDBY 0
+#define WARM 1
+#define ARM_AT 0
+#define STOP_AT 460
+#define TIMER 4
+#define DIAG 0
+#define TRIGGER 0
+#define LOSS 0

@@ -1,0 +1,17 @@
+#define RES 3
+#define HALF 0
+#define AREA 0
+#define FORMAT 0
+#define SOUND 0
+#define METER 13
+#define PRE 0
+#define WRITE_POLICY 1
+#define EXTRA_RAW_BUFFER 0
+#define RAW_STANDBY 0
+#define WARM 0
+#define ARM_AT 0
+#define STOP_AT 12
+#define TIMER 0
+#define DIAG 0
+#define TRIGGER 0
+#define LOSS 0
