@@ -39,7 +39,7 @@ defers recovery during recording, paused LV and loss of the display path.
 Validation
 ----------
 
-Run `cc -O2 tests/preview.c -o ./filmlook-preview && ./filmlook-preview`
+Run `cc -O2 tests/preview.c -o /tmp/filmlook-preview && /tmp/filmlook-preview`
 from the filmlook module directory for a synthetic worker test. It checks mode gating,
 one submission across 1,000 unchanged frames, two-frame delays at 40,
 100 and 300 ms per frame, late and cancelled updates, shortcut pairing,
@@ -56,10 +56,10 @@ frames and gaps over equal intervals. Check framing and restored color.
 Run from the module directory.
 
 ```sh
-cc -O2 -Wall -Wextra -Werror tests/halation.c -o ./filmlook-halo
-./filmlook-halo
-arm-none-eabi-gcc -O2 -mcpu=cortex-a9 -marm -ffreestanding -nostdlib -DARM_REPLAY -Wl,-e,_start tests/halation.c -o ./filmlook-halo-arm -lgcc
-qemu-arm ./filmlook-halo-arm
+cc -O2 -Wall -Wextra -Werror tests/halation.c -o /tmp/filmlook-halo
+/tmp/filmlook-halo
+arm-none-eabi-gcc -O2 -mcpu=cortex-a9 -marm -ffreestanding -nostdlib -DARM_REPLAY -Wl,-e,_start tests/halation.c -o /tmp/filmlook-halo-arm -lgcc
+qemu-arm /tmp/filmlook-halo-arm
 ```
 
 Synthetic UYVY and RGBA surfaces exercise the actual filter and cleanup

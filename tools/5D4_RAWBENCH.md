@@ -8,7 +8,7 @@ benchmark checks and writes `platform/5D4.133/build/rawbench.json`.
 
 ```sh
 python3 -B platform/5D4.133/check_recording.py
-python3 -B platform/5D4.133/check_rawbench.py ./host.json
+python3 -B platform/5D4.133/check_rawbench.py /tmp/host.json
 python3 -B tools/rawbench.py simulate --mib 128 --mbps 80
 python3 -B tools/rawbench.py simulate --mlv take.MLV --mib 128 --mbps 85 --pause 5:500 --pause 30:1000
 python3 -B tools/rawbench.py report RAW4K.LOG > take.json

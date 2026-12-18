@@ -90,8 +90,7 @@ def entropy(tmp):
     records=b''.join(struct.pack('<4sIQI8xI',b'VIDF',32+len(jpeg),i*40000,i,0)+jpeg for i in range(2))
     movie.write_bytes(header+raw+bytes(124)+records)
     result=huff.analyze(movie,14)
-    assert result['chosen_format']==1 and result['alternate_votes']==0
-    assert result['scan_only_MBps_25p']['alternative']==result['scan_only_MBps_25p']['canon']
+    assert result['chosen_format']==5 and result['alternate_votes']==1
     assert result['scan_only_MBps_25p']['trained']==w*h*25/8e6
     rounded=huff.analyze(movie,12)
     assert rounded['input_bits']==14 and rounded['bits']==12

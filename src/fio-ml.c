@@ -740,7 +740,12 @@ int FIO_CopyFile(const char * src, const char * dst)
 
     const int bufsize = MIN(FIO_GetFileSize_direct(src), 128*1024);
     void* buf = fio_malloc(bufsize);
-    if (!buf) return -1;
+    if (!buf)
+    {
+        FIO_CloseFile(f);
+        FIO_CloseFile(g);
+        return -1;
+    }
 
     int err = 0;
     int r = 0;

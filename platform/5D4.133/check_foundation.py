@@ -159,7 +159,7 @@ def thumb_target(rom, pc):
     return pc + 4 + ((displacement ^ sign) - sign)
 
 
-def check_review_evidence(entries, rom, ram, index, copies, window):
+def check_review_evidence(entries, rom, ram, index, copies):
     # A saved callback is independent evidence of its Thumb bit. For ordinary
     # BL targets a RAM function pointer is neither expected nor required.
     registrations = {'lv_90fps_off_eventproc':0x7e30, 'lv_90fps_on_eventproc':0x7e28,
@@ -191,7 +191,7 @@ def check_review_evidence(entries, rom, ram, index, copies, window):
                 offset = pc-BASE
                 require(kind in ('named','literal','veneer'), f'{name} unknown reference')
                 if kind == 'veneer':
-                    require(window(offset, 4), f'{name} ARM LDR pc veneer')
+                    require(word(rom,offset)==0xe51ff004, f'{name} ARM LDR pc veneer')
                     offset += 4
                 if kind == 'named':
                     label = name.removesuffix('_eventproc').encode()
@@ -379,10 +379,10 @@ def window(rom, offset):
     return hashlib.sha256(rom[offset:offset+32]).hexdigest()[:24]
 
 
-def check_command(rom, window, name, code, delta):
+def check_command(rom, name, code, delta):
     # FE29098A TBH [pc,r4,lsl #1]. Decode the case's ADR r2,log_string.
     base = 0x29098e
-    require(0 <= code < 210 and window(base-4, 4), 'GUI command table')
+    require(0 <= code < 210 and struct.unpack_from('<HH',rom,base-4) == (0xe8d0 | 15, 0xf010 | 4), 'GUI command table')
     case = base + 2*struct.unpack_from('<H',rom,base+2*code)[0]
     adr = case + delta
     op = struct.unpack_from('<H',rom,adr)[0]
@@ -391,19 +391,19 @@ def check_command(rom, window, name, code, delta):
             f'GUI event {code} does not dispatch {name}')
 
 
-def check_switches(rom, window, header):
+def check_switches(rom, header):
     for name, delta in [('PRESS_BUTTON_SOMETHING',6),('LOCK_OFF',14),
                         ('OPEN_SLOT_COVER',14),('START_AS_CHECK',14)]:
         label = 'GUICMD_'+name
-        check_command(rom, window, label+('(0x%x)' if delta==6 else ''), define(header,'GMT_'+label),delta)
-    check_command(rom, window, 'GUICMD_MADE_QR_MWB(0x%x)', 78, 14)
+        check_command(rom, label+('(0x%x)' if delta==6 else ''), define(header,'GMT_'+label),delta)
+    check_command(rom, 'GUICMD_MADE_QR_MWB(0x%x)', 78, 14)
     for name in ('BGMT_PRESS_HALFSHUTTER','BGMT_UNPRESS_HALFSHUTTER'):
         require(re.search(r'^#define\s+'+name+r'\s+\(-[0-9]+\)$',header.read_text(),re.M),
                 f'{name} must remain internal')
 
     # bindReceiveSwitch uses TBB on the MPU switch, then on joystick state.
     base = 0x10a1e6
-    require(window(base-4, 4), 'switch TBB')
+    require(window(rom,base-4) == 'c013055bbaa99f8cb255e4ec', 'switch TBB')
     def event(name, offset):
         value = define(header, 'BGMT_'+name)
         require(value < 256 and struct.unpack_from('<H',rom,offset)[0] == 0x2400+value,
@@ -423,10 +423,10 @@ def check_switches(rom, window, header):
             require(branch & 0xf800 == 0xe000, name)
             start += 4 + ((branch & 0x7ff) ^ 0x400)*2 - 0x800
         if switch in (8,12):
-            require(window(start, 4), f'{name} press/release branch')
+            require(window(rom,start) == {8: '98cf232f0ad27004a4b023cf', 12: 'a05c2b80928469fc5c35edb8'}[switch], f'{name} press/release branch')
         event(name, start+offset)
     joy = base + 2*rom[base+11] + 8
-    require(window(joy-8, 8), 'joystick TBB')
+    require(window(rom,joy-8) == '2e189a2d0c76481301987d7d', 'joystick TBB')
     directions = 'UP UP_RIGHT UP_LEFT RIGHT LEFT DOWN_RIGHT DOWN_LEFT DOWN'.split()
     for state, name in enumerate(['UNPRESS_UDLR','JOY_CENTER'] + ['PRESS_'+d for d in directions]):
         event(name, joy+2*rom[joy+state])
@@ -434,82 +434,82 @@ def check_switches(rom, window, header):
             'no independently identified Picture Style switch')
 
 
-def check_interfaces(rom, ram, entries, window):
+def check_interfaces(rom, ram, entries):
     for caller in (0xfe772ed4, 0xfe77c1c8, 0xfe7b1366):
-        require(window(caller-BASE-2, 2) and
+        require(struct.unpack_from('<H',rom,caller-BASE-2)[0] == 0x2000 and
                 thumb_target(rom, caller) == 0xfe4b81cc, 'zero reboot argument')
     require(thumb_target(rom, 0xfe4b81e0) == 0xfe4a5262, 'reboot property dispatch')
-    check_switches(rom, window, PORT/'gui.h')
+    check_switches(rom, PORT/'gui.h')
     # Validate instruction sequences as well as their PC-relative data.
-    for offset, length, label in [
-            (0x4b81cc,26,'reboot word and length'),
-            (0x4b8364,4,'PROP_REBOOT literal'),
-            (0x270d00,8,'reboot handler'),
-            (0x1718ee,10,'GUI_Control saves r0-r2'),
-            (0x171906,14,'enqueue type zero'),
-            (0x1716e4,8,'type, param, object, arg'),
-            (0x1716f0,22,'cursor modulo 1025'),
-            (0x17170a,12,'16-byte event store and queue'),
-            (0x17174c,6,'copy seven dispatch pointers'),
-            (0x171756,4,'EndGuiInit'),
-            (0x171762,16,'GUI receive and decrement'),
-            (0x171788,10,'dispatch via event type'),
-            (0x171d6c,12,'dispatch three button fields'),
-            (0x365b50,14,'assert target in r3'),
-            (0xde166,14,'assert takes r0-r2'),
-            (0xde1d0,10,'first assert word'),
-            (0x4c4646,18,'DIALOG five words and result'),
-            (0x493aee,16,'aligned seek offset and stacked origin'),
-            (0x493adc,18,'sign-extended seek offset'),
-            (0x2743ce,20,'ADC start stack blocks'),
-            (0x27519e,20,'DAC start stack blocks'),
-            (0x44a44a,20,'DAC 212-byte stack block'),
-            (0x293102,10,'MPU buffer, first byte and discarded result'),
-            (0xf2db98,8,'BTCM init task inputs'),
-            (0x4cbeec,12,'register bank index in r2'),
-            (0x64f742,12,'dialog handler and context'),
-            (0x31a47c,4,'PTP packet base'),
-            (0x31a52a,24,'PTP six stack words and r0-r3'),
-            (0x43ddf2,14,'PTP send response slot and handle'),
-            (0x4a8190,12,'timer arguments'),
-            (0x4a81ae,8,'timer callback and overrun status'),
-            (0x32f51a,10,'HP timer arguments'),
-            (0x32f554,16,'HP overrun dispatch'),
-            (0x32f56a,14,'next tick context from stack'),
-            (0x32f5a8,8,'expired tick dispatch'),
-            (0x32f5ba,14,'next tick status'),
-            (0x4405d4,4,'PTP add status'),
-            (0x440606,4,'PTP remove status'),
-            (0x440648,12,'PTP find status and output'),
-            (0x4a5262,14,'property id, buffer, size'),
-            (0x494338,14,'rename paths'),
-            (0xf2c14a,22,'transition fifth word on stack'),
-            (0xf2c18c,18,'matrix call and result test'),
-            (0xa42d0,6,'connect returns ComMgr USB state'),
-            (0x55e62e,8,'Mem1ToRaw callback slot'),
-            (0x55e6be,18,'Mem1ToRaw forwards two words')]:
-        require(window(offset, length), label)
+    for offset, code, label in [
+            (0x4b81cc,'2de4a32decbd573ae1acce89','reboot word and length'),
+            (0x4b8364,'09c56be1a0c2a071953962f7','PROP_REBOOT literal'),
+            (0x270d00,'be0ff0222923a3e2c02911b5','reboot handler'),
+            (0x1718ee,'067cfc9f922f2213c12494d4','GUI_Control saves r0-r2'),
+            (0x171906,'10deb5c117b6a92a24d04b23','enqueue type zero'),
+            (0x1716e4,'05d47ab0ccc72baa0a5f7309','type, param, object, arg'),
+            (0x1716f0,'041bcca876647935ceb303e3','cursor modulo 1025'),
+            (0x17170a,'be9abbcdbfc30a90e3764af5','16-byte event store and queue'),
+            (0x17174c,'5caeabb16325f7605b54b3be','copy seven dispatch pointers'),
+            (0x171756,'3b3554ba229bedd1690aea24','EndGuiInit'),
+            (0x171762,'2bc766de64b88d52685b7c0a','GUI receive and decrement'),
+            (0x171788,'bd55249872e87df4106782b9','dispatch via event type'),
+            (0x171d6c,'a93ae3f1db8ac2cc73e59fb7','dispatch three button fields'),
+            (0x365b50,'2f15efa5efed0cc74179cb8b','assert target in r3'),
+            (0xde166,'600d45614688e1ca7360a4a0','assert takes r0-r2'),
+            (0xde1d0,'e89e8522d8cd232662ca8954','first assert word'),
+            (0x4c4646,'6e634e7406c0db3653a113cd','DIALOG five words and result'),
+            (0x493aee,'a3cc17ee4dc28e3b8b33f376','aligned seek offset and stacked origin'),
+            (0x493adc,'5f526880adc6daa7df4ea51b','sign-extended seek offset'),
+            (0x2743ce,'5dd6857f78875ddd7cf91d56','ADC start stack blocks'),
+            (0x27519e,'98f1de2e765b41c19d3a2371','DAC start stack blocks'),
+            (0x44a44a,'23a4a3c2039515ccff8a3d6e','DAC 212-byte stack block'),
+            (0x293102,'f92da3881aea7c634ab91340','MPU buffer, first byte and discarded result'),
+            (0xf2db98,'7195bb0d820fa162eae01806','BTCM init task inputs'),
+            (0x4cbeec,'5a4b9b45894c19b8dc1e2d9c','register bank index in r2'),
+            (0x64f742,'df09a105577c0679d49f694d','dialog handler and context'),
+            (0x31a47c,'2ab410cefa1b231f603f360d','PTP packet base'),
+            (0x31a52a,'7b8634d4eadc24e4f4c375bd','PTP six stack words and r0-r3'),
+            (0x43ddf2,'eeee90c4b1123409c1a3354e','PTP send response slot and handle'),
+            (0x4a8190,'2f3bbf6a27a2f789a0c0be0d','timer arguments'),
+            (0x4a81ae,'2ab22d12bd5595c26e261529','timer callback and overrun status'),
+            (0x32f51a,'42e3632fd1f7780d240d7ebd','HP timer arguments'),
+            (0x32f554,'bee64ca93f054048dd5daa4b','HP overrun dispatch'),
+            (0x32f56a,'a5b89788d6a1474ab6cc6f15','next tick context from stack'),
+            (0x32f5a8,'cc414c2bad35f6e22672d19d','expired tick dispatch'),
+            (0x32f5ba,'6a59db35bc0b2a20e3242ce7','next tick status'),
+            (0x4405d4,'8dfea137d091a9247764b684','PTP add status'),
+            (0x440606,'a43e5bbcf9d981e36a248643','PTP remove status'),
+            (0x440648,'4967aabc01e99bbdf9a065c4','PTP find status and output'),
+            (0x4a5262,'9ac5ae52966b7c549704f39c','property id, buffer, size'),
+            (0x494338,'6465ac2d80430bc245f461c8','rename paths'),
+            (0xf2c14a,'597cb8cdc252030101efc318','transition fifth word on stack'),
+            (0xf2c18c,'78a9931e5a16c8b0add5d76c','matrix call and result test'),
+            (0xa42d0,'a305a5b5f80fedd81ed83975','connect returns ComMgr USB state'),
+            (0x55e62e,'ed20381151e2b57db8215098','Mem1ToRaw callback slot'),
+            (0x55e6be,'b27aa3a43dd93803cdec1b8f','Mem1ToRaw forwards two words')]:
+        require(window(rom,offset) == code, label)
 
     prop = ROOT/'src/property.h'
     require(define(prop,'PROP_REMOTE_SW1') == word(rom,0x4aef84) and
             define(prop,'PROP_REMOTE_SW2') == word(rom,0x4aef84)+1 and
-            window(0x4aeba2, 10) and
-            window(0x4aebbe, 12),
+            window(rom,0x4aeba2) == '6a94b4083be76c06ec1c2b3c' and
+            window(rom,0x4aebbe) == 'e944788b8c671009c4e4eed9',
             'remote shutter property pair and two-byte requests')
     constants = PORT/'consts.h'
     # GUILockTask uses r4=0, r5=1, r6=2. Follow its state stores and
     # transition logs, independently of the display sensor property.
     tft = define(constants,'GUI_TFT_STATE_ADDR')
     require(tft == word(rom,0x495844)+68 and word(ram,tft) in (0,1,2) and
-            window(0x49579c, 8), 'TFT state')
-    for text, log, store, length in [
-            ('TurnOn -> TurnOff',0x495b3c,0x49580e,4),
-            ('TurnOn -> MuteOn',0x495b5c,0x495824,2),
-            ('TurnOff -> TurnOn',0x495f6c,0x495ba6,2),
-            ('MuteOn -> TurnOn',0x495f8c,0x495ba6,2),
-            ('MuteOn -> TurnOff',0x495fb0,0x495c50,2)]:
+            window(rom,0x49579c) == 'dd111403c9e44207fcd5ec86', 'TFT state')
+    for text, log, store, code in [
+            ('TurnOn -> TurnOff',0x495b3c,0x49580e,'8d7dd9ab7fa4f6506cd9f48c'),
+            ('TurnOn -> MuteOn',0x495b5c,0x495824,'651eb319cf1f7769536b2e19'),
+            ('TurnOff -> TurnOn',0x495f6c,0x495ba6,'3d2d22945411e025482fbbff'),
+            ('MuteOn -> TurnOn',0x495f8c,0x495ba6,'3d2d22945411e025482fbbff'),
+            ('MuteOn -> TurnOff',0x495fb0,0x495c50,'30c948a881d07dd4666845a2')]:
         require(rom.startswith(b'GUILockTask '+text.encode(),log) and
-                window(store, length),text)
+                window(rom,store) == code,text)
     require('#define DISPLAY_IS_ON (*(const volatile unsigned *)GUI_TFT_STATE_ADDR == 0)'
             in constants.read_text(), 'TFT polarity')
 
@@ -517,16 +517,16 @@ def check_interfaces(rom, ram, entries, window):
     sw1 = define(constants,'EVENT_MGR_SW1_OFFSET')
     mgr = word(ram,slot)
     em = word(ram,word(rom,0x2a6f44))
-    require(slot==word(rom,0x4e3dd4) and window(0x4e3f88, 2) and
+    require(slot==word(rom,0x4e3dd4) and window(rom,0x4e3f88) == '2c4b675cfff67eb054b1947d' and
             rom.startswith(b'EventMgr\0',word(ram,mgr)-BASE) and word(ram,mgr+8)==em and
             rom.startswith(b'EMState\0',word(ram,em+4)-BASE) and
             word(rom,word(ram,em+16)-BASE+2*8+4)==0xfe2a6c81, 'EventMgr state dispatch')
-    require(window(0x2a6c8c, 12) and
+    require(window(rom,0x2a6c8c) == '3f93a977ce2592357839fe0d' and
             sw1==132 and word(ram,mgr+sw1) in (0,1), 'SW1 field')
-    for switch, store, log, suffix, length in [(0,0x2a6cb2,0x2a6fe0,'ON',4),
-                                             (11,0x2a6cf6,0x2a7040,'OFF',4)]:
+    for switch, store, log, suffix, code in [(0,0x2a6cb2,0x2a6fe0,'ON','45240944677dc43f1f5b0107'),
+                                             (11,0x2a6cf6,0x2a7040,'OFF','ae9906cc850a33afa37321fe')]:
         require(0x2a6c98+2*rom[0x2a6c98+switch]+2==store and
-                window(store, length) and
+                window(rom,store) == code and
                 rom.startswith(b'emDeliverMulticastEvent : SW1'+suffix.encode(),log), 'SW1 '+suffix)
     require(rom.startswith(b'MeteringStart',0x1373f8) and
             rom.startswith(b'CurrentDispSensor',0x138388), 'legacy metering and sensor fields')
@@ -559,17 +559,9 @@ def check_interfaces(rom, ram, entries, window):
     print('Checked 26 switch mappings, four GUI commands, 1025 RAM event slots and Canon callback dispatch')
 
 
-def check_dumps(entries, research, windows):
+def check_dumps(entries, research):
     rom = read_dump(research/'LOGS/ROM1.BIN', ROM_HASH)
     ram = read_dump(research/'LOGS/RAM4.BIN', RAM_HASH)
-    reference = json.loads(windows.read_text())
-
-    def window(offset, length):
-        expected = reference.get(f'{offset:06x}:{length}')
-        require(isinstance(expected, str) and re.fullmatch('[0-9a-f]{64}', expected),
-                f'missing trusted window at {offset:#x} ({length} bytes)')
-        return hashlib.sha256(rom[offset:offset+length]).hexdigest() == expected
-
     db = research/'firmware-analysis/rom-index/rom1.sqlite3'
     index = sqlite3.connect(db.resolve().as_uri() + '?mode=ro', uri=True)
     require(index.execute("SELECT value FROM meta WHERE key='rom_sha256'").fetchone() == (ROM_HASH,),
@@ -591,7 +583,7 @@ def check_dumps(entries, research, windows):
             else:
                 mode = index.execute('SELECT mode FROM functions WHERE entry=?', (addr,)).fetchone()
                 if name == 'canon_edmac_flags_now' and addr == 0xfe147894:
-                    require(window(0x147966, 4), 'EDMAC caller')
+                    require(window(rom,0x147966) == '05b26113ccfdd1f26fa58f15', 'EDMAC caller')
                 elif name == 'smemShowFix':
                     # The index starts at PUSH, skipping two argument loads.
                     slot = 0x4000 + 0xf3b4a0 - 0xf3689c
@@ -599,7 +591,7 @@ def check_dumps(entries, research, windows):
                             rom.startswith(b'smemShowFix\0',word(rom,0xf3b4a0)-BASE) and
                             word(rom,0xf3b4a4) == addr+1 and
                             ram[slot:slot+8] == rom[0xf3b4a0:0xf3b4a8] and
-                            window(0x2e7474, 6), 'smemShowFix registration')
+                            window(rom,0x2e7474) == 'c22c6229390570c3746db09a', 'smemShowFix registration')
                 elif name == 'canon_set_button_swap' and addr == 0xfe480144:
                     require(index.execute('SELECT 1 FROM xrefs WHERE src=0xfe721418 AND dst=?',
                                           (addr,)).fetchone(), f'unconfirmed entry {name}')
@@ -608,10 +600,10 @@ def check_dumps(entries, research, windows):
             sample = rom[source-BASE:source-BASE+12]
             require(len(sample) == 12 and len(set(sample)) > 1, f'empty code {name}')
 
-    check_review_evidence(entries, rom, ram, index, copies, window)
+    check_review_evidence(entries, rom, ram, index, copies)
     check_dma(research/'LOGS/ROM1.BIN',rom,ram,reviewed_stubs(entries),thumb_target,
               BUILD/'asif-layout.tsv')
-    check_interfaces(rom, ram, entries, window)
+    check_interfaces(rom, ram, entries)
     constants = PORT/'consts.h'
     for key, offset in [('CARD_LED_ADDRESS',0x26a5a8), ('LEDON',0x26a5a4), ('LEDOFF',0x26a5ac),
                         ('DRYOS_ASSERT_HANDLER',0x365b78)]:
@@ -756,13 +748,8 @@ def check_dumps(entries, research, windows):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('research', type=Path, nargs='?')
-    parser.add_argument('--rom-windows', type=Path,
-                        default=os.environ.get('ML_5D4_ROM_WINDOWS'),
-                        help='trusted JSON mapping of ROM offset:length to SHA-256')
     args = parser.parse_args()
-    if args.research and not args.rom_windows:
-        parser.error('the capture audit requires --rom-windows')
     entries = stubs()
     check_build(entries)
     if args.research:
-        check_dumps(entries, args.research, args.rom_windows)
+        check_dumps(entries, args.research)

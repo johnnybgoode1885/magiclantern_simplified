@@ -57,6 +57,8 @@ def add_python_runtime(d):
         shutil.copy(root / "tools/5d4_storage.py", d / "storage.py")
         fusepy = os.environ.get("FUSE_PY")
         if not fusepy:
+            fusepy = next((root.parent / "5d4_133/.venv-usb/lib").glob("python*/site-packages/fuse.py"), None)
+        if not fusepy:
             import fuse
             fusepy = fuse.__file__
         shutil.copy(fusepy, d / "fuse.py")
