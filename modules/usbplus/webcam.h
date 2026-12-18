@@ -11,7 +11,7 @@
 
 enum { WEBCAM_WIDTH = 900, WEBCAM_PITCH = 928 * 2 };
 
-/* Never follow arbitrary pointers.
+/* See doc/5d4-research/usb-webcam.md. Never follow arbitrary pointers.
  * Imac1's inline completed descriptor is at node+0x50. The 928x600
  * FHD canvas has 506 active rows in RAM4. The 4K canvas has 475. */
 static uint32_t usb_webcam_source(unsigned *rows)

@@ -2,13 +2,12 @@
 
 ## Unreleased 5D4 1.3.3 work
 
-- Add ARM/Thumb module relocations and 5D4 firmware interface checks.
-- Extend in-camera focus and exposure guides, preview aids and Filmlook.
-- Add LJ92 recorder startup, buffer management, monitoring, and clip review
-  improvements. The default extra buffer is 384 MiB and Prewrite can be
-  turned off. Prewrite can delay capture and adds padding to each clip.
-- Extend optional USB control, storage and RAW transport. Add offline clip
-  verification, recovery and benchmarking tools.
+### 2026-12-16
+
+- Default to a 384 MiB extra RAW buffer and Prewrite for 5D4 LJ92 card
+  recording to reduce frame drops during SD stalls. Both settings can be
+  turned off independently and saved. Prewrite may delay capture by
+  several seconds and adds up to 64 MiB per clip.
 
 ### 2026-12-13 to 2026-12-14
 
@@ -46,7 +45,71 @@
 - Add optional probes for preview state, 4K timing and USB transfers.
   Keep experimental capture modes out of the standard package.
 
+### 2026-12-14
+
+- Filmlook v3 uses the native FHD25 panel matrix with monochrome, fitted looks and a joystick shortcut. The temporary hardware test confirmed color change and restoration in the panel feed. LCD behavior still needs confirmation.
+- Hardware feedback exposed flicker, tighter framing and missed dials in filmlook v2. Keep preview off. Raw button handling and a joystick alternative are under offline test.
+- Filmlook v2 covers the active Movie Live View image. Hold SET and turn either dial to browse built-in looks or tap SET to compare. Preview starts off and stops during recording.
+
+- Added filmlook to the 5D4 package list. The native Overlay menu offers eight M-Film stocks, 71 Sony-derived settings and four custom LUT slots. The internal LCD preview is experimental. Verified the module on the SD card, with no change to the boot file.
+- Added standalone storm for six-frame pre-capture and lightning experiments. Tested the bounded ring, timing and MLV export offline. No hardware installation.
+
+### 2026-12-13
+
+- V15 adds experimental nested exFAT writes under Camera FS mnt/sd with Live View off. The Linux guest verified persistence and deletion on independent mounts of the original volume.
+- V14 Camera FS maps actual card files read-only under mnt, samples proc/meminfo on device reads, and adds a sensor LUN for supported movie Live View. QEMU verified nested names, large offsets and changing mock frames.
+- V13 adds Camera FS as a separate native FAT12 snapshot alongside writable SD File storage. Includes status, root inventories, private scratch RAM and a validated USB row preference on eject. Linux QEMU mounted the generated volume without FUSE.
+
+- V12 reopens the selector after successful eject. Verified on the physical 5D4 with PTP active and zero asserts. V11 hardware confirmed an ordinary Linux exFAT mount, a persistent file copy, immediate readback of eight written sectors and PTP recovery. The LCD stayed black on V11.
+- V11 adds experimental native read/write SD storage, with Canon unmount and remount, USB OUT staging and readback checks. The selector distinguishes File storage from PTP files. Physical SD handoff passed. CF remains untested.
+
+- V10 fixed SD root detection and empty-directory removal. Hardware passed create, read, update, rename, delete, cleanup and PTP return in Files. Added optional POSIX camera views and two independent USB storage units in the Linux emulator. CF was absent on the camera.
+
+- Installed v9 on the 5D4 after PTP recovery. Readback verified the module, v8 backup and unchanged symbol table. Linux mounted the camera as a native read-only MLRAM disk. Eject restored PTP after 132 commands. MENU worked after the LCD went black.
+
+- Verified PTP while USB disk was highlighted. V8 disconnected without Linux storage enumeration. Reproduced a missed restart in the disk worker fixture and corrected the offline candidate.
+
+- Physical usbpipe v12 passed both storage class requests, all 48 commands and PTP recovery. Installed v8 and verified its bytes twice. Saved v7 on the host because the on-card backup differed. Native Linux binding remains unverified.
+
+- Physical usbpipe v10 passed 48 SCSI commands in one PTP window and recovered after 600 ms idle. Temporary v11 stalled before class testing. Added a local-only USB disk selector candidate, protected RAM medium, diagnostics and offline ownership tests. Hardware re-enumeration pending.
+
+- Temporary usbpipe v9 read the complete protected FAT12 RAM disk on a physical 5D4. Verified all 48 status packets and 1,474,560 bytes. Each command used a separate PTP window.
+
+- Physical USB 3 probe returned a temporary mass-storage descriptor and read a RAM disk sector using direct bulk SCSI. PTP recovered after one command. A multiple-command experiment stalled. Native disk mode remains disabled.
+
+- USB v7 starts each connection in PTP and remembers the previous highlight. Idle selector requests Canon playback for dial routing.
+- Confirmed both wheels and PTP discovery on the body. Linux in QEMU mounted the experimental SuperSpeed disk and passed VFAT CRUD across four connections.
+
+- USB v6 handles grouped wheel input once per event, saves and restores the LCD backdrop, and exposes selector diagnostics. Added a read-only desktop opener for the Linux Files client.
+
+- USB selector v5 uses [anti-aliased CUD Gothic labels](doc/5d4-research/usb-modes.md#canon-menu-typography-in-v5) generated from the owner's firmware image. The classic bitmap fallback remains available.
+
+- USB selector v4 adds a persistent [full-screen mode list](doc/5d4-research/usb-modes.md#full-screen-selector-in-v4), joystick navigation, SET confirmation and host inspection of pending selection.
+
+- Added an optional [lossless MLV and PCM mirror](doc/5d4-research/usb-lj-mirror.md) to USB services, paired recorder build, Linux receiver and offline card comparison. Both modules loaded in EOS QEMU. Physical camera validation remains open.
+
+- Run [SCSI on the camera](doc/5d4-research/usb-camera-disk.md) over a
+  dedicated PTP lease. Forward USB transfers from Linux without FUSE.
+  Verify each write by readback and stop image I/O after a fault.
+  Tested on two virtual USB buses and in an ARM handler replay.
+
+- Expand [USB services](doc/5d4-research/usb-modes.md) with stock LV RAW
+  streaming, indexed recording, MLV export, preview and Linux/SBC webcam.
+- Add guarded two-card CRUD, paginated listings, verified file moves,
+  Linux removable FAT disk and reviewed folder synchronization.
+- Add state and volume inspection, checked diagnostic RAM and remote mode
+  selection. Exercise legacy updates in ARM emulation and both PTP receivers,
+  SCSI storage and UVC in isolated Linux guests. Physical tests pending.
+
 ### 2026-12-12
+
+- Verify 4 GiB of synthetic RAM data over Canon PTP at 396.60 MB/s including
+  64 standard storage queries. Add interleave tests to the Linux receiver.
+  [USB measurements](doc/5d4-research/external-recording.md) exclude live capture.
+- Build an optional [combined USB module](doc/5d4-research/usb-modes.md)
+  with a remembered connection popup, runtime mode selection, guarded Files
+  access and one-frame RAW downloads. Add negotiated FUSE read windows and
+  mount locking. Offline tested. Camera validation remains pending.
 
 - Add 25 fps lossless RAW recording with camera audio in MLV. Check Live View
   geometry before capture, recover out-of-phase captures, and queue compressed

@@ -48,7 +48,6 @@ int measure(const uint8_t *data,unsigned size,unsigned w,unsigned h,unsigned bit
     int format=bits==14 ? LJ_CANON14 : LJ_CANON12;
     out[15]=lj_select_table(&s.packed[0][0],&window,format,out+16,out+17);
     out[18]=lj_table_bits(s.hist,lj_canon);
-    const uint32_t *alternative = lj_custom_table(lj_other_table(format));
-    out[19] = alternative ? lj_table_bits(s.hist, alternative) : out[18];
+    out[19]=lj_table_bits(s.hist,lj_custom_table(lj_other_table(format)));
     return 1;
 }

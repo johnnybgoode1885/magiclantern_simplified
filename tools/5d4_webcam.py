@@ -3,7 +3,7 @@
 
 Select Webcam and idle movie Live View at FHD25 or 4K25. Only one program
 can own the camera's PTP interface. Press Ctrl-C to finish the current read.
-The preview is video only.
+The preview is video only. See doc/5d4-research/usb-webcam.md.
 """
 import argparse
 from contextlib import closing, contextmanager, nullcontext

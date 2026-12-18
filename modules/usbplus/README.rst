@@ -47,7 +47,7 @@ With Live View off, V15 presents a compatible SD card under CAMERA_FS/mnt/sd
 with full read and write access. Keep card changes inside this directory.
 Only use a backed-up card. Eject CAMERA_FS before unplugging.
 Stock movie 1080p25 Live View retains the V14 read-only card view and
-sensor disk.
+sensor disk. See doc/5d4-research/usb-storage.md for the test limits.
 
 Recorder restart on 5D4
 -----------------------

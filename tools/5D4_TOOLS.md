@@ -266,10 +266,15 @@ Use `state` for state only. The `put FILE`, `get NEWFILE` and `clear`
 subcommands operate on 1–65536 bytes of private diagnostic RAM with CRC
 and write readback. A disconnect clears it. No arbitrary address interface.
 
+- [Direct MLDISK.IMG relay](../doc/5d4-research/usb-camera-disk.md) runs SCSI on the camera over PTP without FUSE.
+- [Files](../doc/5d4-research/usb-storage.md) and [FAT snapshot or SBC flash drive](../doc/5d4-research/usb-file-disk.md)
+- [RAW recorder and finalized lossless takes](../doc/5d4-research/usb-raw-stream.md)
+- [Preview, loopback and SBC webcam](../doc/5d4-research/usb-webcam.md)
 
 Run the offline suite from a built 5D4.133 checkout with Python 3.11+,
 PyUSB, NumPy, FFmpeg, mtools, dosfstools, libusb development files, Clang,
-the ARM toolchain and qemu-arm. The optional guest tests also require a compatible guest kernel and its matching modules. Omit --reference without
+the ARM toolchain and qemu-arm. The optional guest tests also require the
+kernel and modules described in the linked pages. Omit --reference without
 the private archive, and --guests without matching kernel files.
 
 ```sh
@@ -289,9 +294,11 @@ cc -O3 -Wall -Wextra -Werror tools/5d4_usb_async.c -pthread -lusb-1.0 -o ./usb5d
 ./usb5d --interleave-long
 ```
 
+See [USB modes](../doc/5d4-research/usb-modes.md) for limits and future video work.
+
 ## Optional paired lossless recorder
 
-Requires paired modules, PyUSB and a hard-link capable output filesystem. Recording still uses the card.
+See the [v3 preflight and comparison procedure](../doc/5d4-research/usb-lj-mirror.md) before arming. Requires paired modules, PyUSB and a hard-link capable output filesystem. Recording still uses the card.
 
     python3 tools/5d4_lj_mirror.py take.MLV --strict
     python3 tools/5d4_lj_mirror.py take.MLV --compare card/ORIGINAL.MLV
@@ -301,7 +308,8 @@ Requires paired modules, PyUSB and a hard-link capable output filesystem. Record
 
 For writable SD or CF access, enable **USB card writes** in Prefs after
 choosing Files and before opening the mount. Release clears this setting.
-The optional device views live under the mount. Read dev/sensor or dev/state for one JSON snapshot.
+The optional [device views](../doc/5d4-research/usb-storage.md#camera-device-views)
+live under the mount. Read dev/sensor or dev/state for one JSON snapshot.
 dev/sda and dev/sdb link to the corresponding mounted card roots. The mem
 and rom views require explicit local dump paths. Native USB disk still
 serves only the protected RAM test image.
@@ -314,6 +322,7 @@ serves only the protected RAM test image.
 | A single frame or a live RAW feed | `5d4_compose.py` | Alignment preview and clean frame grabs |
 | A lossless take about to start | `5d4_lj_mirror.py` | Host mirror alongside the card recording |
 | A completed lossless take | `5d4_stream_ingest.py` | Integrity report or a verified copy with a manifest |
+| Idle 4K25 Live View | `5d4_idle4.py` | RAW-only USB recording with optional host LJ92 compression |
 | A running Canon 4K25 recording | `5d4_raw4.py` | Experimental packed RAW12 capture with delivery statistics |
 | A saved six-frame pre-capture burst | `modules/storm/unpack.py` | MLV retaining the burst timestamps |
 
@@ -355,7 +364,19 @@ MLV listing and supply a new output directory.
 
 ### Experimental 4K and wide captures
 
-For companion recording, read the [RAW12 module restrictions](../modules/usbraw4/README.rst) first.
+For RAW-only capture without a Canon movie, use the
+[idle 4K25 sender](../modules/section1_idle_probe/GUIDE.rst). On a
+compatible 5D4.133 bridge, run this from the ML root after building
+the sender, native USB transport and host encoder.
+
+```sh
+python3 -B tools/5d4_idle4.py new_take --frames 100 --lj92
+```
+
+Omit `--lj92` for uncompressed output. Both modes use the same USB
+bandwidth. Keep IDLE4K.MLV next to its numbered continuations.
+
+For the older companion-recording path, read the [RAW12 module restrictions](../modules/usbraw4/README.rst) first.
 The receiver requires an existing Canon 4K25 card recording and an idle
 `usbraw4` sender. Keep other recorder and probe modules disabled. Use a new
 directory and allow 13,333,896 bytes per frame plus 64 MiB of free space.
@@ -426,6 +447,28 @@ folder. It requires write access, and removals or renames also require
 
 ## USB measurements and offline diagnostics
 
+### Offline 100p sensor checks
+
+Run on a saved HFRD v1 JSON from the 5D4.133 hfrdump probe. A separate
+blobdump binary is optional. Both inputs stay read-only. Python's standard
+library is sufficient.
+
+```sh
+python3 tools/5d4_hfr_check.py snapshot.json --blob cmos.bin
+python3 tools/test_5d4_hfr.py
+```
+
+The checker distinguishes standby and recording using Live View flags,
+scan mode, geometry page, FIFO, nominal dimensions, timing and four
+published path pointers. It checks the two row-pattern words used in
+the EOS R experiment (`magiclantern-eosr` revision `efb84363a`,
+`src/rectest_r.c`, `rr_h33w`) against 5D4 lists. The optional blob
+check covers both common initialization lists and all nine gain banks.
+A missing bank table in a short snapshot stays unknown. Period counts
+in a separate dump cannot identify the active bank. The reported V
+request is a model. The checker cannot confirm DMA or image quality.
+Other frame rates and non-stock patterns are outside this check.
+
 ### Live benchmarks
 
 Use one client and an idle camera for each live benchmark. Run only the
@@ -486,7 +529,7 @@ inputs. Keep generated headers, private inputs and reports outside Git.
 Enable RAW video → Clip timing → Lens timeline before recording. Copy the original MLV, adjacent split files and ML/LOGS/RAW4K.LOG into a working directory. Keep the original clip basename. From the repository root run
 
 ```sh
-python3 tools/5d4_lens_csv.py captures/take.MLV captures/RAW4K.LOG > lens.csv
+python3 tools/5d4_lens_csv.py captures/R123456.MLV captures/RAW4K.LOG > lens.csv
 ```
 
 The CSV pairs each video timestamp with the last zoom and focus report at or before it. Blank values indicate unknowns. Focus uses centimeters or `inf`. The age measures time since the last logged change. Lens reports may lag, especially during card writes. No inertial data is generated. If several sessions share a filename, use a copy of the log containing only the intended session. The exporter rejects dropped reports, conflicting split identifiers and frame count or boundary timestamp mismatches.
@@ -540,8 +583,8 @@ The budget tool reads complete LJBATCH samples in each traced FHD-LJ92 take. It 
 Build from the ML repository root on a little-endian host.
 
 ```sh
-cc -O3 -std=c11 tools/5d4_lj_repack.c -o ./5d4_lj_repack
-cc -O3 -std=c11 tools/5d4_burst.c -o ./5d4_burst
+cc -O3 -std=c11 tools/5d4_lj_repack.c -o /tmp/5d4_lj_repack
+cc -O3 -std=c11 tools/5d4_burst.c -o /tmp/5d4_burst
 ```
 
 For a single extracted 5D4 predictor-1 lossless JPEG payload, specify
@@ -552,7 +595,7 @@ increase its size. The rebuilt tables use the same codes for both channels
 for compatibility with MLV App. This does not modify the camera encoder.
 
 ```sh
-( set -C && ./5d4_lj_repack 1920 1080 < frame.lj92 > packed.lj92 )
+( set -C && /tmp/5d4_lj_repack 1920 1080 < frame.lj92 > packed.lj92 )
 ```
 
 For two to eight same-exposure Bayer frames, use unpacked little-endian
@@ -562,7 +605,7 @@ in sensor units, a new output path and input paths. The example threshold
 is illustrative. The output has the same unscaled layout without metadata.
 
 ```sh
-./5d4_burst 1920 1080 16383 200 merged.raw first.raw second.raw third.raw
+/tmp/5d4_burst 1920 1080 16383 200 merged.raw first.raw second.raw third.raw
 ```
 
 The first frame fixes motion timing. Registration searches whole Bayer
@@ -577,7 +620,7 @@ Build the current 5d4_lj_repack as above. With Python 3, specify the
 first .MLV, a new directory and the encoder executable.
 
 ```sh
-python3 tools/5d4_mlv_repack.py take.MLV packed --encoder ./5d4_lj_repack
+python3 tools/5d4_mlv_repack.py R123456.MLV packed --encoder /tmp/5d4_lj_repack
 ```
 
 Keep the original recording and all .M00, .M01, … siblings together.

@@ -61,7 +61,7 @@ static int execute(uint32_t base,uint32_t delta,int thumb,int distant)
     p[8]=p[10]=0x12345678;
     CHECK(!tcc_relocate_ex(&state,p));
     CHECK(state.runtime_plt_and_got_offset==(distant?8:0) && p[10]==0x12345678);
-    if(distant) CHECK(p[9]==dest+thumb);
+    if(distant) CHECK(p[8]==0xe51ff004 && p[9]==dest+thumb);
     else CHECK(p[8]==0x12345678);
     asm volatile("dsb sy; isb" ::: "memory");
     CHECK(((int(*)(void))p)()==42);

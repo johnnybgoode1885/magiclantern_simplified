@@ -177,12 +177,6 @@ posting result. The frame descriptions are for analysis only.
 
 ### 1.3.3 interface evidence
 
-The optional capture audit also takes a trusted JSON reference via
-`--rom-windows` or `ML_5D4_ROM_WINDOWS`. Each key is a six-digit
-lowercase hexadecimal ROM file offset, a colon and a decimal byte count.
-Its value is the SHA-256 of that window from the trusted reference image.
-Provide the reference separately from the image under test.
-
 | ROM1 location | Check against the ML interface |
 | --- | --- |
 | FE1718EE, FE1716E0, FE171748 | Three GUI_Control arguments, four words per event, ring cursor at GUI+40, pending count at +12 and queue at +48 |
@@ -325,20 +319,21 @@ spent waiting for the recorder task to handle the key press. writer_sem
 indicates whether the writer can wake on the first queued frame.
 
 **Saved Navy and Fit settings** now select Canon tables at the same
-precision. The recorder
+precision. A 2232 × 936 Navy10 trial lost camera response. The recorder
 no longer reads or writes the encoder table registers directly. It checks
 both tables in each completed JPEG before publishing it. A mismatch stops
 the take. Precision reduction still loses information. Black and white
 levels are 512/4095 at 12 bits and 128/1023 at 10 bits.
 
 The 2232 × 936 framing adapts eos-m10-raw 94e2eff module/m10_cine.c to
-the existing 5D4 pitch. This framing preserves the sensor readout and changes the encoded crop.
+the existing 5D4 pitch. Short 25p tests with waveform and Canon tables
+at 12 and 10 bits each saved 122 frames with one missing time slot.
 
 **Capture timing** uses recorder status text during card takes. The encoder
 skips a launch window when the preview change and capture restart are
 within 1 ms. RAW4K.LOG records launch_deferred, white_retries and meter
 scan counts. A deferred launch can use a ring slot without dropping a
-frame. The 10-bit recorder compares a synthesized all-white JPEG prefix against
+frame. The 10-bit recorder checks the observed white JPEG prefix against
 the first input pixel and retries a mismatch within the normal attempt
 limit. This cannot detect every damaged frame.
 
@@ -424,7 +419,8 @@ python3 platform/5D4.133/check_port.py "$RESEARCH_5D4"
 
 The checker uses the owner's 1.3.3 LOGS/ROM1.BIN, the five TG tables at
 FEE2DF10 through FEE2E110, the channel map at FEB82484, the fifth VSize
-run and the first SRM grant-size run. At 1080p25, 1210 clocks per line and alternating
+run and the first SRM grant-size run. See 5d4_133/docs/research/sensor-readout-modes.md
+sections 2 and 8–10. At 1080p25, 1210 clocks per line and alternating
 1652/1653 lines match 50 MHz. The TG writes bypass ENGIO shadows.
 Read clocks per line and base VSize from 0x47BF4 and 0x47BF0, then
 current VSize from 0x12F74. Check against the active head mode at
@@ -467,13 +463,13 @@ for the D65 matrix, Bayer phase and white-level assumptions.
 Reproduce the measurements using NumPy and the local MLV-App LJ92 decoder.
 
 ```sh
-python3 platform/5D4.133/check_fhd.py "$RESEARCH_5D4" "$LJ92_DECODER_SOURCE"
+../5d4_133/.venv-usb/bin/python platform/5D4.133/check_fhd.py ../5d4_133 ../MLV-App/src/mlv/liblj92/lj92.c
 ```
 
 ### Live buffers and Canon movie statistics
 
 The core reads the completed Imac1 descriptor at 0x3c934, documented in
-the supported Live View feed. It only returns
+[the webcam probes](../../doc/5d4-research/usb-webcam.md). It only returns
 a borrowed preview in idle internal LCD movie LV at 25p. FHD has 900 × 506
 active pixels with 1856 bytes per row. The 4K preview has 475 rows and
 still needs on-camera pixel format confirmation. No writable playback
@@ -503,7 +499,8 @@ host copy and movie counter tests and checks LOGS/RAM4.BIN.
 ### Port compatibility checks
 
 DryOS task IDs use one-based slots and a generation in the upper half.
-Full IDs are checked against the current generation.
+In RAM4 the active task 0x0A0D0066 is run_test in slot 102. The next
+slot is console_task. Full IDs are checked against the current generation.
 The partition decoder preserves both packed CHS fields and the LBA fields
 from an unaligned 16-byte MBR entry. RTC arguments match FE5F432E and
 FE5F4424.

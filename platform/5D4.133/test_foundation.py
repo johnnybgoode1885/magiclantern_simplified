@@ -29,20 +29,9 @@ class FoundationTests(unittest.TestCase):
         audit.check_transport(reviews['FIO_SeekFile64'],'i64(ptr,i64,i32)')
 
     def test_branch_decode(self):
-        # Assemble synthetic forward and backward branches independently
-        # of the firmware image. Check narrow, wide and linked encodings.
-        with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory) / 'branches.s'
-            obj = source.with_suffix('.o')
-            binary = source.with_suffix('.bin')
-            source.write_text('.syntax unified\n.thumb\n'
-                              'b.n 1f\nnop\n1: nop\nnop\n'
-                              'b.w 2f\n2: bl 2b\n')
-            audit.run('arm-none-eabi-as', '-march=armv7-r', source, '-o', obj)
-            audit.run('arm-none-eabi-objcopy', '-O', 'binary', '-j', '.text', obj, binary)
-            code = binary.read_bytes()
-        for offset, target in ((0, 4), (8, 12), (12, 12)):
-            self.assertEqual(audit.thumb_target(code, audit.BASE + offset), audit.BASE + target)
+        for code, delta in [('00f000f8',4),('fff7feff',0),('fee70000',0),
+                            ('00f000b8',4),('00f000d0',0xc00004)]:
+            self.assertEqual(audit.thumb_target(bytes.fromhex(code),audit.BASE),audit.BASE+delta)
         with self.assertRaisesRegex(SystemExit, 'expected Thumb branch'):
             audit.thumb_target(bytes(4),audit.BASE)
 
@@ -170,17 +159,15 @@ int main(void) {
         import struct
         base = 0x29098e
         data = bytearray(base+600)
+        data[base-4:base] = bytes.fromhex('dfe814f0')
         struct.pack_into('<H',data,base+2*83,220)
         struct.pack_into('<H',data,base+2*89,230)
         struct.pack_into('<H',data,base+440+14,0xa201)
         struct.pack_into('<H',data,base+460+14,0xa201)
         data[base+462:base+478] = b'GUICMD_LOCK_OFF\0'
-        def window(offset, length):
-            return (offset, length) == (base - 4, 4)
-
-        audit.check_command(data,window,'GUICMD_LOCK_OFF',83,14)
+        audit.check_command(data,'GUICMD_LOCK_OFF',83,14)
         with self.assertRaisesRegex(SystemExit, 'does not dispatch'):
-            audit.check_command(data,window,'GUICMD_LOCK_OFF',89,14)
+            audit.check_command(data,'GUICMD_LOCK_OFF',89,14)
 
     def test_wrong_callback(self):
         original = audit.signatures

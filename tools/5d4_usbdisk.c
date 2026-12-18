@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Local virtual high-speed USB flash drive. No network listener. The only
  * backing medium accepted is a preformatted, exclusively owned FAT image.
- * Uses Linux vhci_hcd. */
+ * Uses Linux vhci_hcd. See doc/5d4-research/usb-storage.md. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
