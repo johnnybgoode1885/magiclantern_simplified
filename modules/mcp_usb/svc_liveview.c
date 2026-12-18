@@ -16,6 +16,52 @@ static void release_preview(uint32_t id)
     if (h && h->kind == 4) mcp_handle_release(h);
 }
 
+/* Prefer a full-frame heap blob when geometry exceeds MCP_STAGE_MAX. */
+static int fill_lv_handle(mcp_handle *handle, int *len, int *w, int *h,
+                          char *fmt, int fcap, int *truncated, int *pitch, mcp_err *err)
+{
+    int gw = 0, gh = 0, gp = 0;
+    uint32_t need = MCP_STAGE_MAX;
+    char gfmt[8];
+    gfmt[0] = 0;
+    if (plat_lv_geometry(&gw, &gh, &gp, gfmt, (int)sizeof(gfmt)) == 0 && gp > 0 && gh > 0) {
+        uint64_t bytes = (uint64_t)gp * (uint64_t)gh;
+        if (bytes > MCP_LV_FRAME_MAX) {
+            mcp_err_set(err, "UNSUPPORTED", "Live View frame exceeds MCP preview buffer", 0, "not_applied");
+            return -1;
+        }
+        need = (uint32_t)bytes;
+    }
+    if (mcp_handle_ensure_blob(handle, need) < 0) {
+        mcp_err_set(err, "QUOTA_EXCEEDED", "Live View frame buffer could not be allocated", 1, "not_applied");
+        return -1;
+    }
+    if (plat_lv_frame(mcp_handle_bytes(handle), (int)mcp_handle_cap(handle),
+                      len, w, h, fmt, fcap, truncated, pitch) < 0) {
+        mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "Live View frame is not mapped", 1, "not_applied");
+        return -1;
+    }
+    if (*len < 0) *len = 0;
+    if ((uint32_t)*len > mcp_handle_cap(handle)) *len = (int)mcp_handle_cap(handle);
+    return 0;
+}
+
+void mcp_liveview_reset_owned(void)
+{
+    release_preview(lv_still_id);
+    release_preview(lv_stream_id);
+    lv_still_id = 0;
+    lv_stream_id = 0;
+    stream_have_copy = 0;
+    stream_last_ms = 0;
+    stream_interval_ms = 500;
+    stream_max_w = 0;
+    stream_max_h = 0;
+    mcp_stream_active = 0;
+    mcp_stream_id[0] = 0;
+    mcp_stream_seq = 0;
+}
+
 static void put_frame_layout(mcp_out *r, const char *fmt, int pitch)
 {
     mcp_puts(r, ",\"pitch\":");
@@ -72,9 +118,27 @@ int mcp_svc_liveview(const char *name, const jobject *args, mcp_out *r, mcp_err 
     }
     if (strcmp(name, "liveview_enable") == 0) {
         char job[MCP_ID_MAX];
+        int waited = 0;
+        int display_on = -1;
+        int have_display = json_get_bool(args, "display_on", &display_on, 0, 0, err);
+        if (have_display < 0) return -1;
+        if (have_display > 0) {
+            if (plat_display_set(display_on) < 0) {
+                mcp_err_set(err, "IO_ERROR", "display_on was not accepted", 1, "not_applied");
+                return -1;
+            }
+            if ((display_on && !plat_display_observed()) || (!display_on && plat_display_observed())) {
+                mcp_err_set(err, "OUTCOME_UNKNOWN", "display_on did not match the observed display state", 1, "unknown");
+                return -1;
+            }
+        }
         if (plat_lv_enable() < 0) {
             mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "Live View enable was refused", 1, "not_applied");
             return -1;
+        }
+        while (!plat_is_fake() && !plat_lv_on() && waited < 2000) {
+            plat_delay_ms(50);
+            waited += 50;
         }
         if (!plat_is_fake() && !plat_lv_on()) {
             mcp_err_set(err, "TIMEOUT", "Live View enable was not confirmed", 1, "unknown");
@@ -87,12 +151,19 @@ int mcp_svc_liveview(const char *name, const jobject *args, mcp_out *r, mcp_err 
         mcp_put_job_id(r, job);
         mcp_puts(r, ",\"state\":\"succeeded\",\"actual\":");
         mcp_put_json_str(r, plat_lv_on() ? "on" : "unknown");
+        mcp_puts(r, ",\"waited_ms\":");
+        mcp_put_i32(r, waited);
+        if (have_display > 0) {
+            mcp_puts(r, ",\"display_on\":");
+            mcp_puts(r, plat_display_observed() ? "true" : "false");
+        }
         mcp_putc(r, '}');
         mcp_write_ok_suffix(r);
         return 0;
     }
     if (strcmp(name, "liveview_disable") == 0) {
         char job[MCP_ID_MAX];
+        int waited = 0;
         if (plat_is_recording()) {
             mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "recording requires Live View", 0, "not_applied");
             return -1;
@@ -100,6 +171,10 @@ int mcp_svc_liveview(const char *name, const jobject *args, mcp_out *r, mcp_err 
         if (plat_lv_disable() < 0) {
             mcp_err_set(err, "IO_ERROR", "Live View disable was refused", 1, "not_applied");
             return -1;
+        }
+        while (!plat_is_fake() && plat_lv_on() && waited < 2000) {
+            plat_delay_ms(50);
+            waited += 50;
         }
         if (!plat_is_fake() && plat_lv_on()) {
             mcp_err_set(err, "TIMEOUT", "Live View disable was not confirmed", 1, "unknown");
@@ -112,6 +187,8 @@ int mcp_svc_liveview(const char *name, const jobject *args, mcp_out *r, mcp_err 
         mcp_put_job_id(r, job);
         mcp_puts(r, ",\"state\":\"succeeded\",\"actual\":");
         mcp_put_json_str(r, plat_lv_on() ? "on" : "off");
+        mcp_puts(r, ",\"waited_ms\":");
+        mcp_put_i32(r, waited);
         mcp_putc(r, '}');
         mcp_write_ok_suffix(r);
         return 0;
@@ -130,13 +207,10 @@ int mcp_svc_liveview(const char *name, const jobject *args, mcp_out *r, mcp_err 
             return -1;
         }
         fmt[0] = 0;
-        if (plat_lv_frame(handle->stage, MCP_STAGE_MAX, &len, &w, &h, fmt, sizeof(fmt), &truncated, &pitch) < 0) {
+        if (fill_lv_handle(handle, &len, &w, &h, fmt, (int)sizeof(fmt), &truncated, &pitch, err) < 0) {
             mcp_handle_release(handle);
-            mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "Live View frame is not mapped", 1, "not_applied");
             return -1;
         }
-        if (len < 0) len = 0;
-        if (len > MCP_STAGE_MAX) len = MCP_STAGE_MAX;
         if ((max_w > 0 && w > max_w) || (max_h > 0 && h > max_h)) {
             mcp_handle_release(handle);
             mcp_err_set(err, "UNSUPPORTED", "Live View frame is larger than the requested maximum", 0, "not_applied");
@@ -191,6 +265,14 @@ int mcp_svc_liveview(const char *name, const jobject *args, mcp_out *r, mcp_err 
                 mcp_err_set(err, "UNSUPPORTED", "Live View frame is larger than the requested maximum", 0, "not_applied");
                 return -1;
             }
+        }
+        if (mcp_stream_active) {
+            release_preview(lv_stream_id);
+            lv_stream_id = 0;
+            stream_have_copy = 0;
+            mcp_stream_active = 0;
+            mcp_stream_id[0] = 0;
+            mcp_stream_seq = 0;
         }
         applied = (!got_fps || fps == 0 || fps > 2) ? 2 : fps;
         stream_interval_ms = 1000 / applied;
@@ -249,32 +331,60 @@ int mcp_svc_liveview(const char *name, const jobject *args, mcp_out *r, mcp_err 
             if (have_after > 0 && mcp_stream_seq > after) dropped = mcp_stream_seq - after;
             if (stream_max_w > 0 && (max_w <= 0 || stream_max_w < max_w)) max_w = stream_max_w;
             if (stream_max_h > 0 && (max_h <= 0 || stream_max_h < max_h)) max_h = stream_max_h;
+            {
+                uint32_t waited_ms = 0;
             if (stream_have_copy) {
                 int now = plat_now_ms();
                 int elapsed = now - stream_last_ms;
-                if (elapsed >= 0 && elapsed < stream_interval_ms) {
-                    mcp_write_ok_prefix(r);
-                    mcp_puts(r, "{\"sequence\":");
-                    mcp_put_u32(r, mcp_stream_seq);
-                    mcp_puts(r, ",\"dropped\":");
-                    mcp_put_u32(r, dropped);
-                    mcp_puts(r, ",\"timeout\":false,\"throttled\":true,\"frame\":");
-                    if (lv_stream_id) {
-                        mcp_handle *prev = mcp_handle_find_id(lv_stream_id);
-                        if (prev && prev->kind == 4) {
-                            char fid[MCP_ID_MAX];
-                            mcp_id_from_u32(fid, "art-", prev->id, prev->generation);
-                            mcp_put_json_str(r, fid);
-                        } else mcp_puts(r, "null");
-                    } else mcp_puts(r, "null");
-                    if (have_timeout > 0) {
-                        mcp_puts(r, ",\"requested_timeout_ms\":");
-                        mcp_put_u32(r, timeout_ms);
-                        mcp_puts(r, ",\"waited_ms\":0");
+                /* Clock wrap or skew: treat as interval not elapsed. */
+                if (elapsed < 0) elapsed = 0;
+                if (elapsed < stream_interval_ms) {
+                    int need = stream_interval_ms - elapsed;
+                    if (have_timeout > 0 && timeout_ms > 0) {
+                        int wait = need;
+                        if ((uint32_t)wait > timeout_ms) wait = (int)timeout_ms;
+                        if (wait > 10000) wait = 10000;
+                        if (wait > 0) {
+                            plat_delay_ms(wait);
+                            waited_ms = (uint32_t)wait;
+                        }
+                        now = plat_now_ms();
+                        elapsed = now - stream_last_ms;
+                        if (elapsed < 0) elapsed = 0;
                     }
-                    mcp_puts(r, ",\"reason\":\"frame interval has not elapsed\"}");
-                    mcp_write_ok_suffix(r);
-                    return 0;
+                    if (elapsed < stream_interval_ms) {
+                        mcp_write_ok_prefix(r);
+                        mcp_puts(r, "{\"sequence\":");
+                        mcp_put_u32(r, mcp_stream_seq);
+                        mcp_puts(r, ",\"dropped\":");
+                        mcp_put_u32(r, dropped);
+                        if (have_timeout > 0 && timeout_ms > 0 && waited_ms > 0) {
+                            mcp_puts(r, ",\"timeout\":true,\"throttled\":true,\"frame\":null");
+                            mcp_puts(r, ",\"requested_timeout_ms\":");
+                            mcp_put_u32(r, timeout_ms);
+                            mcp_puts(r, ",\"waited_ms\":");
+                            mcp_put_u32(r, waited_ms);
+                            mcp_puts(r, ",\"reason\":\"frame interval did not elapse before timeout\"}");
+                        } else {
+                            mcp_puts(r, ",\"timeout\":false,\"throttled\":true,\"frame\":");
+                            if (lv_stream_id) {
+                                mcp_handle *prev = mcp_handle_find_id(lv_stream_id);
+                                if (prev && prev->kind == 4) {
+                                    char fid[MCP_ID_MAX];
+                                    mcp_id_from_u32(fid, "art-", prev->id, prev->generation);
+                                    mcp_put_json_str(r, fid);
+                                } else mcp_puts(r, "null");
+                            } else mcp_puts(r, "null");
+                            if (have_timeout > 0) {
+                                mcp_puts(r, ",\"requested_timeout_ms\":");
+                                mcp_put_u32(r, timeout_ms);
+                                mcp_puts(r, ",\"waited_ms\":0");
+                            }
+                            mcp_puts(r, ",\"reason\":\"frame interval has not elapsed\"}");
+                        }
+                        mcp_write_ok_suffix(r);
+                        return 0;
+                    }
                 }
             }
             release_preview(lv_stream_id);
@@ -285,13 +395,10 @@ int mcp_svc_liveview(const char *name, const jobject *args, mcp_out *r, mcp_err 
                 return -1;
             }
             fmt[0] = 0;
-            if (plat_lv_frame(handle->stage, MCP_STAGE_MAX, &len, &w, &h, fmt, sizeof(fmt), &truncated, &pitch) < 0) {
+            if (fill_lv_handle(handle, &len, &w, &h, fmt, (int)sizeof(fmt), &truncated, &pitch, err) < 0) {
                 mcp_handle_release(handle);
-                mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "Live View frame is not mapped", 1, "not_applied");
                 return -1;
             }
-            if (len < 0) len = 0;
-            if (len > MCP_STAGE_MAX) len = MCP_STAGE_MAX;
             if ((max_w > 0 && w > max_w) || (max_h > 0 && h > max_h)) {
                 mcp_handle_release(handle);
                 mcp_err_set(err, "UNSUPPORTED", "Live View frame is larger than the requested maximum", 0, "not_applied");
@@ -332,9 +439,11 @@ int mcp_svc_liveview(const char *name, const jobject *args, mcp_out *r, mcp_err 
             if (have_timeout > 0) {
                 mcp_puts(r, ",\"requested_timeout_ms\":");
                 mcp_put_u32(r, timeout_ms);
-                mcp_puts(r, ",\"waited_ms\":0");
+                mcp_puts(r, ",\"waited_ms\":");
+                mcp_put_u32(r, waited_ms);
             }
             mcp_putc(r, '}');
+            }
         }
         mcp_write_ok_suffix(r);
         return 0;
@@ -346,7 +455,15 @@ int mcp_svc_liveview(const char *name, const jobject *args, mcp_out *r, mcp_err 
             mcp_err_set(err, "STALE_HANDLE", "stream not found", 0, "not_applied");
             return -1;
         }
+        release_preview(lv_stream_id);
+        lv_stream_id = 0;
+        stream_have_copy = 0;
+        stream_last_ms = 0;
+        stream_max_w = 0;
+        stream_max_h = 0;
         mcp_stream_active = 0;
+        mcp_stream_id[0] = 0;
+        mcp_stream_seq = 0;
         mcp_write_ok_prefix(r);
         mcp_puts(r, "{\"closed\":true}");
         mcp_write_ok_suffix(r);
@@ -379,11 +496,19 @@ int mcp_svc_liveview(const char *name, const jobject *args, mcp_out *r, mcp_err 
             mcp_err_set(err, "QUOTA_EXCEEDED", "no free handles", 1, "not_applied");
             return -1;
         }
-        if (plat_raw_copy(handle->stage, MCP_STAGE_MAX, &len, &w, &h, &pitch, &bpp, &truncated) < 0) {
+        if (mcp_handle_ensure_blob(handle, MCP_LV_FRAME_MAX) < 0) {
+            mcp_handle_release(handle);
+            mcp_err_set(err, "QUOTA_EXCEEDED", "RAW frame buffer could not be allocated", 1, "not_applied");
+            return -1;
+        }
+        if (plat_raw_copy(mcp_handle_bytes(handle), (int)mcp_handle_cap(handle),
+                          &len, &w, &h, &pitch, &bpp, &truncated) < 0) {
             mcp_handle_release(handle);
             mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "RAW buffer is not mapped", 1, "not_applied");
             return -1;
         }
+        if (len < 0) len = 0;
+        if ((uint32_t)len > mcp_handle_cap(handle)) len = (int)mcp_handle_cap(handle);
         handle->size = (uint32_t)len;
         handle->received = (uint32_t)len;
         mcp_write_ok_prefix(r);

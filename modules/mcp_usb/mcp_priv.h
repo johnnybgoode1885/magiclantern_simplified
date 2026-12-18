@@ -88,8 +88,14 @@ typedef struct {
     char mode[12];
     char sha256[65];
     uint8_t stage[MCP_STAGE_MAX];
+    uint8_t *blob;       /* optional heap payload for LV/raw frames */
+    uint32_t blob_cap;
     int closed;
 } mcp_handle;
+
+uint8_t *mcp_handle_bytes(mcp_handle *h);
+uint32_t mcp_handle_cap(const mcp_handle *h);
+int mcp_handle_ensure_blob(mcp_handle *h, uint32_t need);
 
 typedef struct {
     int used;
@@ -171,14 +177,22 @@ extern int mcp_menu_profile;
 extern int mcp_priv_confirm;
 extern int mcp_recording_owned;
 extern int mcp_video_stop_unknown;
+extern char mcp_video_pending_clip[80];
 extern int mcp_watch_until_ms;
 char plat_drive_letter(const char *volume);
 void mcp_fs_recover(void);
+void mcp_etag_of_path(const char *native, char *out, int cap);
+const char *mcp_common_unavailable(const char *tool);
+void mcp_clear_capture_state(void);
+void mcp_liveview_reset_owned(void);
 #ifdef MCP_HOST
 extern int mcp_host_failpoint;
 extern int mcp_host_fail_skip;
 #endif
 extern int mcp_expired_lock;
+/* Lease idle-expired while an MCP recording (or pending clip) still needs video_stop. */
+extern int mcp_lease_finalize_only;
+void mcp_apply_deferred_expired_lock(void);
 extern uint32_t mcp_event_seq;
 extern int mcp_capture_busy;
 extern uint32_t mcp_video_max_s;
@@ -248,6 +262,10 @@ int plat_lv_geometry(int *w, int *h, int *pitch, char *fmt, int fcap);
 int plat_battery_bars(int *bars);
 int plat_battery_percent(int *pct);
 int plat_efic_temp(int *raw);
+/* Returns 0 and writes Celsius only when a validated conversion exists. */
+int plat_efic_temp_c(int *celsius);
+int plat_restart(void);
+int plat_shutter_lines(int sw1, int sw2, int hold_ms);
 int plat_lens_focal_mm(int *mm);
 int plat_lens_focus_cm(int *cm);
 int plat_shutter_count(int *count);
@@ -266,6 +284,13 @@ int plat_fs_space(const char *volume, uint64_t *free_bytes, uint64_t *total_byte
 void plat_test_set_free(uint64_t bytes);
 int plat_fs_stat(const char *native, int *is_dir, uint32_t *size, uint32_t *mtime, uint32_t *attr);
 int plat_fs_list(const char *native, int index, char *name, int ncap, int *is_dir, uint32_t *size, uint32_t *mtime);
+/* One directory walk: fill up to `limit` entries starting at 0-based `start`.
+ * `names` holds `limit` consecutive buffers of `ncap` bytes each.
+ * Returns filled count, or -1 if a name does not fit. *has_more is set when more remain. */
+int plat_fs_list_page(const char *native, int start, int limit,
+                      char *names, int ncap,
+                      int *is_dir, uint32_t *size, uint32_t *mtime,
+                      int *has_more);
 int plat_fs_mkdir(const char *native);
 int plat_fs_create(const char *native, int exclusive);
 int plat_fs_read(const char *native, uint32_t offset, uint8_t *buf, uint32_t len, uint32_t *got);

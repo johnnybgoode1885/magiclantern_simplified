@@ -274,11 +274,31 @@ int mcp_svc_device(const char *name, const jobject *args, mcp_out *r, mcp_err *e
         }
         for (i = 0; i < MCP_JOBS; i++)
             if (mcp_jobs[i].used && strcmp(mcp_jobs[i].state, "running") == 0) active++;
+        if ((mcp_recording_owned && plat_is_recording()) ||
+            mcp_video_pending_clip[0] || mcp_video_stop_unknown) {
+            /* Same as idle-expiry: keep lease for video_stop; do not drop mid-recording. */
+            mcp_release_owned();
+            mcp_grant_reset();
+            memset(mcp_nonces, 0, sizeof(mcp_nonces));
+            mcp_priv_confirm = 0;
+            mcp_lease_finalize_only = 1;
+            mcp_touch_lease();
+            mcp_write_ok_prefix(r);
+            mcp_puts(r, "{\"released\":false,\"finalize_only\":true,\"active_jobs\":");
+            mcp_put_i32(r, active);
+            mcp_puts(r, ",\"reason\":\"recording or pending clip requires video_stop first\"}");
+            mcp_write_ok_suffix(r);
+            return 0;
+        }
         mcp_lease_active = 0;
+        mcp_lease_finalize_only = 0;
         mcp_release_owned();
         memset(mcp_nonces, 0, sizeof(mcp_nonces));
+        mcp_priv_confirm = 0;
         plat_set_profile(0);
         mcp_host_profile = -1;
+        mcp_host_signed_profile = -1;
+        if (!plat_is_fake()) plat_set_writes_unlocked(0);
         mcp_write_ok_prefix(r);
         mcp_puts(r, "{\"released\":true,\"active_jobs\":");
         mcp_put_i32(r, active);

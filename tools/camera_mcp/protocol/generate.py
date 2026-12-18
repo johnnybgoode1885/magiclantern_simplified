@@ -112,6 +112,17 @@ add("camera_exposure_mode_set", "Request an exposure mode from the advertised su
 add("photo_capture", "Capture one photo. Distinguishes shutter accepted, exposure complete and file finalized.", obj({"destination": {"type": "string", "enum": ["card", "host", "both"]}, "autofocus": BOOL, "timeout_ms": U32}), "W", 1)
 add("photo_burst", "Capture a bounded burst on the camera.", obj({"count": {"type": "integer", "minimum": 1, "maximum": 9}, "interval_ms": U32, "autofocus": BOOL}, ["count"]), "W", 1)
 add("photo_bracket", "Capture a bounded exposure bracket and restore settings when requested.", obj({"ev_offsets": {"type": "array", "minItems": 1, "maxItems": 9, "items": I32}, "base_settings": obj({}), "restore": BOOL}, ["ev_offsets"]), "W", 1)
+add("photo_focus_stack", "Drive focus between shots and capture a bounded stack on the card.", obj({
+    "count": {"type": "integer", "minimum": 2, "maximum": 9},
+    "direction": {"type": "string", "enum": ["near", "far"]},
+    "steps_per_shot": {"type": "integer", "minimum": 1, "maximum": 100},
+    "autofocus_first": BOOL,
+}, ["count", "direction", "steps_per_shot"]), "W", 1)
+add("shutter_control", "Direct half/full shutter lines (SW1/SW2). Does not invent a saved file path.", obj({
+    "sw1": BOOL, "sw2": BOOL, "hold_ms": {"type": "integer", "minimum": 0, "maximum": 5000},
+}), "W", 1)
+add("mirror_control", "Request mirror up/down when a validated primitive exists.", obj({"action": {"type": "string", "enum": ["up", "down", "cycle"]}}, ["action"]), "X", 4)
+add("lens_stabilizer_set", "Set lens image stabilizer when a validated setter exists.", obj({"enabled": BOOL}, ["enabled"]), "W", 1)
 add("focus_autofocus", "Run autofocus and report confirmed or unknown result.", obj({"region": obj({"x": I32, "y": I32, "w": I32, "h": I32}), "timeout_ms": U32}), "W", 1)
 add("focus_drive", "Drive manual focus by relative steps. Absolute distance is not assumed.", obj({"direction": {"type": "string", "enum": ["near", "far"]}, "steps": {"type": "integer", "minimum": 1, "maximum": 100}, "step_size": U32}, ["direction", "steps"]), "W", 1)
 add("video_formats", "List validated format combinations for Canon or ML RAW backends.", obj({"backend": {"type": "string", "enum": ["canon", "ml_raw"]}}), "R", 0, idempotent=True)
@@ -142,6 +153,14 @@ add("ram_regions", "List verified existing RAM regions and allowed access.", obj
 add("ram_region_read", "Read a snapshot from an allowlisted existing region.", obj({"region_id": ID, "offset": U32, "length": U32}, ["region_id", "offset", "length"]), "X", 4, readonly=True)
 add("ram_region_write", "Write an allowlisted existing region under maintenance unlock.", obj({"region_id": ID, "offset": U32, "artifact_id": ID, "expected_digest": S}, ["region_id", "offset", "artifact_id", "expected_digest"]), "X", 4)
 add("ram_dump", "Dump allowlisted regions with per-segment checksums.", obj({"region_ids": {"type": "array", "items": ID, "maxItems": 8, "minItems": 1}, "max_bytes": U32}, ["region_ids"]), "X", 4)
+add("ram_execute", "Execute at an owned or allowlisted address when a trampoline exists.", obj({"object_id": ID, "entry_offset": U32, "arg0": U32}, ["object_id", "entry_offset"]), "X", 4)
+add("cpu_regs_read", "Read CPU registers when a debug path exists.", obj({"names": KEYS}, ["names"]), "X", 4, readonly=True)
+add("cpu_regs_write", "Write CPU registers when a debug path exists.", obj({"values": obj({})}, ["values"]), "X", 4)
+add("cpu_regs_execute", "Continue or step CPU execution when a debug path exists.", obj({"action": {"type": "string", "enum": ["continue", "step", "halt"]}}, ["action"]), "X", 4)
+add("sensor_regs_read", "Read allowlisted imaging/sensor MMIO.", obj({"region_id": ID, "offset": U32, "length": U32}, ["region_id", "offset", "length"]), "X", 4, readonly=True)
+add("sensor_regs_write", "Write allowlisted imaging/sensor MMIO.", obj({"region_id": ID, "offset": U32, "value": U32}, ["region_id", "offset", "value"]), "X", 4)
+add("sensor_regs_execute", "Trigger an allowlisted sensor command sequence.", obj({"sequence_id": S}, ["sequence_id"]), "X", 4)
+add("sidechannel_info", "Advertise high-rate USB media backends that must not use MCP JSON for frame bytes.", obj({}), "R", 0, idempotent=True)
 
 add("sensors_list", "List sensor descriptors, units, source, sample rate and availability.", obj({"cursor": CUR, "limit": LIM}), "R", 0, idempotent=True)
 add("sensors_read", "Read samples with value, unit, time, quality and reason.", obj({"ids": KEYS, "max_age_ms": U32}, ["ids"]), "R", 0, idempotent=True)

@@ -3,6 +3,7 @@
 int mcp_svc_diag(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
 {
     if (strcmp(name, "diag_status") == 0) {
+        int bars = 0, temp = 0, temp_c = 0, tasks = 0;
         mcp_write_ok_prefix(r);
         mcp_puts(r, "{\"free_heap\":");
         mcp_put_i32(r, plat_free_mem());
@@ -16,7 +17,33 @@ int mcp_svc_diag(const char *name, const jobject *args, mcp_out *r, mcp_err *err
         mcp_put_json_str(r, plat_backend_name());
         mcp_puts(r, ",\"log_dropped\":");
         mcp_put_i32(r, mcp_log_dropped);
+        mcp_puts(r, ",\"battery_bars\":");
+        if (plat_battery_bars(&bars) == 0) mcp_put_i32(r, bars); else mcp_puts(r, "null");
+        mcp_puts(r, ",\"battery_percent\":");
+        {
+            int pct = 0;
+            if (plat_battery_percent(&pct) == 0) mcp_put_i32(r, pct); else mcp_puts(r, "null");
+        }
+        mcp_puts(r, ",\"efic_temp_raw\":");
+        if (plat_efic_temp(&temp) == 0) mcp_put_i32(r, temp); else mcp_puts(r, "null");
+        mcp_puts(r, ",\"efic_temp_c\":");
+        if (plat_efic_temp_c(&temp_c) == 0) mcp_put_i32(r, temp_c); else mcp_puts(r, "null");
+        mcp_puts(r, ",\"task_max\":");
+        tasks = plat_task_max();
+        if (tasks > 0) mcp_put_i32(r, tasks); else mcp_puts(r, "null");
+        mcp_puts(r, ",\"cpu_percent\":null,\"cpu_percent_reason\":\"DryOS does not export a validated CPU utilization counter\",\"recording\":");
+        mcp_puts(r, plat_is_recording() ? "true" : "false");
         mcp_putc(r, '}');
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "sidechannel_info") == 0) {
+        mcp_write_ok_prefix(r);
+        mcp_puts(r, "{\"mcp_json_frames\":false,\"backends\":[");
+        mcp_puts(r, "{\"id\":\"ptp_preview\",\"plane\":\"control_preview\",\"status\":\"mcp_liveview_stream\",\"max_fps\":2},");
+        mcp_puts(r, "{\"id\":\"usbraw4\",\"plane\":\"high_rate_raw\",\"status\":\"separate_module\",\"bound\":false},");
+        mcp_puts(r, "{\"id\":\"usbplus\",\"plane\":\"high_rate_media\",\"status\":\"separate_module\",\"bound\":false}");
+        mcp_puts(r, "],\"guidance\":\"use MCP for start/stop and telemetry; carry video/RAW/PCM on a dedicated USB ingest process\"}");
         mcp_write_ok_suffix(r);
         return 0;
     }

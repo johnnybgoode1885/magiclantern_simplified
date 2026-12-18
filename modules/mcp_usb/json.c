@@ -458,6 +458,7 @@ int json_parse_object(const char *s, int n, jobject *o, mcp_err *err)
 const jfield *json_get(const jobject *o, const char *key)
 {
     int i;
+    if (!o || !key) return NULL;
     for (i = 0; i < o->n; i++)
         if (strcmp(o->f[i].key, key) == 0) return &o->f[i];
     return NULL;

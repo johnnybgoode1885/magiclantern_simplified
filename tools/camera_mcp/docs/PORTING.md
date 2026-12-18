@@ -1,0 +1,34 @@
+# Porting record
+
+Target: Canon EOS 5D Mark IV, firmware 1.3.3, Magic Lantern platform `5D4.133`.
+ML branch: `dev` with local uncommitted work.
+License: GPL v2.
+Firmware fingerprint: survey ROM `data/LOGS/ROM1.BIN` SHA-256 `f8c99dda61b9a27775197b2da9ed6658f5d8dae2be72a59443437bccfa98e159`.
+
+## Discovery
+
+| Area | Evidence | Decision | Status |
+|---|---|---|---|
+| PTP registration | `ptp_5d4_add_operation` at FE4405A4, used by rawusb/usbstor | Register opcode `0xA1EC` | static trace |
+| Opcode collisions | 0xA1E8..0xA1EB and 0xA1ED already used | Use 0xA1EC | static trace |
+| Volume mapping | `fio-ml.c` CARD A=`A` CF, CARD B=`B` SD | logical `cf`/`sd` | static trace |
+| Module loader | 5D4 loads `.mo` modules | Prototype as `mcpusb.mo` | static trace |
+| Restart / shutdown | `copy_and_restart` is boot trampoline; no safe software power-off | `PHYSICAL_ACTION_REQUIRED` | static trace |
+| Empty directory delete | `FE4946A3` Thumb empty-dir remove (usbstor/usbclean v2); signature `b5f8 4604` at `FE4946A2` | `plat_fs_remove` uses it for directories | static + ROM bytes |
+| Preview frame | `plat_lv_frame` / geometry | host fake jpeg; camera path needs H08 | host tested / hardware open |
+| Photo RAW | no separate mapped buffer | `UNSUPPORTED` for `photo_raw` | host tested |
+| Live View RAW | mapped when available; black/white/CFA null when unknown | report measured fields only | host tested |
+| Existing RAM regions | no validated allowlist | `ram_regions` empty; read/write/dump `UNSUPPORTED` | open |
+| Owned RAM | in-module alloc/read/write/resize/zero/free | host tested; H09 unrun | host tested |
+| Keep-awake | `powersave_prohibit` / `permit` | expires; reported in `power_status` | host tested / hardware open |
+| Standby / wake | PauseLiveView / ResumeLiveView | standby requires LV; wake is resume, not power-on | host tested / hardware open |
+| Autosleep set | `PROP_AUTO_POWEROFF_TIME` not on 5D4 write allowlist | `UNSUPPORTED` | static trace |
+| Device entropy / key storage | not verified | development HMAC key, weaker guarantees | open |
+| Recovery bootstrap | none proven | manual card-reader restore | open |
+| Package install | no validated package format | verify hashes staged bytes; commit/rollback `UNSUPPORTED` | host tested |
+| ML RAW recording | not validated for MCP | refused on hardware | static / host |
+| Video formats catalog | only current movie mode observed | no invented combinations | host tested |
+| Max-duration stop | housekeeping stops recording; clip path kept for `video_stop` | finalized when path exists | host tested |
+
+Do not copy addresses from another camera.
+Hardware gates H01–H15 remain blocked until a Canon USB device is attached.

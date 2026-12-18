@@ -153,6 +153,30 @@ int plat_lv_on(void) { return lv; }
 int plat_battery_bars(int *bars) { *bars = battery_level_bars; return 0; }
 int plat_battery_percent(int *pct) { (void)pct; return -1; }
 int plat_efic_temp(int *raw) { *raw = efic_temp; return 0; }
+int plat_efic_temp_c(int *celsius)
+{
+    /* 5D4.133 has no validated EFIC_CELSIUS conversion in consts.h. */
+    (void)celsius;
+    return -1;
+}
+extern int ml_5d4_recovery_request(void);
+int plat_restart(void)
+{
+    if (RECORDING) return -2;
+    return ml_5d4_recovery_request() ? 0 : -1;
+}
+int plat_shutter_lines(int sw1, int sw2, int hold_ms)
+{
+    if (hold_ms < 0) hold_ms = 0;
+    if (hold_ms > 5000) hold_ms = 5000;
+    if (sw1) SW1(1, 0); else SW1(0, 0);
+    if (sw2) SW2(1, 0); else SW2(0, 0);
+    if (hold_ms) msleep(hold_ms);
+    /* Pulse semantics: always release after hold (or immediately if hold_ms==0). */
+    SW2(0, 0);
+    SW1(0, 0);
+    return 0;
+}
 int plat_lens_focal_mm(int *mm)
 {
     if (!mm || !lens_info.focal_len || lens_info.focal_len > 1000) return -1;
@@ -245,6 +269,7 @@ int plat_fs_stat(const char *native, int *isdir, uint32_t *size, uint32_t *mtime
 {
     uint32_t sz = 0;
     if (is_dir(native)) {
+        /* No verified directory mtime on this FIO path; 0 means unknown (JSON null). */
         *isdir = 1; *size = 0; *mtime = 0; *attr = 0x10;
         return 0;
     }
@@ -252,24 +277,23 @@ int plat_fs_stat(const char *native, int *isdir, uint32_t *size, uint32_t *mtime
     *isdir = 0;
     if (FIO_GetFileSize(native, &sz) != 0) sz = 0;
     *size = sz;
-    *mtime = sz;
-    if (sz) {
-        uint8_t head[16];
-        uint32_t got = 0, i, mix = sz;
-        if (plat_fs_read(native, 0, head, sz < 16 ? sz : 16, &got) == 0) {
-            for (i = 0; i < got; i++) mix = mix * 33u + head[i];
-            *mtime = mix;
-        }
-    }
+    /* Do not invent mtime from size/content; etag mixes content separately. */
+    *mtime = 0;
     *attr = 0x20;
     return 0;
 }
 
-int plat_fs_list(const char *native, int index, char *name, int ncap, int *isdir, uint32_t *size, uint32_t *mtime)
+int plat_fs_list_page(const char *native, int start, int limit,
+                      char *names, int ncap,
+                      int *isdir, uint32_t *size, uint32_t *mtime,
+                      int *has_more)
 {
-    struct fio_file *file = alloc_fio_file();
+    struct fio_file *file;
     struct fio_dirent *dir;
-    int i = 0;
+    int seen = 0, filled = 0;
+    if (has_more) *has_more = 0;
+    if (start < 0 || limit < 1 || !names || ncap < 2) return -1;
+    file = alloc_fio_file();
     if (!file) return -1;
     dir = FIO_FindFirstEx(native, file);
     if (!dir || IS_ERROR(dir)) {
@@ -278,32 +302,64 @@ int plat_fs_list(const char *native, int index, char *name, int ncap, int *isdir
     }
     do {
         struct file_info info = convert_fio_file_info(file);
+        char *slot;
+        int di;
+        uint32_t sz, mt;
         if (info.name[0] == '.' && (info.name[1] == 0 || (info.name[1] == '.' && info.name[2] == 0)))
             continue;
-        if (i++ != index) continue;
-        if ((int)strlen(info.name) >= ncap) continue;
-        strncpy(name, info.name, (size_t)ncap - 1);
-        name[ncap-1] = 0;
-        *isdir = (info.mode & 0x10) ? 1 : 0;
-        *size = info.size;
-        *mtime = (uint32_t)info.timestamp;
-        if (!*isdir) {
+        if (seen < start) {
+            seen++;
+            continue;
+        }
+        if (filled >= limit) {
+            if (has_more) *has_more = 1;
+            break;
+        }
+        if ((int)strlen(info.name) >= ncap) {
+            /* Skip overlong names; keep the page and cursor moving. */
+            seen++;
+            continue;
+        }
+        slot = names + filled * ncap;
+        strncpy(slot, info.name, (size_t)ncap - 1);
+        slot[ncap - 1] = 0;
+        di = (info.mode & 0x10) ? 1 : 0;
+        sz = info.size;
+        mt = (uint32_t)info.timestamp;
+        if (!di) {
             char child[128];
-            uint32_t sz = 0;
+            uint32_t fsz = 0;
             int n = 0, k = 0;
             while (native[n] && n + 1 < (int)sizeof(child)) { child[n] = native[n]; n++; }
-            if (n > 0 && child[n-1] != '/' && n + 1 < (int)sizeof(child)) child[n++] = '/';
+            if (n > 0 && child[n - 1] != '/' && n + 1 < (int)sizeof(child)) child[n++] = '/';
             while (info.name[k] && n + 1 < (int)sizeof(child)) child[n++] = info.name[k++];
             child[n] = 0;
-            if (n < 127 && FIO_GetFileSize(child, &sz) == 0) *size = sz;
+            if (n < 127 && FIO_GetFileSize(child, &fsz) == 0) sz = fsz;
         }
-        FIO_FindClose(dir);
-        plat_free(file);
-        return 1;
+        if (isdir) isdir[filled] = di;
+        if (size) size[filled] = sz;
+        if (mtime) mtime[filled] = mt;
+        filled++;
+        seen++;
     } while (FIO_FindNextEx(dir, file) == 0);
     FIO_FindClose(dir);
     plat_free(file);
-    return 0;
+    return filled;
+}
+
+int plat_fs_list(const char *native, int index, char *name, int ncap, int *isdir, uint32_t *size, uint32_t *mtime)
+{
+    int di = 0;
+    uint32_t sz = 0, mt = 0;
+    int more = 0;
+    int n = plat_fs_list_page(native, index, 1, name, ncap, &di, &sz, &mt, &more);
+    (void)more;
+    if (n < 0) return -1;
+    if (n == 0) return 0;
+    if (isdir) *isdir = di;
+    if (size) *size = sz;
+    if (mtime) *mtime = mt;
+    return 1;
 }
 
 int plat_fs_mkdir(const char *native) { return FIO_CreateDirectory(native) < 0 ? -1 : 0; }
@@ -374,9 +430,22 @@ int plat_fs_write_all(const char *native, const uint8_t *buf, uint32_t len)
     return n == (int)len ? 0 : -1;
 }
 
+/* Empty-directory remove at FE4946A3, same entry usbstor verifies (usbclean v2). */
+static int remove_empty_directory(const char *native)
+{
+    if (!native || !native[0]) return -1;
+    if (*(volatile uint16_t *)0xfe4946a2 != 0xb5f8 ||
+        *(volatile uint16_t *)0xfe4946a4 != 0x4604)
+        return -1;
+    {
+        int (*remove_empty)(const char *) = (void *)0xfe4946a3;
+        return remove_empty(native) == 0 ? 0 : -1;
+    }
+}
+
 int plat_fs_remove(const char *native)
 {
-    if (is_dir(native)) return -2;
+    if (is_dir(native)) return remove_empty_directory(native);
     return FIO_RemoveFile(native) < 0 ? -1 : 0;
 }
 int plat_fs_rename(const char *src, const char *dst)
@@ -674,17 +743,100 @@ int plat_exposure_set(const char *mode)
     return shooting_mode == m ? 0 : -1;
 }
 
+/* Build /DCIM/... logical path for PREFIX_####EXT if the native file exists.
+ * Prefer newest mtime; on a tie (including always-zero mtime) keep the earlier
+ * extension so RAW (.CR2/.CR3) wins over JPEG when both exist. */
+static int dcim_logical_file(const char *prefix, int number, const char *const *exts,
+                             char *out, int cap)
+{
+    const char *dcim = get_dcim_dir();
+    int e, found = 0, best_rank = 0;
+    uint32_t best_mt = 0;
+    char best[96];
+    if (!out || cap < 2 || !prefix || !exts || number < 1 || !dcim || !dcim[0]) return -1;
+    out[0] = 0;
+    best[0] = 0;
+    for (e = 0; exts[e]; e++) {
+        char native[128];
+        const char *slash;
+        int n = 0, is_dir = 0;
+        uint32_t size = 0, mt = 0, at = 0;
+        const char *p = dcim;
+        while (*p && n + 1 < (int)sizeof(native)) native[n++] = *p++;
+        if (n + 1 < (int)sizeof(native)) native[n++] = '/';
+        p = prefix;
+        while (*p && n + 1 < (int)sizeof(native)) native[n++] = *p++;
+        {
+            char num[8];
+            int v = number % 10000;
+            num[0] = (char)('0' + (v / 1000) % 10);
+            num[1] = (char)('0' + (v / 100) % 10);
+            num[2] = (char)('0' + (v / 10) % 10);
+            num[3] = (char)('0' + (v % 10));
+            num[4] = 0;
+            p = num;
+            while (*p && n + 1 < (int)sizeof(native)) native[n++] = *p++;
+        }
+        p = exts[e];
+        while (*p && n + 1 < (int)sizeof(native)) native[n++] = *p++;
+        native[n] = 0;
+        if (!is_file(native)) continue;
+        if (plat_fs_stat(native, &is_dir, &size, &mt, &at) < 0) mt = 0;
+        slash = strchr(native, ':');
+        if (!slash || slash[1] != '/') continue;
+        slash++;
+        n = 0;
+        while (slash[n] && n + 1 < (int)sizeof(best)) {
+            best[n] = slash[n];
+            n++;
+        }
+        best[n] = 0;
+        if (best[0] != '/') continue;
+        if (!found || mt > best_mt || (mt == best_mt && e < best_rank)) {
+            found = 1;
+            best_mt = mt;
+            best_rank = e;
+            n = 0;
+            while (best[n] && n + 1 < cap) {
+                out[n] = best[n];
+                n++;
+            }
+            out[n] = 0;
+        }
+    }
+    return found ? 0 : -1;
+}
+
 int plat_photo_capture(int autofocus, char *file_out, int fcap)
 {
-    int rc = take_a_pic(autofocus);
-    strncpy(file_out, "card", (size_t)fcap - 1);
-    return rc ? -1 : 0;
+    struct card_info *card = get_shooting_card();
+    int before = card ? card->file_number : -1;
+    int waited = 0;
+    int rc;
+    static const char *exts[] = { ".CR2", ".CR3", ".JPG", ".JPEG", 0 };
+    if (file_out && fcap > 0) file_out[0] = 0;
+    rc = take_a_pic(autofocus);
+    if (rc) return -1;
+    while (card && before >= 0 && card->file_number == before && waited < 5000) {
+        msleep(50);
+        waited += 50;
+    }
+    /* Only bind a DCIM path when the file counter advanced for this shot. */
+    if (file_out && fcap > 24 && card && before >= 0 && card->file_number > before)
+        (void)dcim_logical_file("IMG_", card->file_number, exts, file_out, fcap);
+    return 0;
 }
+
+static int video_file_before = -1;
+static char video_last_clip[96];
 
 int plat_video_start(void)
 {
+    struct card_info *card = get_shooting_card();
     int waited = 0;
     if (RECORDING) return -1;
+    video_file_before = card ? card->file_number : -1;
+    video_last_clip[0] = 0;
     schedule_movie_start();
     while (!RECORDING && waited < 2000) {
         msleep(50);
@@ -694,17 +846,40 @@ int plat_video_start(void)
 }
 void plat_last_clip(char *out, int cap)
 {
-    if (out && cap > 0) out[0] = 0;
+    if (!out || cap < 1) return;
+    out[0] = 0;
+    if (!video_last_clip[0]) return;
+    strncpy(out, video_last_clip, (size_t)cap - 1);
+    out[cap - 1] = 0;
 }
 int plat_video_stop(void)
 {
+    struct card_info *card = get_shooting_card();
     int waited = 0;
+    static const char *exts[] = { ".MOV", ".MP4", 0 };
+    static const char *prefixes[] = { "MVI_", "IMG_", 0 };
     schedule_movie_end();
     while (RECORDING && waited < 4000) {
         msleep(50);
         waited += 50;
     }
-    return RECORDING ? -1 : 0;
+    if (RECORDING) return -1;
+    video_last_clip[0] = 0;
+    waited = 0;
+    while (card && video_file_before >= 0 && card->file_number == video_file_before && waited < 3000) {
+        msleep(50);
+        waited += 50;
+    }
+    /* Require the file counter to advance; do not bind an older clip number. */
+    if (card && video_file_before >= 0 && card->file_number > video_file_before) {
+        int p;
+        for (p = 0; prefixes[p]; p++) {
+            if (dcim_logical_file(prefixes[p], card->file_number, exts,
+                                  video_last_clip, (int)sizeof(video_last_clip)) == 0)
+                break;
+        }
+    }
+    return 0;
 }
 int plat_lv_enable(void)
 {
@@ -971,18 +1146,10 @@ int plat_is_fake(void) { return 0; }
 const char *plat_backend_name(void) { return "ml"; }
 const char *plat_unavailable_reason(const char *tool)
 {
-    if (strcmp(tool, "ml_settings_import") == 0) return "ML import apply is not implemented";
-    if (strcmp(tool, "ml_update_verify") == 0 || strcmp(tool, "ml_update_rollback") == 0)
-        return "update verify/rollback has no package installer";
-    if (strcmp(tool, "camera_mode_set") == 0) return "photo/video selector has no software setter";
-    if (strcmp(tool, "ram_region_read") == 0 || strcmp(tool, "ram_region_write") == 0 || strcmp(tool, "ram_dump") == 0)
-        return "no bounded RAM map is linked into this build";
-    if (strcmp(tool, "camera_restart") == 0 || strcmp(tool, "power_shutdown") == 0)
-        return "this firmware build has no software restart call";
-    if (strcmp(tool, "diag_tasks") == 0) return "task metadata layout is not validated";
-    if (strcmp(tool, "ml_update_commit") == 0) return "update commit requires spare-media validation";
-    if (strcmp(tool, "canon_settings_reset") == 0) return "setting reset defaults are not validated";
-    if (strcmp(tool, "ml_settings_load") == 0) return "safe live reload is not proven";
+    const char *common = mcp_common_unavailable(tool);
+    if (common) return common;
+    if (strcmp(tool, "ml_update_verify") == 0)
+        return "update verify requires a validated package format";
     return NULL;
 }
 
