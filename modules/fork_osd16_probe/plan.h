@@ -1,0 +1,9 @@
+#define AREA 1
+#define FORMAT 1
+#define SOUND 1
+#define METER 11
+#define PRE 2
+#define WRITE_POLICY 1
+#define EXTRA_RAW_BUFFER 4
+#define RAW_STANDBY 0
+#define WARM 1
