@@ -408,6 +408,7 @@ static int write_frame(FILE *file, const struct frame *frame, uint32_t number,
     return 1;
 }
 
+static void dma_clean_range(uint32_t addr, uint32_t size);
 static int allocation_failures;
 static int half_count[2];       /* buffers registered per address half (bit 29) */
 static int wrong_half_strikes;
@@ -439,6 +440,11 @@ static void allocate_one(void)
         wrong_half_strikes++;
         return;
     }
+    /* fio_malloc hands out the uncached alias but does not touch the cache.
+     * Write back dirty lines of a previous cached owner now, so a later
+     * eviction cannot overwrite the header, pixels or padding after EDMAC
+     * and the CPU have written them uncached (as fhd_allocate does). */
+    dma_clean_range(frame - 64, FRAME_BYTES + 64 + 512);
     if (!raw_5d4_rec_add_buffer(frame))
     {
         fio_free(allocation);
