@@ -1032,14 +1032,32 @@ static void test_short_and_alloc(void)
     make_grant("sh7", "fs_truncate", args, grant);
     snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":461,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_truncate\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"sh7\",\"grant\":\"%s\"}}}", args, grant);
     mcp_host_failpoint = 7;
-    mcp_host_fail_skip = 1;
+    /* Skip the etag I/O buffers (they fall back to a stack buffer) and the
+     * truncate buffer, so the staged-replace verify buffer is the one to fail. */
+    mcp_host_fail_skip = 3;
     rpc(req, json, sizeof(json));
     expect(strstr(json, "QUOTA_EXCEEDED") != NULL, "allocation failure is reported");
+    expect(strstr(json, "verify buffer failed") != NULL, "the staged-replace verify buffer failed");
     expect(strstr(json, "not_applied") != NULL, "allocation failure does not apply");
     got = 0;
     expect(plat_fs_read("B:/DCIM/SHORT.BIN", 0, gotb, 8, &got) == 0 && got == 8 && memcmp(gotb, "ORIGINAL", 8) == 0, "original remains after an allocation failure");
     mcp_host_failpoint = 0;
     mcp_host_fail_skip = 0;
+    {
+        /* Large I/O buffer unavailable: the etag falls back to 256-byte reads
+         * and must come out the same. */
+        static uint8_t big[40000];
+        char e1[64], e2[64];
+        for (i = 0; i < (int)sizeof(big); i++) big[i] = (uint8_t)(i * 31 + 3);
+        plat_fs_write_all("B:/DCIM/BIG.BIN", big, sizeof(big));
+        expect(grab_etag("/DCIM/BIG.BIN", e1, sizeof(e1)) == 0, "big etag");
+        mcp_host_failpoint = 7;
+        mcp_host_fail_skip = 0;
+        expect(grab_etag("/DCIM/BIG.BIN", e2, sizeof(e2)) == 0, "big etag without heap buffer");
+        mcp_host_failpoint = 0;
+        expect(strcmp(e1, e2) == 0, "etag does not depend on the I/O buffer size");
+        plat_fs_remove("B:/DCIM/BIG.BIN");
+    }
 }
 
 static void test_tasks(void)
