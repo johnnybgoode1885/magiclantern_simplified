@@ -1296,7 +1296,10 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         mcp_puts(r, ",\"etag\":");
         {
             char etag[48];
-            etag_of_file(native, size, mtime, is_dir, etag, sizeof(etag));
+            /* check_etag() just read the whole file to match `expected`;
+             * reuse it rather than reading the file a second time. */
+            if (expected[0] && strlen(expected) < sizeof(etag)) strcpy(etag, expected);
+            else etag_of_file(native, size, mtime, is_dir, etag, sizeof(etag));
             mcp_put_json_str(r, etag);
             {
             mcp_handle *h = mcp_handle_alloc(1);
@@ -1323,6 +1326,8 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
             h->stage_path[0] = 0;
             strncpy(h->expected_etag, etag, sizeof(h->expected_etag) - 1);
             h->expected_etag[sizeof(h->expected_etag) - 1] = 0;
+            h->etag_checked = 1;
+            h->etag_seq = mcp_mutation_seq;
             if (got <= 128) h->closed = 1;
             mcp_puts(r, ",\"object_id\":");
             put_handle_id(r, "obj-", h);

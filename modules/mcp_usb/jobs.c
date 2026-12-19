@@ -21,6 +21,7 @@ int mcp_lease_last_ms;
 int mcp_host_profile = -1;
 int mcp_host_signed_profile = -1;
 int mcp_state_revision;
+uint32_t mcp_mutation_seq;
 char mcp_device_id[32];
 char mcp_boot_id[32];
 char mcp_lease_id[32];
