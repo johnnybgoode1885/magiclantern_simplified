@@ -54,17 +54,29 @@ def calibrate(text, pixels=FHD_PIXELS):
 
 
 def plan(width, height, fps, mpxs, cores, bpp, window_ms, card_mbps,
-         buffer_mb, take_s):
+         buffer_mb, take_s, whole_frames=False):
+    """Bands: every core encodes 1/cores of each frame inside the window.
+    Whole frames: cores take alternate frames, as Canon's 4K MJPEG does
+    on JPEG cores 0 and 1, so each job may last cores frame periods. A job
+    still dies if it crosses Canon's per-frame D0082408 write, so whole
+    frames only help if that write does not stop the core in use."""
     px = width * height
-    band_ms = px / cores / (mpxs * 1e6) * 1e3
     frame_ms = 1e3 / fps
+    if whole_frames:
+        band_ms = px / (mpxs * 1e6) * 1e3
+        limit = cores * frame_ms
+    else:
+        band_ms = px / cores / (mpxs * 1e6) * 1e3
+        limit = min(window_ms, frame_ms)
     stream = px * bpp * fps / 1e6
     row = {'mode': f'{width}x{height}@{fps:g}', 'cores': cores,
-           'band_ms': round(band_ms, 1), 'window_ms': window_ms,
-           'encoder_ok': band_ms <= min(window_ms, frame_ms),
+           'split': 'whole frames' if whole_frames else 'bands',
+           'job_ms': round(band_ms, 1), 'limit_ms': round(limit, 1),
+           'encoder_ok': band_ms <= limit,
            'stream_MBps': round(stream, 1)}
-    # Tallest frame the encoder window allows at this width.
-    row['max_rows_encoder'] = int(min(window_ms, frame_ms) / 1e3 * mpxs * 1e6 * cores / width) & ~1
+    # Tallest frame the encoder allows at this width.
+    per_job = limit / 1e3 * mpxs * 1e6 * (1 if whole_frames else cores)
+    row['max_rows_encoder'] = int(per_job / width) & ~1
     if card_mbps:
         deficit = stream - card_mbps
         row['card_MBps'] = card_mbps
@@ -83,7 +95,8 @@ def scenarios(args):
         for fps in args.fps:
             for c in args.cores:
                 yield plan(w, h, fps, args.mpxs, c, args.bpp, args.window_ms,
-                           args.card_mbps, args.buffer_mb, args.take_s)
+                           args.card_mbps, args.buffer_mb, args.take_s,
+                           args.whole_frames)
 
 
 def selftest():
@@ -95,9 +108,11 @@ def selftest():
     assert c['jobs'] == 2 and abs(c['mpxs_per_core'] - 130.4) < 0.5, c
     assert c['bytes_per_pixel'] == 1.0, c
     r = plan(4104, 2166, 25, 131, 1, 1.0, 38, 120, 1024, 60)
-    assert not r['encoder_ok'] and round(r['band_ms']) == 68, r
+    assert not r['encoder_ok'] and round(r['job_ms']) == 68, r
     r = plan(4104, 2166, 25, 131, 2, 1.0, 38, 120, 1024, 60)
-    assert r['encoder_ok'] and round(r['band_ms']) == 34, r
+    assert r['encoder_ok'] and round(r['job_ms']) == 34, r
+    w = plan(4104, 2166, 25, 131, 2, 1.0, 38, 120, 1024, 60, True)
+    assert w['encoder_ok'] and round(w['job_ms']) == 68 and w['limit_ms'] == 80, w
     assert not r['card_ok'] and r['max_rows_card'] == 1168, r
     r = plan(4104, 1168, 25, 131, 2, 1.0, 38, 120, 1024, 60)
     assert r['card_ok'] and r['take_ok'], r
@@ -114,6 +129,8 @@ def main(argv=None):
     p.add_argument('--fps', type=float, nargs='+', default=[23.976, 25.0])
     p.add_argument('--mode', nargs='+', help='WxH, e.g. 4104x2166')
     p.add_argument('--window-ms', type=float, default=38.0)
+    p.add_argument('--whole-frames', action='store_true',
+                   help='cores take alternate whole frames instead of bands')
     p.add_argument('--card-mbps', type=float, help='measured sustained card write MB/s')
     p.add_argument('--buffer-mb', type=float, default=1024.0)
     p.add_argument('--take-s', type=float, default=60.0)

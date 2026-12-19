@@ -81,28 +81,67 @@ specific and must not be reused here.
 The EOS R, R6 and R8 forks have no encoder clock work. EOS R and R6 use
 Canon's CRX wavelet encoder, which DIGIC 6+ does not have.
 
-What the 5D4 needs before any test:
+### 5D4 1.3.3 ROM survey (December 19)
 
-1. In ROM1, find the `LclkChg`, `ClkgenGearApi`, `MLHClock_DUKE` and
-   `ClockSave` code and their zero-argument hold/release functions; check
-   whether the clock generator block is also at 0xD2090000.
-2. Find which core programs the JPEG encoder (the 1080p notes say Omar
-   reads the Huffman banks), and whether Canon's Set already takes a clock
-   lock.
-3. Read the clock level and gear values from their RAM copies (never the
-   hardware registers) in idle Live View, during a 1080p LJ92 take and
-   during Canon 4K MJPEG. If the level is already 0 during LJ92, 131 Mpx/s
-   is already the boosted rate and there is nothing to gain.
+A read-only survey of ROM1 and an FHD Live View RAM4 dump found:
 
-Only then A/B the holds on the 1080p path with Verify LJ92 on, comparing
-job time with 21.7 ms. Heat and battery effects are unknown; watch the
-camera's temperature warning and keep takes short.
+- **No Canon clock-boost API like the M10's.** None of the M10 function
+  names exist. The only zero-argument reference-counted pair (main
+  FE2E3249/FE2E3279, Omar FE9659C5/FE9659F5) sets D2090074 bit 0 for IPC
+  clock initialization; it is not an encoder speed control. A third
+  counted function (FE26A7B1) sequences a PLL enable at D209F210.
+- **Clock generator setters exist** for D209F000 (low 4 bits), D209F004
+  to D209F010 (2-bit fields) and D209F100/104/108 (7-bit fields, also
+  used by the SD clock setters). No code was found at the M10's
+  D209F150..F158. What the 2-bit fields select is unknown.
+- **The encoder runs on Omar.** Set, Start and Stop are commands 306, 307
+  and 308 to Omar (handlers FE9744C0, FE974948, FE97495C). Canon's
+  lossless RAW job always uses **JPEG core 2** (D0120000). Canon's 4K
+  MJPEG uses cores 0 and 1 (D0100000, D0110000), giving **whole frames
+  to alternate cores** by frame parity, not bands.
+- Start takes no frequency hold. Set takes Canon's resource manager
+  semaphore and enables fixed resources, including the core 2 gate.
+- `rsc[5]` (FEDF6948) is a shared-SRAM routing table, not Huffman data.
+  The Huffman source for mode 0 is a 96-byte RAM table at 01D5FDD4
+  (a copy of ROM FEB1A448). Set passes it through param[13] and loads it
+  into the core 2 banks at D0120400 and D0120440 (12 words each).
+- The per-frame D0082408 bit 28 write comes from Omar's DetSeqT
+  detection task (resource 11A). That is a strong candidate for what
+  kills long jobs in 4K standby, but not yet confirmed in 4K.
+- One RAW output descriptor accepts up to 536,788,994 bytes, so an
+  8 MB band is fine.
+- **CF and SD use separate DMA engines** (C8130000 and C8020000) and the
+  filesystem takes a per-drive semaphore, so writing both cards at once
+  should overlap. Shared memory bandwidth is still unmeasured.
+
+What this changes:
+
+1. **Clock boost: parked.** Raising the encoder clock would mean writing
+   undocumented clock-generator fields directly. An earlier direct write
+   to encoder table registers on this port lost camera response, so this
+   is not worth the risk until a Canon caller is found that switches
+   those fields for a heavier movie mode.
+2. **Whole-frame interleaving looks better than bands**, if a job on the
+   core in use survives the DetSeqT write. Each core then has two or
+   three frame periods per job (`--whole-frames` in the planner).
+   Canon's lossless job is fixed to core 2, so using cores 0 and 1 for
+   RAW needs ML to drive them itself; check how the dual-JPEG path does
+   this today before extending it.
+3. **Fitted Huffman:** swap the 96-byte RAM table at 01D5FDD4 for the
+   fitted one just before Set and restore it right after Set returns,
+   with Verify LJ92 on. Do not write the bank registers directly.
+4. **Card spanning is the most promising bandwidth gain.** The existing
+   bench module already has a "CF+SD write benchmark" that writes both
+   cards at once; run it to measure the combined rate.
 
 ## Suggested order of work
 
-1. ROM survey for the clock APIs and the Huffman table pointer (PC only).
-2. Measure the real 4K band time with two cores, stock clock.
-3. Measure sustained card rates for CF, SD and both at once.
-4. Fitted Huffman through the job parameters, checked by the existing
-   DHT and Verify LJ92 checks.
-5. Only if 2 shows less than ~5 ms spare: the clock holds.
+1. Measure sustained card rates for CF, SD and both at once (rawbench
+   Write sweep per card, bench CF+SD write benchmark).
+2. Measure the real 4K job time, in bands and as whole frames, and
+   whether a whole-frame job survives the DetSeqT write.
+3. Fitted Huffman by swapping the RAM table around Set, checked by the
+   existing DHT and Verify LJ92 checks.
+4. Card spanning in the 5D4 recorder if step 1 shows the cards add up.
+5. Clock boost only if a Canon caller of the D209F004..010 fields turns
+   up in a heavier mode.
