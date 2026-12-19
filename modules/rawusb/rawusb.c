@@ -110,6 +110,7 @@ static int registered;
 static int module_update_in_progress;
 static void *rawprobe_module;
 static void (*rawprobe_run_active)(uint32_t result[4]) = rawprobe_measure;
+static int (*rawprobe_can_unload)(void);
 static int rawprobe_running;
 static volatile int rawusb_stopping;
 static int register_rawusb(void);
@@ -1697,12 +1698,20 @@ static int rawusb_install_update(const uint8_t *data, unsigned int size, int bun
     return ok;
 }
 
+/* Dispatch serializes probe runs with update jobs. Call only while neither
+ * can change probe state. Legacy probes always permit replacement. */
+static int rawusb_probe_replaceable(void)
+{
+    return !rawprobe_can_unload || rawprobe_can_unload();
+}
+
 static int rawusb_reload_probe(const uint8_t *data, unsigned int size)
 {
     extern void dcache_clean(uint32_t, uint32_t);
     extern void icache_invalidate(uint32_t, uint32_t);
     static char path[] = "ML/MODULES/rawprobe.tmp";
-    if (size <= update_header_size || memcmp(data, "rawprobe\0", 9))
+    if (!rawusb_probe_replaceable() || size <= update_header_size ||
+        memcmp(data, "rawprobe\0", 9))
         return 0;
 
     uint32_t crc;
@@ -1727,7 +1736,11 @@ static int rawusb_reload_probe(const uint8_t *data, unsigned int size)
     const uint32_t *abi = (const uint32_t *)module_get_symbol(candidate, "rawprobe_abi");
     void (*run)(uint32_t result[4]) =
         (void (*)(uint32_t result[4]))module_get_symbol(candidate, "rawprobe_run");
-    if (!abi || *abi != RAWUSB_PROBE_ABI || !run)
+    int (*can_unload)(void) = NULL;
+    if (abi && *abi == RAWUSB_PROBE_PIN_ABI)
+        can_unload = (int (*)(void))module_get_symbol(candidate, "rawprobe_can_unload");
+
+    if (!abi || !run || (*abi != RAWUSB_PROBE_ABI && !can_unload))
     {
         module_unload(candidate);
         return 0;
@@ -1739,6 +1752,7 @@ static int rawusb_reload_probe(const uint8_t *data, unsigned int size)
     icache_invalidate(0, 0x4000);
     rawprobe_module = candidate;
     rawprobe_run_active = run;
+    rawprobe_can_unload = can_unload;
     if (previous)
         module_unload(previous);
     return 1;
@@ -2190,16 +2204,17 @@ static unsigned int rawusb_init(void)
 
 static unsigned int rawusb_deinit(void)
 {
-#ifdef USB_COMBINED
     uint32_t irq = cli();
-    int active = usb_painted || usb_saved || usb_transaction || usb_mounted || usb_blocked() || usb_stream_active() ||
-                 usb_trace_downloading || usb_trace_state == USB_TRACE_IN_RAM ||
-                 snapshot_pending || edmac8_poll_active;
+    int active = rawprobe_running || module_update_in_progress ||
+                 !rawusb_probe_replaceable();
+#ifdef USB_COMBINED
+    active = active || usb_painted || usb_saved || usb_transaction || usb_mounted || usb_blocked() ||
+             usb_stream_active() || usb_trace_downloading || usb_trace_state == USB_TRACE_IN_RAM ||
+             snapshot_pending || edmac8_poll_active;
+#endif
     if (!active) rawusb_stopping = 1;
     sei(irq);
     if (active) return 1;
-#endif
-    rawusb_stopping = 1;
     set_assert_hook(0);
     if (assert_hook_installed)
         return 1;
@@ -2207,6 +2222,8 @@ static unsigned int rawusb_deinit(void)
     {
         module_unload(rawprobe_module);
         rawprobe_module = NULL;
+        rawprobe_can_unload = NULL;
+        rawprobe_run_active = rawprobe_measure;
     }
     if (usb_lock_hook_installed)
     {

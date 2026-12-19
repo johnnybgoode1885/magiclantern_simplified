@@ -3,6 +3,7 @@
 
 #define RAWUSB_RAW_PROGRESS 0x52415724
 #define RAWUSB_PROBE_ABI 1
+#define RAWUSB_PROBE_PIN_ABI 2
 
 extern int raw_lv_is_enabled(void);
 extern void *lv_raw_get_buffer(void);
