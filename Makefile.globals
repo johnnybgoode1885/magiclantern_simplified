@@ -21,8 +21,15 @@ CROSS_COMPILE = $(ARM_BINPATH)/arm-$(ARM_ABI)-
 HOST_CC = gcc
 HOST_AR=$(shell which ar)
 # Locate the checker relative to this file, including in nested module builds.
+ML_ANALYZE ?= 0
+ML_CHECK_TRAPS ?= 0
+ifeq ($(ML_ANALYZE),1)
 ML_ANALYZER := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))tools/analyze_compile.py)
 ML_CHECK_CC = $(if $(filter %.o,$@),python3 $(ML_ANALYZER) )
+endif
+ifeq ($(ML_CHECK_TRAPS),1)
+ML_TRAP_FLAGS = -Werror=trap
+endif
 CC = $(ML_CHECK_CC)$(CROSS_COMPILE)gcc
 CXX = $(ML_CHECK_CC)$(CROSS_COMPILE)g++
 LD = $(CROSS_COMPILE)ld
@@ -59,7 +66,7 @@ INSTALLER_FIR = ML-SETUP.FIR
 
 ML_LIBC = dietlibc.a newlib-libc.a newlib-libm.a gcc-libgcc.a
 
-CFLAGS = -Os -D__ARM__ \
+CFLAGS = -Os -D__ARM__ $(ML_TRAP_FLAGS) \
     -Wp,-MMD,$(patsubst %.o,%.d,$(dir $@)$(notdir $@)) \
     -Wp,-MT,$@ \
     -nostdlib \

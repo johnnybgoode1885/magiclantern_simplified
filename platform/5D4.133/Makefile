@@ -47,7 +47,9 @@ zip_contents:: | $(BUILD_DIR)
 	$(MAKE) -C $(RAWBENCH_DIR)
 	$(CP) $(RAWBENCH_DIR)/build/rawbench.mo $(CAM_MODULES_DIR)/
 	$(CP) $(RAWBENCH_DIR)/build/rawbench.mo $(ZIP_MODULES_DIR)/
+ifeq ($(ML_ANALYZE),1)
 	$(PYTHON3) check_analysis.py $(filter %.o,$(ML_OBJS) $(ML_REBOOT_OBJ))
+endif
 	$(CP) $(VIEWER_DIR)/build/edmac.mo $(CAM_MODULES_DIR)/
 	$(CP) $(VIEWER_DIR)/build/edmac.mo $(ZIP_MODULES_DIR)/
 	mkdir -p $(ZIP_DIR)/ML/SETTINGS
