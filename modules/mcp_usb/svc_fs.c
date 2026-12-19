@@ -142,6 +142,11 @@ int mcp_path_normalize(const char *volume, const char *path, char *out, int cap,
         mcp_err_set(err, "INVALID_ARGUMENT", "path traversal or drive prefix rejected", 0, "not_applied");
         return -1;
     }
+    /* Not valid in FAT names; a wildcard could also match a protected entry. */
+    if (strpbrk(path, "*?\"<>|")) {
+        mcp_err_set(err, "INVALID_ARGUMENT", "wildcard or reserved character rejected", 0, "not_applied");
+        return -1;
+    }
     if (strstr(path, "/./") || (strlen(path) >= 2 && path[strlen(path) - 2] == '/' && path[strlen(path) - 1] == '.') ||
         strcmp(path, "/.") == 0 || strncmp(path, "./", 2) == 0) {
         mcp_err_set(err, "INVALID_ARGUMENT", "dot path segments rejected", 0, "not_applied");
@@ -165,7 +170,9 @@ int mcp_path_normalize(const char *volume, const char *path, char *out, int cap,
         out[o++] = c;
     }
     out[o] = 0;
-    if (o > 1 && out[o-1] == '/') out[o-1] = 0;
+    /* Shorten o too: the trailing space/dot test below must see the last
+     * name character, or "/ML/MODULES./" would pass as "/ML/MODULES.". */
+    if (o > 1 && out[o-1] == '/') out[--o] = 0;
     if (o > 0 && (out[o-1] == ' ' || out[o-1] == '.')) {
         mcp_err_set(err, "INVALID_ARGUMENT", "trailing space or dot rejected", 0, "not_applied");
         return -1;

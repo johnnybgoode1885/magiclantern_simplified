@@ -72,6 +72,15 @@ static void test_path(void)
     expect(mcp_path_normalize("sd", "A:/DCIM", out, sizeof(out), &err) < 0, "drive prefix");
     expect(mcp_path_protected("/AUTOEXEC.BIN") == 1, "protected boot file");
     expect(mcp_path_protected("/MCPJRN") == 1 && mcp_path_protected("/MCPJRN/J1") == 1, "journal records are protected");
+    /* A trailing slash must not hide a trailing dot or space (FAT drops them). */
+    expect(mcp_path_normalize("sd", "/ML/MODULES./", out, sizeof(out), &err) < 0, "trailing dot behind slash");
+    expect(mcp_path_normalize("sd", "/ML/MODULES /", out, sizeof(out), &err) < 0, "trailing space behind slash");
+    expect(mcp_path_normalize("sd", "/AUTOEXEC.BIN./", out, sizeof(out), &err) < 0, "boot file alias behind slash");
+    expect(mcp_path_normalize("sd", "/ML/MODULE?", out, sizeof(out), &err) < 0, "wildcard rejected");
+    expect(mcp_path_normalize("sd", "/ML/MODULES*", out, sizeof(out), &err) < 0, "star rejected");
+    expect(mcp_path_normalize("sd", "/dcim//100canon/", out, sizeof(out), &err) == 0 &&
+           strcmp(out, "/DCIM/100CANON") == 0, "slashes collapse and case folds");
+    expect(mcp_path_normalize("sd", "/", out, sizeof(out), &err) == 0 && strcmp(out, "/") == 0, "root stays root");
 }
 
 static void test_hello_and_info(void)
