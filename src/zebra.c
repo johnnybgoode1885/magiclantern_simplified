@@ -3986,12 +3986,18 @@ static void draw_lcd_aid(void)
                 if (scale==2) bmp_fill(COLOR_EMPTY, 16, 132, 200, 132);
                 if (valid)
                 {
-                    for (int y = 0; y < AID_H; y++)
+                    /* Expand one tile row, then copy it to the other
+                     * scale-1 bitmap rows (same result as putpixel). */
+                    uint8_t *row = dst + (scale==2?152:51)*BMPPITCH + (scale==2?16:24);
+                    for (int y = 0; y < AID_H; y++, row += scale*BMPPITCH)
+                    {
+                        uint8_t *p = row;
                         for (int x = 0; x < AID_W; x++)
-                            for (int j = 0; j < scale; j++)
-                                for (int i = 0; i < scale; i++)
-                                    bmp_putpixel_fast(dst, (scale==2?16:24)+scale*x+i,
-                                        (scale==2?152:51)+scale*y+j, tile[y][x]);
+                            for (int i = 0; i < scale; i++)
+                                *p++ = tile[y][x];
+                        for (int j = 1; j < scale; j++)
+                            memcpy(row + j*BMPPITCH, row, scale*AID_W);
+                    }
                     if (mode == AID_PEAK)
                         bmp_printf(FONT_SMALL, 16, 132, point ? "Peak  Point" : "Peak  Center");
                     else if (mode == AID_SPOT)
