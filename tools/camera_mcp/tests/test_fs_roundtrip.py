@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+SIM_DIR = ROOT.parents[1] / "modules" / "mcp_usb" / "tests"
 
 
 def run_mcp(messages, profile="debug-ram"):
@@ -28,6 +29,11 @@ def run_mcp(messages, profile="debug-ram"):
 
 
 class RoundtripTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # The fake backend runs the simulator binary; build it first.
+        subprocess.check_call(["make", "-C", str(SIM_DIR), "mcp_sim"])
+
     def test_fs_read_and_download(self):
         proc, lines = run_mcp([
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}},

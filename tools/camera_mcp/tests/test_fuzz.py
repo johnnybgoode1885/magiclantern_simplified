@@ -27,6 +27,11 @@ def call(proc, sub, p2, p3, p4, p5, payload=b""):
 
 
 class FuzzTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # The fake backend runs the simulator; build it before any test here.
+        subprocess.check_call(["make", "-C", str(SIM_DIR), "mcp_sim"])
+
     def test_random_submit_payloads_do_not_crash_simulator(self):
         subprocess.check_call(["make", "-C", str(SIM_DIR), "mcp_sim"])
         proc = subprocess.Popen([str(SIM)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
