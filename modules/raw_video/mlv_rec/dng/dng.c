@@ -41,7 +41,6 @@
 
 #define IFD0_COUNT 42
 #define EXIF_IFD_COUNT 11
-#define PACK(a) (((uint16_t)a[1] << 16) | ((uint16_t)a[0]))
 #define PACK2(a,b) (((uint16_t)b << 16) | ((uint16_t)a))
 #define STRING_ENTRY(a,b,c) (uint32_t)(strlen(a) + 1), add_string(a, b, c)
 #define RATIONAL_ENTRY(a,b,c,d) (d/2), add_array(a, b, c, d)
@@ -623,6 +622,10 @@ static void dng_fill_header(struct frame_info * frame_info, struct dng_data * dn
             memcpy(colorMatrix1, frame_info->rawi_hdr.raw_info.color_matrix1, sizeof(colorMatrix1));
         }
         
+        uint32_t cfa_pattern = frame_info->rawi_hdr.raw_info.cfa_pattern;
+        if (cfa_pattern == 0)
+            cfa_pattern = 0x02010100; // Older clips may omit CFA metadata.
+
         /* Fill up IFD structs */
         struct directory_entry IFD0[IFD0_COUNT] =
         {
@@ -644,14 +647,15 @@ static void dng_fill_header(struct frame_info * frame_info, struct dng_data * dn
             {tcSoftware,                    ttAscii,    STRING_ENTRY(SOFTWARE_NAME, header, &data_offset)},
             {tcDateTime,                    ttAscii,    STRING_ENTRY(format_datetime(datetime,frame_info), header, &data_offset)},
             {tcCFARepeatPatternDim,         ttShort,    2,      0x00020002}, //2x2
-            {tcCFAPattern,                  ttByte,     4,      0x02010100}, //RGGB
+            {tcCFAPattern,                  ttByte,     4,      cfa_pattern},
             {tcExifIFD,                     ttLong,     1,      exif_ifd_offset},
             {tcDNGVersion,                  ttByte,     4,      0x00000401}, //1.4.0.0 in little endian
             {tcUniqueCameraModel,           ttAscii,    STRING_ENTRY(unique_model, header, &data_offset)},
             {tcBlackLevel,                  ttLong,     1,      frame_info->rawi_hdr.raw_info.black_level},
             {tcWhiteLevel,                  ttLong,     1,      frame_info->rawi_hdr.raw_info.white_level},
             {tcDefaultScale,                ttRational, RATIONAL_ENTRY(par, header, &data_offset, 4)},
-            {tcDefaultCropOrigin,           ttShort,    2,      PACK(frame_info->rawi_hdr.raw_info.crop.origin)},
+            /* DefaultCropSize covers the whole ActiveArea. Its local origin is (0, 0). */
+            {tcDefaultCropOrigin,           ttShort,    2,      0},
             {tcDefaultCropSize,             ttShort,    2,      PACK2((frame_info->rawi_hdr.raw_info.active_area.x2 - frame_info->rawi_hdr.raw_info.active_area.x1), (frame_info->rawi_hdr.raw_info.active_area.y2 - frame_info->rawi_hdr.raw_info.active_area.y1))},
             {tcColorMatrix1,                ttSRational,RATIONAL_ENTRY(colorMatrix1, header, &data_offset, 18)},
             {tcColorMatrix2,                ttSRational,RATIONAL_ENTRY(camera_id[current_cam].ColorMatrix2, header, &data_offset, 18)},
