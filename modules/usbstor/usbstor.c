@@ -504,7 +504,19 @@ static int truncate_file(struct ptp_context *context)
  * closed copy byte-for-byte first. Non-atomic, requires free space. */
 static int checked_move(const char *src, const char *dst, uint32_t size)
 {
-    uint8_t *scratch = fio_malloc(USBSTOR_CHUNK);
+    /* The idle session window turns each O_SYNC copy step from 32 KiB
+     * into 512 KiB. Nothing else uses it during this command. */
+    unsigned half = USBSTOR_CHUNK / 2;
+    uint8_t *scratch = NULL;
+#ifdef USB_COMBINED
+    if (read_window && !image_handle)
+    {
+        scratch = read_window;
+        half = USBSTOR_WINDOW / 2;
+    }
+#endif
+    uint8_t *owned = scratch ? NULL : fio_malloc(USBSTOR_CHUNK);
+    if (!scratch) scratch = owned;
     if (!scratch) return 0;
     int ok = 1;
     for (int check = 0; check < 2 && ok; check++)
@@ -515,11 +527,11 @@ static int checked_move(const char *src, const char *dst, uint32_t size)
         uint32_t remaining = size;
         while (remaining && ok)
         {
-            unsigned n = remaining < USBSTOR_CHUNK / 2 ? remaining : USBSTOR_CHUNK / 2;
+            unsigned n = remaining < half ? remaining : half;
             ok = FIO_ReadFile(a, scratch, n) == (int)n;
             if (ok && check)
-                ok = FIO_ReadFile(b, scratch + USBSTOR_CHUNK / 2, n) == (int)n &&
-                     !memcmp(scratch, scratch + USBSTOR_CHUNK / 2, n);
+                ok = FIO_ReadFile(b, scratch + half, n) == (int)n &&
+                     !memcmp(scratch, scratch + half, n);
             else if (ok)
                 ok = FIO_WriteFile(b, scratch, n) == (int)n;
             remaining -= n;
@@ -530,7 +542,7 @@ static int checked_move(const char *src, const char *dst, uint32_t size)
         ok = ok && !FIO_GetFileSize(src, &src_size) && src_size == size &&
              !FIO_GetFileSize(dst, &dst_size) && dst_size == size;
     }
-    fio_free(scratch);
+    if (owned) fio_free(owned);
     /* Leave a partial destination for inspection after any media failure. */
     return ok && FIO_RemoveFile(src) == 0;
 }
