@@ -11,6 +11,33 @@
 #include <timer.h>
 #include <propvalues.h>
 #include <fio-ml.h>
+#include "platform/canon_calls.h"
+
+int task_create_optional(const char *name, uint32_t priority, uint32_t stack_size,
+                         void (*entry)(void *), void *arg)
+{
+    /* Match the context check in task_create before entering the kernel. */
+    if ((int32_t)MEM(0x4580) > 0 || !name || !entry || !stack_size ||
+        priority < 1 || priority > 32)
+        return 0;
+
+    /* Use the normal DryOS stack pool and flags from the Canon wrapper. */
+    int task_id = canon_task_allocate(entry, arg, NULL, stack_size, priority, 0, name);
+    if (task_id == -1)
+    {
+        DryosDebugMsg(0, 15, "optional task %s: no slot or stack", name);
+        return 0;
+    }
+
+    /* The activation routine fails only if this generation of the task
+     * already has no live slot. The ID has not been published to callers. */
+    if (canon_task_activate(task_id) != 0)
+    {
+        DryosDebugMsg(0, 15, "optional task %s: activation failed", name);
+        return 0;
+    }
+    return 1;
+}
 
 int halfshutter_5d4(void)
 {

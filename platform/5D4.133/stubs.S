@@ -48,6 +48,8 @@ DATA_PTR(    0x4584,  current_interrupt)
 DATA_PTR(    0x45a4,  current_task)
 THUMB_FN(     0x5B8,  msleep)
 THUMB_FN(     0x6D8,  task_create)
+THUMB_FN(0x80000b84, canon_task_allocate) // FEF2B8F4 veneer, ROM body FEF2D7A8
+THUMB_FN(0x80000d10, canon_task_activate) // FEF2B8EC veneer, ROM body FEF2D934
 DATA_PTR(0x478c,  task_dispatch_hook)
 THUMB_FN(0x80001724,  task_trampoline)
 

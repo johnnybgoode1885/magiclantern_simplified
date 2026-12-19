@@ -885,7 +885,7 @@ static void my_big_init_task()
     if (fontspec_font(FONT_MED)->bitmap)
     {
         bmp_init(NULL);
-        task_create("ml_boot_msg", 0x1e, 0x2000, show_startup_message, NULL);
+        task_create_optional("ml_boot_msg", 0x1e, 0x2000, show_startup_message, NULL);
     }
 #endif
 
@@ -974,7 +974,7 @@ static void my_big_init_task()
     if (menu_start)
         give_semaphore(menu_start);
     boot_event_record(BOOT_EVT_ML_STARTED, 0, 0, 0, 0);
-    task_create("boot_evt_save", 0x1f, 0x1000, boot_event_save_task, 0);
+    task_create_optional("boot_evt_save", 0x1f, 0x1000, boot_event_save_task, NULL);
 #endif
 }
 

@@ -4,6 +4,11 @@
 /* Private 1.3.3 core calls. See stub_abi.tsv for firmware witnesses.
  * Word results are transport types. Ignore undocumented return registers.
  * dryos.h supplies FILE, memSuite, and the target integer types. */
+extern int canon_task_allocate(void (*entry)(void *), void *arg, void *stack,
+                               uint32_t stack_size, uint32_t priority, uint32_t flags,
+                               const char *name);
+extern int canon_task_activate(int task_id);
+
 extern int StartDateTimer(void);
 extern int CancelDateTimer(void);
 extern int BeginMovieRecSequence(uint32_t mode);

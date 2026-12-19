@@ -26,6 +26,13 @@
 
 #include "dryos.h"
 
+#ifdef CONFIG_5D4
+/* Optional worker, called from task context with an explicit DryOS stack size.
+ * Returns 1 if started, 0 if skipped. DryOS owns the stack. */
+int task_create_optional(const char *name, uint32_t priority, uint32_t stack_size,
+                         void (*entry)(void *), void *arg);
+#endif
+
 #if defined(CONFIG_DIGIC_678X) || defined(CONFIG_1300D)
 // Originally we thought this was split based on Digic version,
 // more likely it is DryOS version based, and modern D45 cams

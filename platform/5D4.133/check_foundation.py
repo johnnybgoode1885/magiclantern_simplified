@@ -22,7 +22,7 @@ MODULES = BUILD / 'zip/ML/modules'
 ROM_HASH = 'f8c99dda61b9a27775197b2da9ed6658f5d8dae2be72a59443437bccfa98e159'
 RAM_HASH = os.environ.get("ML_5D4_RAM_SHA256")
 # Reviewed symbol names, kinds and addresses only.
-STUB_MAP_SHA256 = '6ab0a84ab13e6d64a656475f2d86f5ec1180b3f5c75f89fca6e47cb0eb7307f0'
+STUB_MAP_SHA256 = 'bebcf15b8a8fbe08d2fbcbe0c13a2d68143e0e8e583a3a4bbc9b2ca097f017c4'
 BASE = 0xfe000000
 
 
@@ -77,7 +77,7 @@ def reviewed_stubs(entries):
     with (PORT/'stub_abi.tsv').open() as f:
         rows = list(csv.DictReader(f, delimiter='\t'))
     result = {row['name']:row for row in rows}
-    require(len(result) == len(rows) == 82, 'missing or duplicate ABI review')
+    require(len(result) == len(rows) == 84, 'missing or duplicate ABI review')
     for name, row in result.items():
         require(entries.get(name) == ('THUMB_FN', int(row['entry'],16)) and row['evidence'],
                 f'{name} reviewed Thumb entry changed')
