@@ -12,6 +12,10 @@ static void halo_blur(const uint8_t *src,uint8_t *tmp,uint8_t *dst,int radius) {
     /* Separable sliding box with replicated edges. Power of two widths
      * would shift the centre by half a cell, so use odd kernels. */
     int width=2*radius+1;
+    /* Modules build for ARMv5TE at -Os: a division here is a libgcc call
+     * per cell. sum+radius stays below 256*width, where this ceiling
+     * reciprocal gives the exact quotient (tests/halation.c checks it). */
+    unsigned reciprocal=(65536u+width-1)/width;
     for(int pass=0;pass<2;pass++) {
         int step=pass?HWIDTH:1, length=pass?HHEIGHT:HWIDTH;
         for(int line=0;line<(pass?HWIDTH:HHEIGHT);line++) {
@@ -21,7 +25,7 @@ static void halo_blur(const uint8_t *src,uint8_t *tmp,uint8_t *dst,int radius) {
             int sum=(radius+1)*s[0];
             for(int k=1;k<=radius;k++) sum+=s[k*step];
             for(int i=0;i<length;i++) {
-                d[i*step]=(sum+radius)/width;
+                d[i*step]=((unsigned)(sum+radius)*reciprocal)>>16;
                 int add=i+radius+1, sub=i-radius;
                 sum+=s[(add<length?add:length-1)*step]-s[(sub>0?sub:0)*step];
             }
@@ -68,10 +72,11 @@ static uint32_t halo_color(unsigned a) {
 static int halo_paint(struct halo_map *h,uint32_t *lcd,int show) {
     int changed=0;
     h->visible=0;
-    for(int i=0;i<HCELLS*4;i++) {
+    /* Walk rows and columns: i/(2*HWIDTH) is a library call at -Os. */
+    for(int y=0,i=0;y<2*HHEIGHT;y++) for(int x=0;x<2*HWIDTH;x++,i++) {
         unsigned a=show?h->alpha[i]:0, old=h->owned[i];
         if(!a && !old) continue;
-        uint32_t *tile=lcd+(18+2*(i/(2*HWIDTH)))*960+30+2*(i%(2*HWIDTH));
+        uint32_t *tile=lcd+(18+2*y)*960+30+2*x;
         unsigned mask=0;
         for(int j=0;j<4;j++) {
             uint32_t *p=tile+(j/2)*960+j%2;
