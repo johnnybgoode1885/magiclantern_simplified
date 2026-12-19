@@ -3285,7 +3285,9 @@ int write_mlv_chunk_headers(FILE *f, int chunk, int card_index)
     return padded_size;
 }
 
-static GUARDED_BY(RawRecTask) int file_size_limit = 0;         /* have we run into the 4GB limit? */
+/* Close each piece before starting the next, including on exFAT. */
+#define MLV_LITE_CHUNK_LIMIT 0xFFFFFFFFLL
+#define MLV_LITE_LAST_CHUNK 100  /* .M00 through .M99 */
 static GUARDED_BY(RawRecTask) int mlv_chunk = 0;               /* MLV chunk index from header */
 
 /* update the frame count and close the chunk */
@@ -3310,113 +3312,53 @@ static REQUIRES(RawRecTask)
 int write_frames(FILE **pf, void *ptr, int group_size, int num_frames, int card_index)
 {
     FILE *f = *pf;
-    
-    /* if we know there's a 4GB file size limit and we're about to exceed it, go ahead and make a new chunk */
-    if (file_size_limit && written_chunk[card_index] + group_size > 0xFFFFFFFF)
+    if (!f)
+        return 0;
+
+    if (written_chunk[card_index] + group_size > MLV_LITE_CHUNK_LIMIT)
     {
         finish_chunk(f, card_index);
-        get_next_chunk_file_name(raw_movie_filename, ++mlv_chunk, chunk_filename[card_index], card_index);
+        *pf = NULL;
+        if (mlv_chunk >= MLV_LITE_LAST_CHUNK)
+            return 0;
 
-        printf("About to reach 4GB limit.\n");
-        printf("Creating new chunk: %s\n", chunk_filename[card_index]);
-        FILE* g = FIO_CreateFile(chunk_filename[card_index]);
-
+        int next = mlv_chunk + 1;
+        get_next_chunk_file_name(raw_movie_filename, next, chunk_filename[card_index], card_index);
+        FILE *g = FIO_CreateFile(chunk_filename[card_index]);
         if (!g)
             return 0;
 
-        file_hdr[card_index].fileNum = mlv_chunk;
-        written_chunk[card_index] = write_mlv_chunk_headers(g, mlv_chunk, card_index);
-        written_total[card_index] += written_chunk[card_index];
-
-        if (written_chunk[card_index])
+        file_hdr[card_index].fileNum = next;
+        int64_t headers = write_mlv_chunk_headers(g, next, card_index);
+        if (!headers)
         {
-            printf("Success!\n");
-            *pf = f = g;
-        }
-        else
-        {
-            printf("New chunk didn't work. Card full?\n");
             FIO_CloseFile(g);
             FIO_RemoveFile(chunk_filename[card_index]);
-            mlv_chunk--;
             return 0;
         }
+        mlv_chunk = next;
+        written_chunk[card_index] = headers;
+        written_total[card_index] += headers;
+        *pf = f = g;
     }
-    
-    int r = FIO_WriteFile(f, ptr, group_size);
 
-    if (r != group_size) /* 4GB limit or card full? */
+    if (FIO_WriteFile(f, ptr, group_size) != group_size)
     {
-        printf("Write error.\n");
-        
-        /* failed, but not at 4GB limit, card must be full */
-        if (written_chunk[card_index] + group_size < 0xFFFFFFFF)
-        {
-            printf("Failed before 4GB limit. Card full?\n");
-            /* don't try and write the remaining frames, the card is full */
-            if (card_spanning)
-                take_semaphore(write_queue_sem, 0);
-
-            writing_queue_head = writing_queue_tail;
-            if (card_spanning)
-                give_semaphore(write_queue_sem);
-
-            return 0;
-        }
-
-        file_size_limit = 1;
-        
-        /* 5D2 does not write anything if the call failed, but 5D3 writes exactly 4294967295 */
-        /* We need to write a null block to cover to the end of the file if anything was written */
-        /* otherwise the file could end in the middle of a block */
-        int64_t pos = FIO_SeekSkipFile(f, 0, SEEK_CUR);
-        if (pos > written_chunk[card_index] + 1)
-        {
-            printf("Covering incomplete block.\n");
-            FIO_SeekSkipFile(f, written_chunk[card_index], SEEK_SET);
-            mlv_hdr_t nul_hdr;
-            mlv_set_type(&nul_hdr, "NULL");
-            nul_hdr.blockSize = MAX(sizeof(nul_hdr), pos - written_chunk[card_index]);
-            FIO_WriteFile(f, &nul_hdr, sizeof(nul_hdr));
-        }
-        
+        /* Do not drain more queued frames into a piece with a torn block. */
+        if (card_spanning)
+            take_semaphore(write_queue_sem, 0);
+        writing_queue_head = writing_queue_tail;
+        if (card_spanning)
+            give_semaphore(write_queue_sem);
         finish_chunk(f, card_index);
-        /* try to create a new chunk */
-        get_next_chunk_file_name(raw_movie_filename, ++mlv_chunk, chunk_filename[card_index], card_index);
-        printf("Creating new chunk: %s\n", chunk_filename[card_index]);
-        FILE *g = FIO_CreateFile(chunk_filename[card_index]);
-        if (!g) return 0;
-        
-        file_hdr[card_index].fileNum = mlv_chunk;
-        written_chunk[card_index] = write_mlv_chunk_headers(g, mlv_chunk, card_index);
-        written_total[card_index] += written_chunk[card_index];
-        
-        int r2 = written_chunk[card_index] ? FIO_WriteFile(g, ptr, group_size) : 0;
-        if (r2 == group_size) /* new chunk worked, continue with it */
-        {
-            printf("Success!\n");
-            *pf = f = g;
-            written_total[card_index] += group_size;
-            written_chunk[card_index] += group_size;
-            chunk_frame_count[card_index] += num_frames;
-        }
-        else /* new chunk didn't work, card full */
-        {
-            printf("New chunk didn't work. Card full?\n");
-            FIO_CloseFile(g);
-            FIO_RemoveFile(chunk_filename[card_index]);
-            mlv_chunk--;
-            return 0;
-        }
+        *pf = NULL;
+        return 0;
     }
-    else
-    {
-        /* all fine */
-        written_total[card_index] += group_size;
-        written_chunk[card_index] += group_size;
-        chunk_frame_count[card_index] += num_frames;
-    }
-    
+
+    written_total[card_index] += group_size;
+    written_chunk[card_index] += group_size;
+    chunk_frame_count[card_index] += num_frames;
+
     return 1;
 }
 
