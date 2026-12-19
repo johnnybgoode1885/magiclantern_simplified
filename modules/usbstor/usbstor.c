@@ -126,16 +126,34 @@ static int join_child(char *out, unsigned int cap, const char *name)
 
 static int discard_upload(struct ptp_context *context, int size);
 
+/* Small recv_data targets (path, rename pair, truncate length, discard).
+ * The receive may be a DMA write, so it must own whole 32-byte cache
+ * lines: never the stack, never a line shared with other statics. The
+ * module loader places sections on 16-byte boundaries only
+ * (tcc_relocate_ex), so aligned(32) alone does not guarantee that. Pad
+ * by one line and round up at run time instead. One PTP transaction at
+ * a time, and each user is done with the bytes before the next receive. */
+#define USBSTOR_RX 512
+#define USBSTOR_RENAME_MAX 240
+static uint8_t rx_store[USBSTOR_RX + 32];
+typedef char usbstor_rx_fits[sizeof(current_path) < USBSTOR_RX &&
+                             USBSTOR_RENAME_MAX <= USBSTOR_RX ? 1 : -1];
+
+static uint8_t *rx_lines(void)
+{
+    return (uint8_t *)(((uintptr_t)rx_store + 31) & ~(uintptr_t)31);
+}
+
 static int take_path(struct ptp_context *context)
 {
-    static uint8_t text[sizeof(current_path)];
+    uint8_t *text = rx_lines();
     int size;
     int offset;
     current_path[0] = 0; /* failed selection must not target the last file */
     if (!context->get_data_size || !context->recv_data)
         return 0;
     size = context->get_data_size(context->handle);
-    if (size < 2 || size >= (int)sizeof(text))
+    if (size < 2 || size >= (int)sizeof(current_path))
     {
         if (size > 0 && size <= USBSTOR_CHUNK) discard_upload(context, size);
         return 0;
@@ -340,10 +358,10 @@ static int recv_exact(struct ptp_context *context, uint8_t *buf, int size)
 
 static int discard_upload(struct ptp_context *context, int size)
 {
-    static uint8_t junk[512] __attribute__((aligned(32)));
+    uint8_t *junk = rx_lines();
     while (size > 0)
     {
-        int part = size > (int)sizeof(junk) ? (int)sizeof(junk) : size;
+        int part = size > USBSTOR_RX ? USBSTOR_RX : size;
         if (context->recv_data(context->handle, junk, (size_t)part, NULL, NULL))
             return 0;
         size -= part;
@@ -479,7 +497,7 @@ static int truncate_file(struct ptp_context *context)
 {
     uint32_t length;
     uint32_t size = 0;
-    uint8_t raw[4];
+    uint8_t *raw = rx_lines();
     int n;
     if (!context->get_data_size || !context->recv_data)
         return 0;
@@ -549,7 +567,7 @@ static int checked_move(const char *src, const char *dst, uint32_t size)
 
 static int rename_paths(struct ptp_context *context)
 {
-    static uint8_t buf[240];
+    uint8_t *buf = rx_lines();
     static char src[120];
     static char dst[120];
     int size;
@@ -558,7 +576,7 @@ static int rename_paths(struct ptp_context *context)
     if (!context->get_data_size || !context->recv_data)
         return 0;
     size = context->get_data_size(context->handle);
-    if (size < 4 || size > (int)sizeof(buf))
+    if (size < 4 || size > USBSTOR_RENAME_MAX)
     {
         if (size > 0 && size <= USBSTOR_CHUNK) discard_upload(context, size);
         return 0;
