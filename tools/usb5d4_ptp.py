@@ -89,6 +89,10 @@ class PTP:
                 raise RuntimeError("unexpected data header")
             payload = part[HEADER.size:]
             part = memoryview(self.inp.read(1024, timeout=5000))
+            # A full SuperSpeed packet can leave the terminating zero-length
+            # packet in front of the response. Consume it once, never resend.
+            if not part and (size + HEADER.size) % 1024 == 0:
+                part = memoryview(self.inp.read(1024, timeout=5000))
         if len(part) < HEADER.size or len(part) > 32 or len(part) % 4:
             raise RuntimeError("invalid response length")
         length, kind, code, reply_tid = HEADER.unpack_from(part)
