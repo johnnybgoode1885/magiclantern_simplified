@@ -181,6 +181,12 @@ static int apply_mode(int want)
         return 0;
     }
     applying = 1;
+    /* Once unloading starts, only restore. The copies live in module
+     * memory, and a late connect event must not point Canon back at them
+     * after the task's final restore. Read under applying, so either this
+     * call sees stop_task or the final restore waits for it to finish. */
+    if (stop_task)
+        want = 0;
     sei(irq);
     for (i = 0; i < 3; i++)
         apply_slot(&slots[i], want);
@@ -196,14 +202,17 @@ static void usbmode_task(void *unused)
     while (!stop_task)
     {
         poll_auto();
-        apply_mode(want_msc());
+        int want = want_msc();
+        apply_mode(want);
         if (catch_left > 0)
         {
             catch_left--;
             msleep(1);
         }
-        else
+        else if (want || slots[0].holding || slots[1].holding || slots[2].holding)
             msleep(2);
+        else
+            msleep(50); /* PTP: nothing to hold or restore */
     }
     while (!apply_mode(0))
         msleep(1);
