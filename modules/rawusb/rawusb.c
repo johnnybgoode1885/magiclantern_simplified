@@ -13,6 +13,7 @@
 #include "arm-mcr.h"
 #include <string.h>
 #include "rawprobe.h"
+#include "../usbraw4/wide_crc.h"
 #ifdef USB_COMBINED
 #include "config.h"
 #include "lens.h"
@@ -1205,16 +1206,28 @@ static void trace_usb_live_view(void)
     NotifyBox(4000, saved ? "USBTRACE.CSV saved" : "USB trace available over USB from RAM");
 }
 
+/* Slicing-by-8 IEEE CRC32, identical to the former bitwise loop. Every
+ * download is checksummed before it is sent (1 MiB MLV chunks, 13 MiB
+ * Pepper frames), so this sits directly on the USB throughput path.
+ * Built in rawusb_init, before any handler or task can use it. A caller
+ * that runs without init (host harness) builds it on first use; a
+ * concurrent second build writes identical values, and the flag is
+ * only raised once the tables are complete. */
+static struct wcrc_tables rawusb_crc_tables;
+static volatile int rawusb_crc_ready;
+
+static void rawusb_crc_init(void)
+{
+    wcrc_init(&rawusb_crc_tables);
+    __asm__ volatile ("" ::: "memory");
+    rawusb_crc_ready = 1;
+}
+
 static uint32_t rawusb_crc32(const uint8_t *data, unsigned int size)
 {
-    uint32_t crc = ~0u;
-    while (size--)
-    {
-        crc ^= *data++;
-        for (int bit = 0; bit < 8; bit++)
-            crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
-    }
-    return ~crc;
+    if (!rawusb_crc_ready)
+        rawusb_crc_init();
+    return wcrc_update(&rawusb_crc_tables, 0, data, size, 1);
 }
 
 static int rawusb_send_log(struct ptp_context *context, struct ptp_msg *response,
@@ -2187,6 +2200,7 @@ static unsigned int rawusb_init(void)
 {
     if (!is_camera("5D4", "1.3.3"))
         return 1;
+    rawusb_crc_init();
 #ifdef USB_COMBINED
     usb_last_service = usb_valid_mode(usb_last_service);
     usb_service = USB_PTP;
