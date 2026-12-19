@@ -75,6 +75,8 @@ platform/build
 modules/build
 modules/*/build
 modules/*/*/build
+modules/mcp_usb/tests/test_core
+modules/mcp_usb/tests/mcp_sim
 developer_guide/developer_guide.html
 developer_guide/developer_guide.pdf
 
