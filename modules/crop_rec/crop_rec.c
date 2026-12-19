@@ -2043,6 +2043,14 @@ static unsigned int crop_rec_init()
         crop_rec_menu[0].help       = crop_choices_help_5d4;
         crop_rec_menu[0].help2      = crop_choices_help2_5d4;
     }
+
+    /* The saved index indexes this camera's preset table; a value saved
+     * by another build or edited by hand must not read past its end. */
+    if (crop_preset_index < 0 || crop_preset_index > crop_rec_menu[0].max)
+    {
+        crop_preset_index = 0;
+    }
+
     menu_add("Movie", crop_rec_menu, COUNT(crop_rec_menu));
     lvinfo_add_items (info_items, COUNT(info_items));
 
