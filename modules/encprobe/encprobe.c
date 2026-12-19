@@ -157,7 +157,13 @@ static void hook_stage(uint32_t result[4])
     uint32_t size = 21 * 16 * 8;
     uint32_t *copy = malloc(size);
     uint32_t *tramp = malloc(sizeof(tramp_code));
-    if (!copy || !tramp) { result[1] = 0xbad5; return; }
+    if (!copy || !tramp)
+    {
+        if (copy) free(copy);
+        if (tramp) free(tramp);
+        result[1] = 0xbad5;
+        return;
+    }
     memcpy(copy, (const void *)matrix, size);
     memcpy(tramp, tramp_code, sizeof(tramp_code));
     dcache_clean((uint32_t)tramp, sizeof(tramp_code));
