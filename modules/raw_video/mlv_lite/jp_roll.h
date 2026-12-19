@@ -5,6 +5,8 @@ struct jp_roll_state {
     unsigned issued, captured, samples, cursor, checked, fault;
     unsigned since, peak, prior, active, overlap, launching;
     unsigned preview, sample, lo, hi;
+    unsigned assisted;
+    unsigned log[22][9];
     unsigned metadata[2][6],tail;
 };
 static struct jp_roll_state jr;
@@ -58,7 +60,12 @@ static void jp_pump(void){
             jr.checked=1;
             if(jr.issued<jp_limit){
                 if(!parked()){jr.fault=JP_MODE;return;}
-                jr.fault=jp_issue();
+                /* Stop accepting new frames before reusing a busy slot.
+                 * Drain already armed frames. The host still rejects any
+                 * unsolicited short count against the requested goal. */
+                if(jr.issued-jp_ready_count==6 && jp_ready_count)
+                    jp_limit=jr.issued;
+                else jr.fault=jp_issue();
             }
         }
         if(jr.launching && i>jp_ready_count)jr.overlap=jp_ready_count+1;
@@ -75,8 +82,38 @@ static void jp_pump(void){
     }
     if((unsigned)get_us_clock()-jr.since>(i?60000u:180000u))jr.fault=JP_TIMEOUT;
 }
+/* Ordinary follow-up window reserves 25.5 ms at 25 Hz.
+ * Only follow-up jobs in private grants may use the later window.
+ * Bound uncertainty separately and recheck just before installing IRQs.
+ * Long scheduling gaps inflate the preview bracket. Accept the later
+ * window only with independent evidence of the next private sensor pass.
+ * Never use it on a stale pointer, the first job or after capture drain. */
+/* With a completed successor the reader is at least a full pass behind.
+ * Keep a 6 ms margin before the nominal next preview change even then.
+ * Live input must still advance inside a separate, claimed grant. */
+static int jp_backlog(void){
+    return jr.captured>jp_ready_count+1;
+}
+static int jp_next_pass(unsigned now){
+    if(!jp_ready_count || !jr.checked || jr.captured>=jp_limit ||
+       jr.captured<=jp_ready_count || now-jr.since>(jp_backlog()?36500u:23500u) ||
+       jr.hi-jr.since>22000u || now-jr.hi>(jp_backlog()?33000u:10500u))return 0;
+    unsigned base=jp_slot(jr.captured%6)&0x3fffffffu;
+    if(READ(0xd0026400)!=8)return 0;
+    unsigned p=READ(0xd0026408);
+    return p>=base && p>=jr.cursor && p<=base+(jp_backlog()?2000:1100)*JP_PITCH &&
+           READ(0xd0026400)==8;
+}
+static unsigned jp_preview_limit(void){
+    if(jr.assisted)return jp_backlog()?34000u:18500u;
+    return jp_ready_count?14500u:8500u;
+}
 static int jp_schedule_roll(void){
     unsigned start=get_us_clock();
+    unsigned *log=jr.log[jp_ready_count%22];
+    log[4]=start-log[0];
+    log[5]=start-jr.lo;
+    log[6]=jr.hi-jr.lo;
     if(!jr.active){
         if(!jp_geometry())return 0;
         jr.since=start;
@@ -93,13 +130,18 @@ static int jp_schedule_roll(void){
         jp_preview(cur,now);
         if(jr.captured<=jp_ready_count || !jr.lo)continue;
         unsigned lo=jr.lo,hi=jr.hi;
-        if(hi-lo>=(jp_ready_count?11000u:8400u) ||
-           now-lo>=(jp_ready_count?10500u:7500u))continue;
+        jr.assisted=0;
+        if(hi-lo>=(jp_ready_count?12500u:8400u) ||
+           now-lo>=jp_preview_limit()-1000u){
+            if(hi-lo>=17000u || now-lo>=(jp_backlog()?33000u:17500u) || !jp_next_pass(now))continue;
+            jr.assisted=1;
+        }
         while((unsigned)get_us_clock()-lo<3600u)jp_pump();
         if(jr.fault)return 0;
         if(ram(0xdc4c08)!=cur || !jp_safe(jp_index) ||
            jp_stride_hash(jp_input[jp_index])!=jp_seq[jp_index][2])return 0;
-        if((unsigned)get_us_clock()-lo>(jp_ready_count?10800u:7800u))continue;
+        if((unsigned)get_us_clock()-lo>jp_preview_limit()-700u)continue;
+        log[7]=(hi-lo) | (jr.assisted<<24);
         words[35][0]=cur;words[35][1]=hi;words[35][2]=hi-lo;
         return 1;
     }

@@ -165,6 +165,11 @@ static void run(void){
 #endif
     unsigned iter=job_index!=0;
     unsigned tick=get_us_clock();
+#ifdef JP_ROLL
+    unsigned *log=jr.log[job_index%22];
+    memset(log,0,sizeof(jr.log[0]));
+    log[0]=tick;
+#endif
     if(iter){
         if(!stopped(obj)||!ok){ok=0;break;}
         unsigned tmp=D;D=next0;next0=tmp;
@@ -200,7 +205,17 @@ static void run(void){
 #ifdef JP_ROLL
             jp_pump();
             words[88][1]=at;
-            if(READ(0xd0026208)==(output_addr&0x3fffffff) && coherent(B))break;
+            if(READ(0xd0026208)==(output_addr&0x3fffffff)){
+                if(!log[1])log[1]=at-tick;
+                /* Poll the cheap ready flags before walking the whole
+                 * ownership table. Always require the full check to exit. */
+                if(ram(0xda31fc)!=32){log[2]=1;continue;}
+                if(ram(0xda31f0)!=0x80000000){log[2]=2;continue;}
+                if(ram(0xd92208)!=(output_addr&0x3fffffff)){log[2]=3;continue;}
+                if(coherent(B))break;
+                log[2]=!new_pair(B)?4:
+                    !ours()?5:locked()!=0x1ff?6:7;
+            }
 #elif defined(JP_OVERLAP)
             jp_watch(1);
             if(jp_frames[1].copied && !jp_frames[1].hash)
@@ -217,12 +232,33 @@ static void run(void){
         words[88][0]=seen;words[88][1]=sample;
     }
     int fresh=iter&&coherent(B);
+#ifdef JP_ROLL
+    log[3]=get_us_clock()-tick;
+#endif
     if(iter){
         words[81][0]=fresh;words[81][1]=words[87][2]-words[87][1];words[81][2]=get_us_clock()-tick;
     }
+#ifdef JP_ROLL
+    /* The normal fallback sleeps through a writer terminal. Keep polling
+     * acquisition during late Set and require complete coherence before
+     * programming either route. No extra Set or Start on expiry. */
+    if(iter && !fresh){
+        unsigned late=get_us_clock();
+        do {
+            jp_pump();
+            if(jr.fault)break;
+            fresh=coherent(B);
+        }while(!fresh && (unsigned)get_us_clock()-late<24000u);
+        log[3]=get_us_clock()-tick;
+    }
+    if(!iter)
+#endif
     if(!fresh)BRIEF_WAIT(30,!ours()||locked()!=0x1ff);
     unsigned map_time=get_us_clock();
     timing[2]=map_time-tick;
+#ifdef JP_ROLL
+    if(!iter)
+#endif
     for(unsigned tries=0;!fresh&&tries<25;tries++){
         unsigned mapped=0;
         for(unsigned i=0;i<10;i++)mapped+=ram(0xd6f238+i*4)==READ(0xfedf1ae8+i*8);
@@ -235,6 +271,9 @@ static void run(void){
     snapshot(1);
     words[2][0]=locked();words[2][1]=ram(0x1ac2dd0);words[2][2]=ram(0x1aca374);
     words[60+iter*3][0]=get_us_clock()-tick;
+#ifdef JP_ROLL
+    if(!jr.fault && (!iter || fresh))
+#endif
     if((iter?new_pair(B):(ours()&&words[2][0]==0x1ff))&&ram(0xde1410)==held){
         if(!held){power0(1);held=3;}
         BRIEF_WAIT(25,ram(0xde1410)!=3);
@@ -296,6 +335,9 @@ static void run(void){
                     jp_pump();
 #endif
                     result=trial(D,B);
+#ifdef JP_ROLL
+                    if(launched)log[8]=first_start;
+#endif
                     words[74+4*iter][0]=ram(0x1ac2dfc);words[74+4*iter][1]=ram(0x1ac4584);words[74+4*iter][2]=ram(0x1ac2e08);
                     words[75+4*iter][0]=ram(0x1ac2e00);words[75+4*iter][1]=ram(0x1ac2e04);words[75+4*iter][2]=ram(0x1ac2dd0);
                     words[61+iter*3][0]=get_us_clock()-tick;

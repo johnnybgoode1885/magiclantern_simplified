@@ -6,6 +6,13 @@ static void core(unsigned p){
 }
 static unsigned first_start;
 static int trial(unsigned D,unsigned B){
+#ifdef JP_ROLL
+    unsigned retry=0;
+preflight:
+    /* A scheduler interruption can expire a valid preview observation
+     * before IRQ install. Repeat all checks once, never a DMA launch. */
+    ;
+#endif
     unsigned cc=READ(MIRROR(RAB+0xcc)),sel=READ(MIRROR(RAB+0x98)),rst=READ(MIRROR(RAB+0x60));
     unsigned oldr=READ(MIRROR(R0_DMA)),oldw=READ(MIRROR(W0_DMA));
     words[47][0]=cc;words[47][1]=sel;words[47][2]=rst;
@@ -81,8 +88,13 @@ static int trial(unsigned D,unsigned B){
        (unsigned)get_us_clock()-last>=8500))return 0;
     words[86][1]|=paired<<1;
 #ifdef JP_ROLL
-    if(jr.fault || !parked() || ram(0xdc4c08)!=prev ||
-       (unsigned)get_us_clock()-now+words[35][2]>(jp_ready_count?11500u:8500u))return 0;
+    if(jr.fault || !parked())return 0;
+    if(ram(0xdc4c08)!=prev ||
+       (jr.assisted && !jp_next_pass(get_us_clock())) ||
+       (unsigned)get_us_clock()-now+words[35][2]>jp_preview_limit()){
+        if(!retry++)goto preflight;
+        return 0;
+    }
 #elif defined(JP_OVERLAP)
     if(!jp_guard_time(jp_index)||ram(0xdc4c08)!=prev)return 0;
 #elif defined(JP_LIVE)

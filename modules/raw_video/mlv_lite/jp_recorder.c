@@ -72,6 +72,18 @@ unsigned jp_poll(void){
  * A disconnect before Close leaves results pinned until an explicit Close. */
 int jp_export(struct jp_request *r)
 {
+#ifdef JP_ROLL
+    if(words[0][0] && r->page>=71 && r->page<=89){
+        static const unsigned char diag[]={2,4,5,6,7,28,29,36,37,38,39,40,41,42,47,57,58,59,86};
+        memcpy(r->value,words[diag[r->page-71]],sizeof(r->value));
+        return 1;
+    }
+    if(r->page>=2 && r->page<=67){
+        unsigned n=r->page-2;
+        memcpy(r->value,&jr.log[n/3][3*(n%3)],sizeof(r->value));
+        return 1;
+    }
+#endif
     if(r->page>=13 && r->page<=18){
         memcpy(r->value,jp_seq[r->page-13],sizeof(jp_seq[0]));
     }else if(r->page==108){
