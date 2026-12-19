@@ -32,6 +32,35 @@ static void test_json(void)
     expect(json_parse_object("{\"a\":01}", 8, &o, &err) < 0, "leading zero");
     expect(json_parse_object("{\"a\":1.5}", 9, &o, &err) < 0, "float rejected");
     expect(json_utf8_ok("abc", 3) == 1, "utf8 ascii");
+    {
+        static char buf[2048];
+        int k, n;
+        /* Nested objects: duplicates are still caught, escaped spellings included. */
+        expect(json_parse_object("{\"a\":{\"x\":1,\"y\":2}}", (int)strlen("{\"a\":{\"x\":1,\"y\":2}}"), &o, &err) == 0, "nested object ok");
+        expect(json_parse_object("{\"a\":{\"x\":1,\"x\":2}}", (int)strlen("{\"a\":{\"x\":1,\"x\":2}}"), &o, &err) < 0, "nested duplicate key");
+        expect(json_parse_object("{\"a\":{\"x\":1,\"\\u0078\":2}}", (int)strlen("{\"a\":{\"x\":1,\"\\u0078\":2}}"), &o, &err) < 0, "nested escaped duplicate key");
+        /* Nesting limit: depth 16 below the top object parses, 17 does not. */
+        n = sprintf(buf, "{\"a\":");
+        for (k = 0; k < 16; k++) buf[n++] = '[';
+        for (k = 0; k < 16; k++) buf[n++] = ']';
+        buf[n++] = '}';
+        expect(json_parse_object(buf, n, &o, &err) == 0, "nesting at limit");
+        n = sprintf(buf, "{\"a\":");
+        for (k = 0; k < 17; k++) buf[n++] = '[';
+        for (k = 0; k < 17; k++) buf[n++] = ']';
+        buf[n++] = '}';
+        expect(json_parse_object(buf, n, &o, &err) < 0, "nesting past limit");
+        /* Nested strings keep the 512-byte cap. */
+        n = sprintf(buf, "{\"a\":[\"");
+        memset(buf + n, 'z', 512); n += 512;
+        n += sprintf(buf + n, "\"]}");
+        expect(json_parse_object(buf, n, &o, &err) == 0, "nested string at cap");
+        n = sprintf(buf, "{\"a\":[\"");
+        memset(buf + n, 'z', 513); n += 513;
+        n += sprintf(buf + n, "\"]}");
+        expect(json_parse_object(buf, n, &o, &err) < 0, "nested string past cap");
+        expect(json_parse_object("{\"a\":[\"abc}", (int)strlen("{\"a\":[\"abc}"), &o, &err) < 0, "nested unterminated string");
+    }
 }
 
 static void test_path(void)
