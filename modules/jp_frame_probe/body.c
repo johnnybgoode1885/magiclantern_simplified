@@ -10,7 +10,11 @@ void rawprobe_run(uint32_t out[4]){
     ml_notify_cbr(JP_EVENT,&r);
     if(!page){
         if(!r.state||r.state==JP_DENIED){
+#ifdef JP_DIRECT_BRIDGE
+            r.action=JP_SUBMIT_RAW;
+#else
             r.action=JP_SUBMIT;
+#endif
             ml_notify_cbr(JP_EVENT,&r);
         }
         page=1;
