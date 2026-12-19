@@ -204,7 +204,18 @@ static void capture(void)
     uint32_t ms = get_ms_clock();
     while (slots[0] == EMPTY && (uint32_t)get_ms_clock() - ms < 1500) msleep(1);
     if (slots[0] == EMPTY || slots[1] != 0x03458000)
-        { page[0][0] = 0xe3; if (*sel == 7) *sel = 0xffffffff; return; }
+    {
+        page[0][0] = 0xe3; if (*sel == 7) *sel = 0xffffffff;
+        /* granted, but not the expected block: give it back to Canon */
+        if (slots[0] != EMPTY)
+        {
+            slots[2] = slots[3] = EMPTY;
+            release(slots[0], stub_srm(), &slots[2]);
+            ms = get_ms_clock();
+            while (slots[2] == EMPTY && (uint32_t)get_ms_clock() - ms < 1500) msleep(1);
+        }
+        return;
+    }
     uint32_t B = (slots[0] + 0xfff) & ~0xfffu;          /* uncached */
     page[1][1] = B;
     const uint32_t area_end = B + 0x03300000;           /* thumbnail scratch above */

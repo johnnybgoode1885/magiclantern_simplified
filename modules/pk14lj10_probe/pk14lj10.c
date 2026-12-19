@@ -268,7 +268,18 @@ static void capture(void)
     uint32_t ms = get_ms_clock();
     while (slots[0] == EMPTY && (uint32_t)get_ms_clock() - ms < 1500) msleep(1);
     if (slots[0] == EMPTY || slots[1] != 0x03458000)
-        { page[0][0] = 0xe3; if (*sel == 7) *sel = 0xffffffff; return; }
+    {
+        page[0][0] = 0xe3; if (*sel == 7) *sel = 0xffffffff;
+        /* granted, but not the expected block: give it back to Canon */
+        if (slots[0] != EMPTY)
+        {
+            slots[2] = slots[3] = EMPTY;
+            release(slots[0], stub_srm(), &slots[2]);
+            ms = get_ms_clock();
+            while (slots[2] == EMPTY && (uint32_t)get_ms_clock() - ms < 1500) msleep(1);
+        }
+        return;
+    }
     B = (slots[0] + 0xfff) & ~0xfffu;                   /* uncached */
     pack_cur = B + PACK0;
     memset((void *)pack_cur, 0, B + PACKEND - pack_cur);   /* whole pack area + scratch, once */

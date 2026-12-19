@@ -143,7 +143,16 @@ static void capture(void)
     slots[0] = slots[1] = EMPTY;
     request(stub_srm(), &slots[0]);
     if (!wait_for(&slots[0], 1500, &ms) || slots[1] != 0x03458000)
-        { page[0][2] |= 0x200; return; }
+    {
+        page[0][2] |= 0x200;
+        if (slots[0] != EMPTY)   /* granted, but not the expected block: give it back */
+        {
+            slots[2] = slots[3] = EMPTY;
+            release(slots[0], stub_srm(), &slots[2]);
+            wait_for(&slots[2], 1500, &ms);
+        }
+        return;
+    }
     uint32_t B = (slots[0] + 0xfff) & ~0xfffu;          /* uncached alias, 4 KiB aligned */
     page[1][0] = slots[0];
 

@@ -195,7 +195,19 @@ static void capture(void)
     request(stub_srm(), &slots[0]);
     uint32_t ms = get_ms_clock();
     while (slots[0] == EMPTY && (uint32_t)get_ms_clock() - ms < 1500) msleep(1);
-    if (slots[0] == EMPTY || slots[1] != 0x03458000 || !sem) { page[0][0] = 0xe3; return; }
+    if (slots[0] == EMPTY || slots[1] != 0x03458000 || !sem)
+    {
+        page[0][0] = 0xe3;
+        /* granted but unusable (wrong size or no semaphore): give it back */
+        if (slots[0] != EMPTY)
+        {
+            slots[2] = slots[3] = EMPTY;
+            release(slots[0], stub_srm(), &slots[2]);
+            ms = get_ms_clock();
+            while (slots[2] == EMPTY && (uint32_t)get_ms_clock() - ms < 1500) msleep(1);
+        }
+        return;
+    }
     B = (slots[0] + 0xfff) & ~0xfffu;
     parm = B; thumb = B + 0x1000;                                  /* 1 MB thumbnail scratch */
     for (int i = 0; i < NR; i++) ring[i] = B + 0x100000 + i * RSLOT;
