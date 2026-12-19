@@ -211,6 +211,10 @@ void mcp_worker_complete(int slot_index, const char *result, int len)
     s->method[0] = 'D';
 }
 
+#ifdef MCP_HOST
+/* Host simulator only: on the camera mcp_worker() in mcp_usb.c runs the
+ * queue with its own buffers, and these two 16 KiB statics would only
+ * sit unused in the module's BSS. */
 void mcp_worker_poll(void)
 {
     static char inbuf[MCP_JSON_MAX + 1];
@@ -225,6 +229,7 @@ void mcp_worker_poll(void)
         mcp_worker_complete(slot, outbuf, out_len);
     }
 }
+#endif
 
 int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
              const uint8_t *in, uint32_t in_len,

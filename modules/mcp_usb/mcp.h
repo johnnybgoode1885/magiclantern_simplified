@@ -64,7 +64,9 @@ void mcp_reset(void);
 void mcp_shutdown(void);
 void mcp_expire_keepawake(void);
 void mcp_worker_housekeeping(void);
+#ifdef MCP_HOST
 void mcp_worker_poll(void);
+#endif
 int mcp_worker_claim(char *buf, int cap, int *len, int *slot_index);
 void mcp_worker_complete(int slot_index, const char *result, int len);
 int mcp_busy(void);
