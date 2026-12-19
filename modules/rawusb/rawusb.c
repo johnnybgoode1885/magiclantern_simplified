@@ -1771,14 +1771,18 @@ static int rawusb_reload_probe(const uint8_t *data, unsigned int size)
     return 1;
 }
 
-/* Consume rejected host uploads within the existing update limit. */
+/* Consume rejected host uploads within the existing update limit. The
+ * receive may be a DMA write, so it must own whole 32-byte lines. Module
+ * sections are only 16-byte aligned by tcc_relocate_ex, so aligned(32)
+ * is not enough: pad by one line and round up at run time. */
 static int rawusb_discard(struct ptp_context *ctx, int size)
 {
-    static uint8_t buffer[512] __attribute__((aligned(32)));
+    static uint8_t store[512 + 32];
+    uint8_t *buffer = (uint8_t *)(((uintptr_t)store + 31) & ~(uintptr_t)31);
     if (size > RAWUSB_UPDATE_LIMIT || !ctx->recv_data) return 0;
     while (size > 0)
     {
-        int part = MIN(size, (int)sizeof(buffer));
+        int part = MIN(size, 512);
         if (ctx->recv_data(ctx->handle, buffer, part, NULL, NULL)) break;
         size -= part;
     }
