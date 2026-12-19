@@ -4,6 +4,7 @@
 struct jp_roll_state {
     unsigned issued, captured, samples, cursor, checked, fault;
     unsigned since, peak, prior, active, overlap, launching;
+    unsigned preview, sample, lo, hi;
     unsigned metadata[2][6],tail;
 };
 static struct jp_roll_state jr;
@@ -28,8 +29,19 @@ static int jp_issue(void){
     if(jr.issued-jp_ready_count>jr.peak)jr.peak=jr.issued-jp_ready_count;
     return JP_OK;
 }
+/* Retain edges across Stop, Set, route validation and trial entry.
+ * Keep the lower timestamp so preemption cannot inflate the lease. */
+static void jp_preview(unsigned ptr,unsigned at){
+    if(jr.preview!=ptr){
+        jr.lo=jr.sample;
+        jr.hi=at;
+        jr.preview=ptr;
+    }
+    jr.sample=at;
+}
 static void jp_pump(void){
     if(!jr.active || jr.fault)return;
+    jp_preview(ram(0xdc4c08),get_us_clock());
     if(jp_stop)jp_limit=jr.issued;
     else if(jr.issued<6)jp_limit=jp_goal;
     if(jr.captured==jp_limit)return;
@@ -64,7 +76,7 @@ static void jp_pump(void){
     if((unsigned)get_us_clock()-jr.since>(i?60000u:180000u))jr.fault=JP_TIMEOUT;
 }
 static int jp_schedule_roll(void){
-    unsigned start=get_us_clock(),edge=start,prev=ram(0xdc4c08);
+    unsigned start=get_us_clock();
     if(!jr.active){
         if(!jp_geometry())return 0;
         jr.since=start;
@@ -78,22 +90,18 @@ static int jp_schedule_roll(void){
         jp_pump();
         if(jr.fault || !parked())return 0;
         unsigned cur=ram(0xdc4c08),now=get_us_clock();
-        if(jr.captured>jp_ready_count){
-            unsigned lo=edge,hi=now;
-            if(cur==prev){
-                if(!jp_ready_count || words[87][0]!=cur || !words[87][1] ||
-                   now-words[87][1]>=11000 || now-words[87][2]>=5500)goto next;
-                lo=words[87][1];hi=words[87][2];
-            }
-            if(hi-lo>=(jp_ready_count?11000u:8400u))goto next;
-            while((unsigned)get_us_clock()-lo<3600u)jp_pump();
-            if(jr.fault || ram(0xdc4c08)!=cur ||
-               (unsigned)get_us_clock()-lo>(jp_ready_count?11500u:8500u))return 0;
-            words[35][0]=cur;words[35][1]=hi;words[35][2]=hi-lo;
-            return jp_safe(jp_index) && jp_stride_hash(jp_input[jp_index])==jp_seq[jp_index][2];
-        }
-next:
-        edge=now;prev=cur;
+        jp_preview(cur,now);
+        if(jr.captured<=jp_ready_count || !jr.lo)continue;
+        unsigned lo=jr.lo,hi=jr.hi;
+        if(hi-lo>=(jp_ready_count?11000u:8400u) ||
+           now-lo>=(jp_ready_count?10500u:7500u))continue;
+        while((unsigned)get_us_clock()-lo<3600u)jp_pump();
+        if(jr.fault)return 0;
+        if(ram(0xdc4c08)!=cur || !jp_safe(jp_index) ||
+           jp_stride_hash(jp_input[jp_index])!=jp_seq[jp_index][2])return 0;
+        if((unsigned)get_us_clock()-lo>(jp_ready_count?10800u:7800u))continue;
+        words[35][0]=cur;words[35][1]=hi;words[35][2]=hi-lo;
+        return 1;
     }
     jr.fault=JP_TIMEOUT;
     return 0;

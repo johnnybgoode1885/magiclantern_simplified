@@ -208,7 +208,9 @@ static void run(void){
             if(READ(0xd0026208)==(output_addr&0x3fffffff) && coherent(B))break;
 #endif
             if(!words[80][0]&&READ(0xd0026208)==(output_addr&0x3fffffff))words[80][0]=dt+1;
+#ifndef JP_ROLL
             if(ptr!=words[88][0] && words[87][0] && words[80][0])break;
+#endif
             words[88][0]=ptr;
         }while((unsigned)get_us_clock()-mark<36000);
         words[82][0]=get_us_clock()-mark;
@@ -227,6 +229,9 @@ static void run(void){
         if(mapped==10)break;
         if((unsigned)get_us_clock()-map_time>=11000u)msleep(10);else tries=0;
     }
+#ifdef JP_ROLL
+    jp_pump();
+#endif
     snapshot(1);
     words[2][0]=locked();words[2][1]=ram(0x1ac2dd0);words[2][2]=ram(0x1aca374);
     words[60+iter*3][0]=get_us_clock()-tick;
@@ -236,6 +241,9 @@ static void run(void){
         snapshot(3);words[60+iter*3][1]=get_us_clock()-tick;
         words[4][0]=ram(0x1aca274);words[4][1]=READ(0x20420);words[4][2]=locked();
         if((iter?new_pair(B):(ours()&&words[4][2]==0x1ff))&&ram(0xde1410)==3){
+#ifdef JP_ROLL
+            jp_pump();
+#endif
             words[5][0]=READ(0xd0026800);words[5][1]=READ(0xd0058400);words[5][2]=READ(0xd0100000);
             if(!words[5][0]&&!words[5][1]&&!(words[5][2]&1)&&!READ(0xd0100044)){
                 words[6][0]=set_raw0();words[6][1]=READ(0xd0100080);words[6][2]=READ(0xd0100084);
@@ -267,6 +275,9 @@ static void run(void){
                !(READ(IN0)&0x7fffffff)&&!(READ(OUT0)&0x7fffffff)){
                 if(words[59][2]==0x202)dma_write(0xd0005470,0);
                 dma_write(R0_DMA+0xd4,0x80000000);
+#ifdef JP_ROLL
+                jp_pump();
+#endif
                 words[29][0]=route((feed&0x3fffffff),D&0x3fffffff);
                 words[23][0]=READ(MIRROR(R0_DMA+0xd0));words[23][1]=READ(MIRROR(R0_DMA+0xd8));words[23][2]=READ(R0_DMA+4);
                 for(unsigned i=0;i<18;i++)words[30+i/3][i%3]=READ(MIRROR(route_regs[i]));
@@ -281,6 +292,9 @@ static void run(void){
                 if(!words[29][0]&&(iter?new_pair(B):(ours()&&locked()==0x1ff))&&ram(0xde1410)==3&&defaults0())
                 {
                     words[60+iter*3][2]=get_us_clock()-tick;
+#ifdef JP_ROLL
+                    jp_pump();
+#endif
                     result=trial(D,B);
                     words[74+4*iter][0]=ram(0x1ac2dfc);words[74+4*iter][1]=ram(0x1ac4584);words[74+4*iter][2]=ram(0x1ac2e08);
                     words[75+4*iter][0]=ram(0x1ac2e00);words[75+4*iter][1]=ram(0x1ac2e04);words[75+4*iter][2]=ram(0x1ac2dd0);
