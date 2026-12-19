@@ -135,6 +135,10 @@ static int parse_string(const char *s, int n, int *i, char *dst, int cap, int *o
                     }
                     *i += 6;
                     (*i)++;
+                    if (o > 512) {
+                        mcp_err_set(err, "INVALID_ARGUMENT", "string too long", 0, "not_applied");
+                        return -1;
+                    }
                     continue;
                 }
                 if (v < 0x80) c = (unsigned char)v;
@@ -203,15 +207,25 @@ static int skip_object_or_array(const char *s, int n, int *i, int depth, int *to
     (*i)++;
     skip_ws(s, n, i);
     if (*i < n && s[*i] == close) { (*i)++; return 0; }
-    char seen[16][48];
+    /* This frame is live once per nesting level (up to MCP_JSON_NEST deep on
+     * the worker stack), so keep only a hash and the source offset of each
+     * key, and decode an earlier key again only when the hashes collide. */
+    uint32_t seen_hash[16];
+    int seen_at[16];
     int seen_n = 0;
     while (*i < n) {
         if (open == '{') {
             char key[48];
-            int klen = 0, d;
+            int klen = 0, d, at = *i;
+            uint32_t h = 2166136261u;
             if (parse_string(s, n, i, key, sizeof(key), &klen, err) < 0) return -1;
+            for (d = 0; d < klen; d++) h = (h ^ (uint8_t)key[d]) * 16777619u;
             for (d = 0; d < seen_n; d++) {
-                if (strcmp(seen[d], key) == 0) {
+                char prev[48];
+                int pi = seen_at[d], plen = 0;
+                if (seen_hash[d] != h) continue;
+                if (parse_string(s, n, &pi, prev, sizeof(prev), &plen, err) < 0) return -1;
+                if (plen == klen && memcmp(prev, key, (size_t)klen) == 0) {
                     mcp_err_set(err, "INVALID_ARGUMENT", "duplicate key", 0, "not_applied");
                     return -1;
                 }
@@ -220,8 +234,8 @@ static int skip_object_or_array(const char *s, int n, int *i, int depth, int *to
                 mcp_err_set(err, "INVALID_ARGUMENT", "too many nested keys", 0, "not_applied");
                 return -1;
             }
-            strncpy(seen[seen_n], key, 47);
-            seen[seen_n][47] = 0;
+            seen_hash[seen_n] = h;
+            seen_at[seen_n] = at;
             seen_n++;
             skip_ws(s, n, i);
             if (*i >= n || s[*i] != ':') {
@@ -254,9 +268,9 @@ static int skip_value(const char *s, int n, int *i, int depth, int *tokens, mcp_
         return -1;
     }
     if (s[*i] == '"') {
-        char tmp[513];
-        int len = 0;
-        return parse_string(s, n, i, tmp, sizeof(tmp), &len, err);
+        /* Validate only: nested values are re-parsed by their consumer, and a
+         * 513-byte scratch copy here would sit on the stack at every level. */
+        return parse_string(s, n, i, NULL, 0, NULL, err);
     }
     if (s[*i] == '{') return skip_object_or_array(s, n, i, depth, tokens, err, '{', '}');
     if (s[*i] == '[') return skip_object_or_array(s, n, i, depth, tokens, err, '[', ']');
