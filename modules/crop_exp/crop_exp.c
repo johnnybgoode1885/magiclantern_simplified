@@ -229,16 +229,27 @@ static int best_shift(int *quality)
 static void restore_words(const char *why)
 {
     if (!armed) return;
+    /* Write back only words that still hold our value in the same table.
+     * If Canon moved or rewrote the table meanwhile, the old address may
+     * belong to something else now; leave it alone (a power cycle restores). */
+    int skipped = 0;
     uint32_t flags = cli();
+    int same_table = blob() == saved_addr[0] - patches[0].off;
     for (int i = 0; i < NPATCH; i++)
-        *(volatile uint32_t *)saved_addr[i] = saved_old[i];
+    {
+        volatile uint32_t *p = (volatile uint32_t *)saved_addr[i];
+        if (same_table && *p == patches[i].new) *p = saved_old[i];
+        else skipped++;
+    }
     armed = 0;
     sei(flags);
     saw_other_mode = 0;
     snap_due_ms = 0;
+    if (skipped)
+        NotifyBox(5000, "crop_exp: %d words changed by Canon, not restored", skipped);
     if (open_log() >= 0)
     {
-        out("CROPEXP 2 RESTORE %s\n", why);
+        out("CROPEXP 2 RESTORE %s same_table=%d skipped=%d\n", why, same_table, skipped);
         snapshot("after_restore_write");
         out("NOTE toggle 4K->1080p->4K (or power cycle) for Canon to send the original window\n");
         close_log();
@@ -458,10 +469,12 @@ static void bayer_test(void)
         geo_line("RAWON");
         raw_lv_release(); msleep(500);
         flags = cli();
-        *(volatile uint32_t *)T->ptr_addr = T->rom;     /* restore */
+        uint32_t seen = *(volatile uint32_t *)T->ptr_addr;
+        if (seen == (uint32_t)tbl_copy)
+            *(volatile uint32_t *)T->ptr_addr = T->rom;  /* restore, unless Canon re-set it */
         sei(flags);
         msleep(500);
-        out("RESTORED %s ptr=%08X\n", T->name, *(volatile uint32_t *)T->ptr_addr);
+        out("RESTORED %s ptr=%08X seen=%08X\n", T->name, *(volatile uint32_t *)T->ptr_addr, seen);
         if (((geo >> 16) + 1) == 2112 && used < 0) used = t;
     }
     /* final baseline after restore */
@@ -506,11 +519,26 @@ static void mt_geo(const char *tag)
 static void mt_restore(const char *why)
 {
     if (!mt_armed) return;
+    /* As restore_words(): only undo our own words in the same table. */
+    int skipped = 0;
     uint32_t f = cli();
-    for (int i = 0; i < 3; i++) *(volatile uint32_t *)(MT_BASE + mt_off[i]) = mt_saved[i];
+    int same_table = *(volatile uint32_t *)MT_SLOT == MT_BASE;
+    for (int i = 0; i < 3; i++)
+    {
+        volatile uint32_t *p = (volatile uint32_t *)(MT_BASE + mt_off[i]);
+        if (same_table && *p == MT_NEW) *p = mt_saved[i];
+        else skipped++;
+    }
     mt_armed = 0;
     sei(f);
-    if (open_log() >= 0) { out("CROPEXP 4 SIZE RESTORE %s\n", why); mt_geo("AFTER_RESTORE"); close_log(); }
+    if (skipped)
+        NotifyBox(5000, "crop_exp: %d size words changed by Canon, not restored", skipped);
+    if (open_log() >= 0)
+    {
+        out("CROPEXP 4 SIZE RESTORE %s same_table=%d skipped=%d\n", why, same_table, skipped);
+        mt_geo("AFTER_RESTORE");
+        close_log();
+    }
 }
 
 static void mt_arm(void)
