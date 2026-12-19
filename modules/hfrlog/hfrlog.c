@@ -303,7 +303,9 @@ static unsigned int poll(unsigned int ctx)
     (void)ctx;
     if (!armed) return CBR_RET_CONTINUE;
     int now = get_ms_clock();
-    if (gui_menu_shown()) { t_mark = 0; return CBR_RET_CONTINUE; }
+    /* While armed, the menu restarts the 2 s standby delay. Once recording
+     * (armed == 2), t_mark is the recording start: keep it. */
+    if (gui_menu_shown()) { if (armed == 1) t_mark = 0; return CBR_RET_CONTINUE; }
     if (armed == 1)
     {
         if (now - t_arm > 600000) { armed = 0; snprintf(status, sizeof(status), "timeout"); NotifyBox(3000, "hfrlog: no recording, disarmed"); return CBR_RET_CONTINUE; }
