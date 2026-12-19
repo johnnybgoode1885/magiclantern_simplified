@@ -54,7 +54,7 @@ static void srm_release_all(void) {
 }
 """ + function(main, 'static int fhd_begin_copy(')
         + function(main, 'static int fhd_copy_pending(')
-        + function(main, 'static void dma_clean_range(')
+        + function(main, 'static void dma_clean_range(uint32_t addr, uint32_t size)\n{')
         + function(main, 'static int fhd_add_srm_slots(')
         + function(main, 'static void fhd_return_srm(')
         + function(lj, 'static int lj_job_released(') + """
