@@ -2013,6 +2013,37 @@ static void test_patch_ranges(void)
     plat_fs_remove("B:/DCIM/PR.BIN");
 }
 
+static void test_module_guard(void)
+{
+    char json[4096], req[1024], grant[96];
+    uint8_t hello[2048];
+    uint32_t out_len = 0, rc = 0;
+    int i;
+    const char *args = "{\"module_id\":\"mcpusb\"}";
+    for (i = 0; i < 1001; i++) plat_now_ms();
+    mcp_wire(MCP_SUB_HELLO, 1, 0, 0, 0, NULL, 0, hello, sizeof(hello), &out_len, &rc);
+    plat_set_writes_unlocked(1);
+    plat_set_profile(4);
+    make_grant("mg1", "ml_module_disable", args, grant);
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":490,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_module_disable\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"mg1\",\"grant\":\"%s\"}}}", args, grant);
+    rpc(req, json, sizeof(json));
+    expect(strstr(json, "cannot disable the active MCP module") != NULL, "the MCP module cannot be disabled over USB");
+    args = "{\"module_id\":\"lua\"}";
+    make_grant("mg2", "ml_module_disable", args, grant);
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":491,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_module_disable\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"mg2\",\"grant\":\"%s\"}}}", args, grant);
+    rpc(req, json, sizeof(json));
+    expect(strstr(json, "\"apply\":\"next_boot\"") != NULL, "another module can still be disabled");
+    args = "{\"module_id\":\"lua\"}";
+    make_grant("mg3", "ml_module_enable", args, grant);
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":492,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_module_enable\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"mg3\",\"grant\":\"%s\"}}}", args, grant);
+    rpc(req, json, sizeof(json));
+    args = "{\"module_id\":\"this_name_is_too_long\"}";
+    make_grant("mg4", "ml_module_remove", args, grant);
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":493,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_module_remove\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"mg4\",\"grant\":\"%s\"}}}", args, grant);
+    rpc(req, json, sizeof(json));
+    expect(strstr(json, "string field too long") != NULL && strstr(json, "\"plan\"") == NULL, "an overlong module_id is rejected, not planned");
+}
+
 static void test_every_tool_dispatches(void)
 {
     char json[8192];
@@ -2075,6 +2106,7 @@ int main(void)
     test_wire_submit_fetch();
     test_bulk_read_etag();
     test_patch_ranges();
+    test_module_guard();
     test_every_tool_dispatches();
     if (fails) {
         fprintf(stderr, "%d failures\n", fails);
