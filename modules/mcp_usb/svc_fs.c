@@ -241,6 +241,27 @@ int mcp_path_to_native(const char *volume, const char *logical, char *out, int c
     return 0;
 }
 
+/* plat_fs_read() and plat_fs_write_chunk() open, seek and close the file on
+ * every call (with O_SYNC), so stream through a heap buffer this large and
+ * fall back to the caller's small stack buffer only when the heap is short. */
+#define FS_IO_CHUNK 16384u
+
+static uint8_t *io_buf(uint8_t *local, uint32_t local_cap, uint32_t *cap)
+{
+    uint8_t *p = plat_alloc(FS_IO_CHUNK);
+    if (p) {
+        *cap = FS_IO_CHUNK;
+        return p;
+    }
+    *cap = local_cap;
+    return local;
+}
+
+static void io_buf_free(uint8_t *p, const uint8_t *local)
+{
+    if (p && p != local) plat_free(p);
+}
+
 static void mix_bytes(uint32_t *mix, const uint8_t *p, int n)
 {
     int i;
@@ -293,13 +314,31 @@ static void etag_of_file(const char *native, uint32_t size, uint32_t mtime, int 
         mix ^= (uint32_t)li * 17u;
     } else if (size) {
         /* Full-file mix so expected_etag is a real conflict check for delete/replace/truncate. */
-        uint32_t off = 0;
+        uint8_t local[256];
+        uint32_t cap = 0, off = 0;
+        uint8_t *buf = io_buf(local, sizeof(local), &cap);
         while (off < size) {
-            uint32_t n = size - off;
-            if (n > 256) n = 256;
-            mix_span(native, off, n, &mix);
-            off += n;
+            uint32_t n = size - off, got = 0;
+            if (n > cap) n = cap;
+            if (cap > 256 && plat_fs_read(native, off, buf, n, &got) == 0 && got == n) {
+                /* Same digest as mixing it 256 bytes at a time. */
+                mix_bytes(&mix, buf, (int)n);
+                off += n;
+                continue;
+            }
+            /* Failed, short or no big buffer: redo this stretch in 256-byte
+             * spans so failure markers land exactly where they always did. */
+            {
+                uint32_t end = off + n;
+                while (off < end) {
+                    uint32_t m = end - off;
+                    if (m > 256) m = 256;
+                    mix_span(native, off, m, &mix);
+                    off += m;
+                }
+            }
         }
+        io_buf_free(buf, local);
     }
     mcp_out_init(&o, out, cap);
     mcp_puts(&o, "e");
@@ -544,7 +583,9 @@ static int staged_replace_file(const char *native, const char *stage, mcp_err *e
     uint32_t size = 0, mtime = 0, attr = 0, got = 0, off = 0;
     jpath[0] = 0;
     int is_dir = 0;
-    uint8_t buf[256];
+    uint8_t local[256];
+    uint8_t *buf;
+    uint32_t cap = 0;
     {
         char dir[16];
         dir[0] = native[0];
@@ -575,16 +616,19 @@ static int staged_replace_file(const char *native, const char *stage, mcp_err *e
         }
     }
     if (journal_failpoint(2, NULL, jpath, 0, err) < 0) return -1;
+    buf = io_buf(local, sizeof(local), &cap);
     while (off < size) {
         uint32_t chunk = size - off;
-        if (chunk > sizeof(buf)) chunk = sizeof(buf);
+        if (chunk > cap) chunk = cap;
         if (plat_fs_read(stage, off, buf, chunk, &got) < 0 || got != chunk) {
+            io_buf_free(buf, local);
             journal_clear_path(jpath);
             mcp_err_set(err, "IO_ERROR", "staging verify failed", 0, "not_applied");
             return -1;
         }
         off += chunk;
     }
+    io_buf_free(buf, local);
     if (journal_failpoint(3, stage, jpath, 0, err) < 0) return -1;
     if (plat_fs_exists(native)) {
         plat_fs_remove(bak);
@@ -609,33 +653,50 @@ static int staged_replace_file(const char *native, const char *stage, mcp_err *e
 
 static int copy_chunks(const char *src, const char *dst, uint32_t start, uint32_t len, uint32_t dst_off)
 {
-    uint8_t buf[256];
-    uint32_t done = 0, got = 0;
+    uint8_t local[256];
+    uint32_t cap = 0, done = 0, got = 0;
+    uint8_t *buf = io_buf(local, sizeof(local), &cap);
+    int rc = 0;
     while (done < len) {
         uint32_t chunk = len - done;
-        if (chunk > sizeof(buf)) chunk = sizeof(buf);
-        if (plat_fs_read(src, start + done, buf, chunk, &got) < 0 || got != chunk) return -1;
-        if (plat_fs_write_chunk(dst, dst_off + done, buf, chunk) < 0) return -1;
+        if (chunk > cap) chunk = cap;
+        if (plat_fs_read(src, start + done, buf, chunk, &got) < 0 || got != chunk ||
+            plat_fs_write_chunk(dst, dst_off + done, buf, chunk) < 0) {
+            rc = -1;
+            break;
+        }
         done += chunk;
     }
-    return 0;
+    io_buf_free(buf, local);
+    return rc;
 }
 
 static int files_match(const char *a, const char *b)
 {
     uint32_t sa = 0, sb = 0, ma = 0, mb = 0, aa = 0, ab = 0, off = 0, ga = 0, gb = 0;
     int da = 0, db = 0;
-    uint8_t ba[256], bb[256];
+    uint8_t local[512];
+    uint8_t *buf, *ba, *bb;
+    uint32_t cap = 0, half;
+    int same = 1;
     if (plat_fs_stat(a, &da, &sa, &ma, &aa) < 0 || plat_fs_stat(b, &db, &sb, &mb, &ab) < 0) return 0;
     if (sa != sb) return 0;
+    buf = io_buf(local, sizeof(local), &cap);
+    half = cap / 2;
+    ba = buf;
+    bb = buf + half;
     while (off < sa) {
         uint32_t chunk = sa - off;
-        if (chunk > 256) chunk = 256;
-        if (plat_fs_read(a, off, ba, chunk, &ga) < 0 || plat_fs_read(b, off, bb, chunk, &gb) < 0) return 0;
-        if (ga != chunk || gb != chunk || memcmp(ba, bb, chunk) != 0) return 0;
+        if (chunk > half) chunk = half;
+        if (plat_fs_read(a, off, ba, chunk, &ga) < 0 || plat_fs_read(b, off, bb, chunk, &gb) < 0 ||
+            ga != chunk || gb != chunk || memcmp(ba, bb, chunk) != 0) {
+            same = 0;
+            break;
+        }
         off += chunk;
     }
-    return 1;
+    io_buf_free(buf, local);
+    return same;
 }
 
 static int resolve(const jobject *args, const char *vkey, const char *pkey, char *volume, char *logical, char *native, int write, mcp_err *err)
@@ -705,7 +766,12 @@ static int hash_file(const char *native, char hex[65], uint32_t *size_out, mcp_e
         uint8_t digest[32];
         static const char *hexd = "0123456789abcdef";
         int hi;
-        buf = plat_alloc(1024);
+        uint32_t cap = FS_IO_CHUNK;
+        buf = plat_alloc(cap);
+        if (!buf) {
+            cap = 1024;
+            buf = plat_alloc(cap);
+        }
         if (!buf) {
             mcp_err_set(err, "QUOTA_EXCEEDED", "hash buffer allocation failed", 1, "not_applied");
             return -1;
@@ -713,7 +779,7 @@ static int hash_file(const char *native, char hex[65], uint32_t *size_out, mcp_e
         sha256_init(&ctx);
         while (off < size) {
             uint32_t chunk = size - off;
-            if (chunk > 1024) chunk = 1024;
+            if (chunk > cap) chunk = cap;
             if (plat_fs_read(native, off, buf, chunk, &got) < 0 || got != chunk) {
                 plat_free(buf);
                 mcp_err_set(err, "IO_ERROR", "read failed", 1, "unknown");
