@@ -63,6 +63,12 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
         int enable = strcmp(name, "ml_module_enable") == 0;
         if (json_get_str(args, "module_id", id, sizeof(id), 1, err) < 0) return -1;
         json_get_str(args, "apply", apply, sizeof(apply), 0, err);
+        /* Same guard as ml_module_remove: disabling this module from USB
+         * would drop the USB service on the next boot. */
+        if (!enable && strcmp(id, "mcpusb") == 0) {
+            mcp_err_set(err, "PERMISSION_DENIED", "cannot disable the active MCP module", 0, "not_applied");
+            return -1;
+        }
         if (apply[0] && strcmp(apply, "live") == 0) {
             mcp_err_set(err, "UNSUPPORTED", "live module load/unload is not proven safe", 0, "not_applied");
             return -1;
@@ -80,7 +86,7 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
         int dry = 1;
         char id[16];
         json_get_bool(args, "dry_run", &dry, 0, 1, err);
-        json_get_str(args, "module_id", id, sizeof(id), 1, err);
+        if (json_get_str(args, "module_id", id, sizeof(id), 1, err) < 0) return -1;
         if (strcmp(id, "mcpusb") == 0) {
             mcp_err_set(err, "PERMISSION_DENIED", "cannot remove the active MCP module", 0, "not_applied");
             return -1;
