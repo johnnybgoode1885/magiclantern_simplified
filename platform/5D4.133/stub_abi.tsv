@@ -53,6 +53,8 @@ canon_edmac_set_flags	fe148f2a	channel,flags,bank	discard	-	FE148F2A preserves t
 canon_edmac_set_geometry	fe148e7a	channel,geometry*,bank	discard	-	FE148E7A reads +0x28/+0x24 and preserves r2 in r8 for FE4CBDF8. FE148F22 submits eight words. FE4CBE38 leaves the last register write residue.
 canon_edmac_start	fe149008	channel,bank	discard	-	FE149032 forwards second word as r2 with value 1, updates shadow. FE149046 tails to FE48CD48 leaving the shadow offset.
 canon_edmac_unregister_complete_cbr	fe148bd0	channel	discard	-	FE148BE4 restores default callback FE148BCF and clears context. FE148BE8..F0 leaves the address of the selected pair.
+canon_task_activate	80000d10	handle	status	veneer:fef2b8ec	FEF2D934 validates the full task ID via FEF2E25E. Returns 0 after activation or -1 on invalid ID.
+canon_task_allocate	80000b84	entry,arg,stack*,bytes,priority,flags,name*	word	veneer:fef2b8f4	FEF2A7AE..B8 sets r0-r3 and three stack words; FEF2D7A8 moves these to allocation record. FEF2E36C returns a task slot or null. Caller receives ID or -1.
 create_init_task	80000f74	init*,entry,word	noreturn	veneer:fe434cfc	FE0DD56A via FE434CFC to BTCM. FEF2DBDE to FEF2D6D0, FEF31E12 to FE366258 restores SP and performs RFEIA.
 dialog_set_property_str	fe4c3508	dialog*,id,text*	status	-	FE4C3522 transfers to FE4C4F50 returning 13 or saved result at FE4C4FA2.
 dm_set_print_level	00000e48	class,level	discard	veneer:fe435014	FEF2AF0E ATCM byte store at +0x25. FEF2AF0E and FEF2AF1E use different scratch addresses on bulk and single paths.
