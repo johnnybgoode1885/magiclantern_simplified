@@ -14,9 +14,17 @@ static inline void wcrc_init(struct wcrc_tables *s)
         }
     }
 }
+/* Only called on 4-byte aligned input. One word load instead of four byte
+ * loads matters on the uncached fio_malloc buffers that are checksummed. */
 static inline uint32_t wcrc_word(const uint8_t *p)
 {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    uint32_t x;
+    __builtin_memcpy(&x, __builtin_assume_aligned(p, 4), 4);
+    return x;
+#else
     return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);
+#endif
 }
 static inline uint32_t wcrc_four(const uint32_t t[][256],uint32_t x)
 {
