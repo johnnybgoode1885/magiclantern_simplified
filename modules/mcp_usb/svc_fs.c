@@ -1459,62 +1459,58 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
                 return -1;
             }
             {
+                /* Parse each range object with the JSON parser, bounded to that
+                 * object. A strstr() scan ran past the object (a range missing
+                 * "length" took the next range's) and read "\u0035" as 0. The
+                 * object is large, so keep it off the worker stack. */
+                static jobject item;
+                static const char *range_keys[] = { "offset", "length" };
                 const char *p = ranges->raw;
-                int n = ranges->rawlen, i = 0;
+                int n = ranges->rawlen, i = 1;
                 h->range_n = 0;
                 while (i < n) {
-                    if (p[i] == '{') {
-                        if (h->range_n >= 16) {
-                            mcp_handle_release(h);
-                            mcp_err_set(err, "OUT_OF_RANGE", "too many patch ranges", 0, "not_applied");
-                            return -1;
-                        }
-                        const char *offp = strstr(p + i, "\"offset\"");
-                        const char *lenp = strstr(p + i, "\"length\"");
-                        uint32_t offv = 0, lenv = 0;
-                        if (offp) {
-                            offp = strchr(offp, ':');
-                            if (offp) {
-                                offp++;
-                                while (*offp == ' ' || *offp == '"') offp++;
-                                while (*offp >= '0' && *offp <= '9') {
-                                    uint32_t digit = (uint32_t)(*offp++ - '0');
-                                    if (offv > 429496729u || (offv == 429496729u && digit > 5)) {
-                                        mcp_handle_release(h);
-                                        mcp_err_set(err, "OUT_OF_RANGE", "patch offset overflow", 0, "not_applied");
-                                        return -1;
-                                    }
-                                    offv = offv * 10u + digit;
-                                }
-                            }
-                        }
-                        if (lenp) {
-                            lenp = strchr(lenp, ':');
-                            if (lenp) {
-                                lenp++;
-                                while (*lenp == ' ' || *lenp == '"') lenp++;
-                                while (*lenp >= '0' && *lenp <= '9') {
-                                    uint32_t digit = (uint32_t)(*lenp++ - '0');
-                                    if (lenv > 429496729u || (lenv == 429496729u && digit > 5)) {
-                                        mcp_handle_release(h);
-                                        mcp_err_set(err, "OUT_OF_RANGE", "patch length overflow", 0, "not_applied");
-                                        return -1;
-                                    }
-                                    lenv = lenv * 10u + digit;
-                                }
-                            }
-                        }
-                        if (lenv == 0 || offv > 0xfffffff0u || lenv > MCP_STAGE_MAX) {
-                            mcp_handle_release(h);
-                            mcp_err_set(err, "OUT_OF_RANGE", "patch range rejected", 0, "not_applied");
-                            return -1;
-                        }
-                        h->range_off[h->range_n] = offv;
-                        h->range_len[h->range_n] = lenv;
-                        h->range_n++;
-                        while (i < n && p[i] != '}') i++;
+                    int start, depth = 0, in_str = 0;
+                    uint64_t offv = 0, lenv = 0;
+                    while (i < n && (p[i] == ' ' || p[i] == ',' || p[i] == '\t' || p[i] == '\n' || p[i] == '\r')) i++;
+                    if (i >= n || p[i] == ']') break;
+                    if (p[i] != '{') {
+                        mcp_handle_release(h);
+                        mcp_err_set(err, "INVALID_ARGUMENT", "patch range must be an object", 0, "not_applied");
+                        return -1;
                     }
-                    i++;
+                    if (h->range_n >= 16) {
+                        mcp_handle_release(h);
+                        mcp_err_set(err, "OUT_OF_RANGE", "too many patch ranges", 0, "not_applied");
+                        return -1;
+                    }
+                    /* The array was validated by json_parse_object(); find the
+                     * matching close brace, skipping string contents. */
+                    for (start = i; i < n; i++) {
+                        char c = p[i];
+                        if (in_str) {
+                            if (c == '\\') i++;
+                            else if (c == '"') in_str = 0;
+                        } else if (c == '"') in_str = 1;
+                        else if (c == '{' || c == '[') depth++;
+                        else if ((c == '}' || c == ']') && --depth == 0) { i++; break; }
+                    }
+                    if (depth != 0 ||
+                        json_parse_object(p + start, i - start, &item, err) < 0 ||
+                        json_reject_unknown(&item, range_keys, 2, err) < 0 ||
+                        parse_u64s(&item, "offset", &offv, 1, err) < 0 ||
+                        parse_u64s(&item, "length", &lenv, 1, err) < 0) {
+                        mcp_handle_release(h);
+                        if (depth != 0) mcp_err_set(err, "INVALID_ARGUMENT", "patch range not terminated", 0, "not_applied");
+                        return -1;
+                    }
+                    if (lenv == 0 || offv > 0xfffffff0u || lenv > MCP_STAGE_MAX) {
+                        mcp_handle_release(h);
+                        mcp_err_set(err, "OUT_OF_RANGE", "patch range rejected", 0, "not_applied");
+                        return -1;
+                    }
+                    h->range_off[h->range_n] = (uint32_t)offv;
+                    h->range_len[h->range_n] = (uint32_t)lenv;
+                    h->range_n++;
                 }
             }
             if (h->range_n == 0) {
