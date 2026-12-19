@@ -1965,6 +1965,54 @@ static void test_bulk_read_etag(void)
     plat_fs_remove("B:/DCIM/DL.BIN");
 }
 
+static mcp_handle *patch_begin(int id, const char *op, const char *ranges, char *json, int cap)
+{
+    char etag[64], args[512], req[1024];
+    const char *idp;
+    char upid[MCP_ID_MAX];
+    int n = 0;
+    if (grab_etag("/DCIM/PR.BIN", etag, sizeof(etag)) < 0) return NULL;
+    snprintf(args, sizeof(args), "{\"volume\":\"sd\",\"path\":\"/DCIM/PR.BIN\",\"mode\":\"patch\",\"size\":\"4\",\"expected_etag\":\"%s\",\"ranges\":%s}", etag, ranges);
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":%d,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_write_begin\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"%s\"}}}", id, args, op);
+    rpc(req, json, cap);
+    idp = strstr(json, "up-");
+    if (!idp) return NULL;
+    while (idp[n] && idp[n] != '"' && idp[n] != '\\' && n + 1 < (int)sizeof(upid)) {
+        upid[n] = idp[n];
+        n++;
+    }
+    upid[n] = 0;
+    return mcp_handle_find_str(upid);
+}
+
+static void test_patch_ranges(void)
+{
+    char json[4096];
+    uint8_t hello[2048];
+    uint32_t out_len = 0, rc = 0;
+    mcp_handle *h;
+    int i;
+    for (i = 0; i < 1001; i++) plat_now_ms();
+    mcp_wire(MCP_SUB_HELLO, 1, 0, 0, 0, NULL, 0, hello, sizeof(hello), &out_len, &rc);
+    plat_fs_write_all("B:/DCIM/PR.BIN", (const uint8_t *)"0123456789", 10);
+    /* Escaped digits are digits: "\u0035" is offset 5, not 0. */
+    h = patch_begin(480, "pr1", "[{\"offset\":\"\\u0035\",\"length\":\"2\"},{\"length\":\"2\",\"offset\":\"8\"}]", json, sizeof(json));
+    expect(h != NULL && h->range_n == 2 && h->range_off[0] == 5 && h->range_len[0] == 2 &&
+           h->range_off[1] == 8 && h->range_len[1] == 2, "patch ranges parse per object");
+    if (h) mcp_handle_release(h);
+    /* A range without a length must not borrow the next range's length. */
+    h = patch_begin(481, "pr2", "[{\"offset\":\"1\"},{\"offset\":\"6\",\"length\":\"4\"}]", json, sizeof(json));
+    expect(h == NULL && strstr(json, "missing required field") != NULL, "patch range missing length rejected");
+    if (h) mcp_handle_release(h);
+    h = patch_begin(482, "pr3", "[{\"offset\":\"1\",\"length\":\"2\",\"extra\":\"3\"}]", json, sizeof(json));
+    expect(h == NULL && strstr(json, "unknown input field") != NULL, "patch range unknown key rejected");
+    if (h) mcp_handle_release(h);
+    h = patch_begin(483, "pr4", "[{\"offset\":\"1\",\"length\":\"0\"}]", json, sizeof(json));
+    expect(h == NULL && strstr(json, "patch range rejected") != NULL, "zero-length patch range rejected");
+    if (h) mcp_handle_release(h);
+    plat_fs_remove("B:/DCIM/PR.BIN");
+}
+
 static void test_every_tool_dispatches(void)
 {
     char json[8192];
@@ -2026,6 +2074,7 @@ int main(void)
     test_journal_restore();
     test_wire_submit_fetch();
     test_bulk_read_etag();
+    test_patch_ranges();
     test_every_tool_dispatches();
     if (fails) {
         fprintf(stderr, "%d failures\n", fails);
