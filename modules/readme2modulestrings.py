@@ -5,6 +5,7 @@ import sys, re
 import subprocess
 import os
 import shutil
+from shlex import quote
 from datetime import datetime
 
 from align_string_proportional import word_wrap
@@ -72,7 +73,8 @@ def get_command_of(commands):
     print("", file=sys.stderr)
     exit(1)
 
-inp = open("build/README.rst").read().replace("\r\n", "\n")
+readme = sys.argv[1] if len(sys.argv) > 1 else "build/README.rst"
+inp = open(readme).read().replace("\r\n", "\n")
 lines = inp.strip("\n").split("\n")
 title = lines[0]
 
@@ -129,7 +131,7 @@ if not os.path.isfile(HTML2TEXT_PATH):
 #
 # render the RST as html -> txt without the metadata tags
 # sed command at end is because Windows inserts CR characters all over the place. Removing them should be benign on other platforms. 
-txt = run('cat build/README.rst | grep -v -E "^:([^:])+:.+$" | ' + rst2htmlCommand
+txt = run('cat ' + quote(readme) + ' | grep -v -E "^:([^:])+:.+$" | ' + rst2htmlCommand
           + ' | python3 ' + HTML2TEXT_PATH + ' -b 700 | sed "s/\r$//"')
 
 desc = ""

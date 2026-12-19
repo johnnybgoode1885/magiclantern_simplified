@@ -9,6 +9,9 @@ Leave movie Live View visible for a few seconds before plugging in USB.
 The module keeps RAW geometry and buffer diagnostics in RAM until restart.
 Run tools/5d4_raw_usb.py with Python and PyUSB to read them.
 
+Reloadable diagnostics
+----------------------
+
 After installing this version of rawusb and restarting once, build the
 diagnostic object with `make -C modules/rawprobe`. Activate and run it in
 one session with `tools/5d4_raw_usb.py --reload-probe
