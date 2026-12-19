@@ -30,6 +30,7 @@ CASES = (
     (17, 34, 3, False),    # EVF table contains mixed handlers
     (18, 34, 3, False),    # unrecognized EVF wrapper
     (19, 0, 5, False),     # starts after the 32-bit clock has wrapped
+    (20, 0, 5, False),     # a second request with another destination stays Canon's
 )
 
 

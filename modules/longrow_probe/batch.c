@@ -166,6 +166,13 @@ static unsigned cycle(int wide)
     msleep(500);
     if (!lv_paused)
         return 12;
+    /* PauseLiveView sets lv_paused even when Canon did not confirm within its 1 s wait. The RAW
+     * tap is requested here, so a running Live View completes a write every 80 ms. Change nothing
+     * of Canon's unless the writes have stopped. */
+    unsigned writes = raw_5d4_write_completions();
+    msleep(200);
+    if (raw_5d4_write_completions() != writes || READ(0xd0026400) & 8)
+        return 12;
     row_stock(); /* stock tap and sizes before every start, whenever Canon derives them */
     if (wide ? !af_hold() : (af_release(), 0))
         return 15;
@@ -311,6 +318,8 @@ static unsigned wide(int sensor)
     {
         long_clear();
         CMOS = ORIGINAL;
+        wwiden = 0; /* a later Live View start keeps Canon's tap, matching the stock sensor row */
+        wrow = WSTOCK;
         pinned = 1;
         return 35;
     }
@@ -338,11 +347,9 @@ static unsigned wide(int sensor)
         if (live_periods != LVS || live_clocks != LCLK || live_audio_periods - (LVS - 2) > 4)
             error = 38;
     }
-    if (!long_evf_clear())
-    {
-        pinned = 1;
-        return error ? error : 33;
-    }
+    /* The width-list hook stays installed until phases() has restored the stock row. Canon
+     * resends its stock list every frame, so removing ours earlier runs frames with a 6784 row and
+     * 5680 widths. */
     if (!error && sensor && (!af_trimmed() || !all_lists(0)))
         error = 16;
     return error;
@@ -388,6 +395,8 @@ static unsigned phases(void)
         {
             long_clear();
             CMOS = ORIGINAL;
+            wwiden = 0;
+            wrow = WSTOCK;
             pinned = 1;
             return error ? error : 29;
         }
@@ -401,6 +410,12 @@ static unsigned phases(void)
         {
             pinned = 1;
             return error ? error : 37;
+        }
+        /* Stock row restored while paused. Only now stop following Canon's width list. */
+        if (!long_evf_clear())
+        {
+            pinned = 1;
+            return error ? error : 33;
         }
     }
     if (!wide_unhook())

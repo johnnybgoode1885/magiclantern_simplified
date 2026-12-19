@@ -76,19 +76,20 @@ static uint32_t wide_driver(void)
 static int wide_request(void *arg)
 {
     volatile uint32_t *p = arg;
-    uint32_t saved = p[0x7c / 4], grant = wgrant;
-    if (saved)
+    /* Only Canon's fixed RAW buffer moves. Any other destination may be larger than the grant. */
+    uint32_t saved = p[0x7c / 4], grant = wgrant, moved = saved == WFIXED;
+    if (moved)
     {
         p[0x7c / 4] = grant;
         wredirect++;
-        if (saved != WFIXED)
-            wother++;
     }
+    else if (saved)
+        wother++;
     int r = ((int (*)(void *))(uintptr_t)W32(WTABLE + 0x30))(arg);
     uint32_t c = W32(0x13620);
     if (wide_ptr(c))
         wlast = W32(c + 0x110);
-    if (saved)
+    if (moved)
         p[0x7c / 4] = saved;
     return r;
 }

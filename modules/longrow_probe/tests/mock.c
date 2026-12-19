@@ -59,11 +59,12 @@ static void request(void)
     for (int odd = 0; odd < 2; odd++)
     {
         rq[0x70 / 4] = odd ? 0x43b50000 : 0x761a8000;
-        rq[0x7c / 4] = 0x46201988;
+        uint32_t to = odd && fault == 20 ? 0x47000000u : 0x46201988u;
+        rq[0x7c / 4] = to;
         ((int (*)(void *))(uintptr_t)(W32(0x842c) == 0xfede36e4
                                           ? 0xfe20bbf3u
                                           : ((uint32_t *)(uintptr_t)W32(0x842c))[12]))(rq);
-        if (rq[0x7c / 4] != 0x46201988)
+        if (rq[0x7c / 4] != to)
             abort();
         uint32_t d = W32(W32(0x13620) + 0x110);
         if (odd)
@@ -387,9 +388,12 @@ static uint32_t canon_driver(void)
     }
     return 0;
 }
+static uint32_t other_seen;
 static int canon_request(void *a)
 {
     uint32_t *p = a;
+    if (fault == 20 && p[0x70 / 4] == 0x43b50000 && p[0x7c / 4] != 0x47000000)
+        other_seen = p[0x7c / 4]; /* a foreign destination was moved into the grant */
     W32(W32(0x13620) + 0x110) = ((p[0x70 / 4] ^ p[0x7c / 4]) >> 29 & 1) ? p[0x7c / 4] : 0;
     return 0;
 }
@@ -676,8 +680,21 @@ int main(int argc, char **argv)
                 return 10;
     if (rawprobe_can_unload() == !!pinned)
         return 11;
+    if (stale && !pinned)
+        return 12; /* frames ran on the long row after the width-list hook was released */
+    if (other_seen)
+        return 13;
+    if (pinned && !(dead && !freed && paused == 0))
+        return 7;
+    if (pinned && (fault == 1 || fault == 11 || fault == 12))
+    { /* Canon restarts Live View before the power cycle: the hooks are still in place */
+        dead = 0;
+        PauseLiveView();
+        ResumeLiveView();
+        return dead ? 14 : 0;
+    }
     if (pinned)
-        return dead && !freed && paused == 0 ? 0 : 7;
+        return 0;
     if (W32(0x842c) != 0xfede36e4 || CMOS != 0x7e12307c || AF1 - AF0 != 1344 || raw || paused ||
         wwiden || W32(0x13658) != (fault == 7 ? 4249 : 4248))
         return 3;
