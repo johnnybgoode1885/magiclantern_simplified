@@ -168,9 +168,12 @@ endif
 # 200D, heap tends to be 0xbb_0000 and stubs are 0xe000_0000 or 0xdf00_0000, too far.
 MODULE_CFLAGS += -I../../src/
 CFLAGS += -mlong-calls -DMODULE -DMODULE_NAME=$(MODULE_NAME) -DCONFIG_MAGICLANTERN $(MODULE_CFLAGS) -I.
+ifneq ($(BUILD_DIR),build)
+CFLAGS += -DMODULE_STRINGS_HEADER='"$(BUILD_DIR)/module_strings.h"'
+endif
 
 $(BUILD_DIR)/module_strings.h: $(BUILD_DIR)/README.rst | $(BUILD_DIR)
-	$(PYTHON) $(MODULES_DIR)/readme2modulestrings.py > $@.tmp
+	$(PYTHON) $(MODULES_DIR)/readme2modulestrings.py "$<" > $@.tmp
 	$(MV) $@.tmp $@
 
 # Check for non-existence of modules/module_name/README.rst,
