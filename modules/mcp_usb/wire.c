@@ -283,6 +283,9 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
         mcp_put_json_str(&o, mcp_lease_id);
         mcp_puts(&o, ",\"challenge\":");
         mcp_put_u32(&o, mcp_lease_challenge);
+        /* Grant expiry is checked against this clock (RTC, usually local time). */
+        mcp_puts(&o, ",\"unix_time\":");
+        mcp_put_u32(&o, plat_unix_time());
         mcp_puts(&o, ",\"limits\":{\"json\":16384,\"slots\":4,\"jobs\":8,\"handles\":8,\"bulk\":65536}");
         mcp_puts(&o, ",\"features\":{\"bulk\":true,\"events\":true,\"cancel\":true}");
         mcp_puts(&o, ",\"writes_unlocked\":");

@@ -25,6 +25,11 @@ static void jsonrpc_result(char *out, int cap, int *out_len, const char *id_raw,
     mcp_puts(&o, ",\"result\":");
     mcp_puts(&o, result);
     mcp_putc(&o, '}');
+    if (o.err) {
+        /* Never hand the host a reply cut mid-token. */
+        jsonrpc_error(out, cap, out_len, id_raw, id_len, -32603, "result exceeded output limit");
+        return;
+    }
     *out_len = o.len;
 }
 
@@ -171,6 +176,10 @@ int mcp_jsonrpc(const char *in, int in_len, char *out, int out_cap, int *out_len
         }
         else if (id->type == JV_STR) mcp_put_json_str(&io, id->s);
         else mcp_puts(&io, "null");
+        if (io.err) {
+            jsonrpc_error(out, out_cap, out_len, NULL, 0, -32600, "id too long");
+            return 0;
+        }
         id_len = io.len;
     }
     method = json_get(&req, "method");
