@@ -2891,7 +2891,8 @@ read_headers:
                 
                 uint32_t skip_block = 0;
                 
-                if(block_hdr.frameSpace > block_hdr.blockSize - sizeof(mlv_vidf_hdr_t))
+                if(block_hdr.blockSize < sizeof(mlv_vidf_hdr_t) ||
+                   block_hdr.frameSpace > block_hdr.blockSize - sizeof(mlv_vidf_hdr_t))
                 {
                     print_msg(MSG_ERROR, "VIDF: Frame space is larger than block size. Skipping\n");
                     skip_block = 1;
@@ -2961,7 +2962,16 @@ read_headers:
                       compressed files can contain arbitrary payload sizes.
                       the decompressed content however must match the frame_size.
                        */
-                    int frame_size = ((video_xRes * video_yRes * lv_rec_footer.raw_info.bits_per_pixel + 7) / 8);
+                    uint64_t frame_bytes = ((uint64_t)video_xRes * (uint64_t)video_yRes * lv_rec_footer.raw_info.bits_per_pixel + 7) / 8;
+                    if(!frame_bytes || frame_bytes > INT32_MAX)
+                    {
+                        print_msg(MSG_ERROR, "VIDF: No valid RAWI resolution before frame #%d. Skipping\n", block_hdr.frameNumber);
+                        goto skip_block;
+                    }
+                    int frame_size = (int)frame_bytes;
+
+                    /* payload stored in this block, behind the header and frameSpace */
+                    uint32_t payload_size = block_hdr.blockSize - sizeof(mlv_vidf_hdr_t) - block_hdr.frameSpace;
 
                     /* cache frame size as there are modes where the stored size does not match the frame's size (e.g. compressed frames) */
                     int read_size = frame_size;
@@ -2970,7 +2980,13 @@ read_headers:
                     if(compressed)
                     {
                         /* just read everything right behind the frameSpace */
-                        read_size = block_hdr.blockSize - sizeof(mlv_vidf_hdr_t) - block_hdr.frameSpace;
+                        read_size = payload_size;
+                    }
+                    else if(payload_size < (uint32_t)frame_size)
+                    {
+                        /* a truncated or corrupt block: never read past its end */
+                        print_msg(MSG_ERROR, "VIDF: Frame #%d has %u bytes, RAWI needs %d. Skipping\n", block_hdr.frameNumber, payload_size, frame_size);
+                        goto skip_block;
                     }
                     
                     /* check if there is enough memory for that frame, compressed or uncompressed or with unexpected VIDF size */
@@ -3031,22 +3047,28 @@ read_headers:
                             }
                             
                             /* do a proper size check before we continue */
-                            int lj92_frame_size = ((lj92_width * lj92_height * lj92_components * lv_rec_footer.raw_info.bits_per_pixel + 7) / 8);
+                            uint64_t lj92_frame_size = ((uint64_t)lj92_width * lj92_height * lj92_components * lv_rec_footer.raw_info.bits_per_pixel + 7) / 8;
                             
-                            if(lj92_frame_size != frame_size)
+                            if(lj92_frame_size != (uint64_t)frame_size)
                             {
-                                print_msg(MSG_ERROR, "    LJ92: decompressed image size (%d) does not match size retrieved from RAWI (%d)\n", lj92_frame_size, frame_size);
+                                print_msg(MSG_ERROR, "    LJ92: decompressed image size (%" PRIu64 ") does not match size retrieved from RAWI (%d)\n", lj92_frame_size, frame_size);
                                 goto abort;
                             }
                             
                             /* we need a temporary buffer so we don't overwrite source data */
                             uint16_t *decompressed = malloc(out_size);
+                            if(!decompressed)
+                            {
+                                print_msg(MSG_ERROR, "    LJ92: Failed to allocate " FMT_SIZE " byte\n", out_size);
+                                goto abort;
+                            }
                             
                             ret = lj92_decode(handle, decompressed, lj92_width * lj92_height * lj92_components, 0, NULL, 0);
 
                             if(ret != LJ92_ERROR_NONE)
                             {
                                 print_msg(MSG_ERROR, "    LJ92: Decompress failed (%d)\n", ret);
+                                free(decompressed);
                                 if(relaxed)
                                 {
                                     goto skip_block;
