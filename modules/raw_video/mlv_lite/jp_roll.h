@@ -5,7 +5,8 @@ struct jp_roll_state {
     unsigned issued, captured, samples, cursor, checked, fault;
     unsigned since, peak, prior, active, overlap, launching;
     unsigned preview, sample, lo, hi;
-    unsigned assisted;
+    unsigned assisted,direct;
+    volatile unsigned io_error;
     unsigned log[22][9];
     unsigned metadata[2][6],tail;
 };
@@ -21,14 +22,19 @@ static void jp_roll_reset(void){
     jp_goal=jp_limit=6;
     jp_stop=0;
 }
+/* The same grants feed JPEG or USB. Only the relevant consumer can
+ * return one to the sensor. Publication alone never retires a RAW frame. */
+static unsigned jp_retired(void){
+    return jr.direct?jp_sent:jp_ready_count;
+}
 static int jp_issue(void){
     unsigned slot=jr.issued%6;
-    /* A JPEG job retires only after both readers and Stop completed. */
-    if(jr.issued-jp_ready_count>=6)return JP_GAP;
+    unsigned held_slots=jr.issued-jp_retired();
+    if(held_slots>=6)return JP_GAP;
     if(!jp_safe(slot))return JP_GUARD;
     if(!jp_arm(jp_slot(slot)))return JP_CHANNEL;
     jr.issued++;
-    if(jr.issued-jp_ready_count>jr.peak)jr.peak=jr.issued-jp_ready_count;
+    if(held_slots+1>jr.peak)jr.peak=held_slots+1;
     return JP_OK;
 }
 /* Retain edges across Stop, Set, route validation and trial entry.
@@ -43,13 +49,17 @@ static void jp_preview(unsigned ptr,unsigned at){
 }
 static void jp_pump(void){
     if(!jr.active || jr.fault)return;
-    jp_preview(ram(0xdc4c08),get_us_clock());
+    if(jr.io_error){jr.fault=jr.io_error;return;}
+    if(!jr.direct)jp_preview(ram(0xdc4c08),get_us_clock());
     if(jp_stop)jp_limit=jr.issued;
     else if(jr.issued<6)jp_limit=jp_goal;
     if(jr.captured==jp_limit)return;
     unsigned i=jr.captured,j=i%6,base=jp_slot(j)&0x3fffffffu;
     unsigned s=READ(0xd0026400),p=READ(0xd0026408);
-    if(READ(0xd0026400)!=s)return;
+    if(READ(0xd0026400)!=s){
+        if((unsigned)get_us_clock()-jr.since>(i?60000u:180000u))jr.fault=JP_TIMEOUT;
+        return;
+    }
     if(jp_conflict){jr.fault=JP_RELEASE;return;}
     if(s==8 && p>=base && p<=base+2213*JP_PITCH){
         if(p<jr.cursor){jr.fault=JP_CURSOR;return;}
@@ -63,7 +73,7 @@ static void jp_pump(void){
                 /* Stop accepting new frames before reusing a busy slot.
                  * Drain already armed frames. The host still rejects any
                  * unsolicited short count against the requested goal. */
-                if(jr.issued-jp_ready_count==6 && jp_ready_count)
+                if(jr.issued-jp_retired()==6 && (jr.direct || jp_ready_count))
                     jp_limit=jr.issued;
                 else jr.fault=jp_issue();
             }
@@ -81,6 +91,23 @@ static void jp_pump(void){
         jr.samples=jr.cursor=jr.checked=0;
     }
     if((unsigned)get_us_clock()-jr.since>(i?60000u:180000u))jr.fault=JP_TIMEOUT;
+}
+/* The producer does not wait for USB. Keep observing the short idle
+ * interval even while the PTP task is sending an earlier grant. */
+static inline void jp_direct_step(void){
+    jp_pump();
+    if(!jr.fault && jp_ready_count<jr.captured){
+        __asm__ volatile("":::"memory");
+        jp_ready_count=jr.captured;
+    }
+}
+static inline void jp_direct_run(void){
+    if(!jp_geometry()){jr.fault=JP_MODE;return;}
+    jr.since=get_us_clock();
+    jr.fault=jp_issue();
+    if(jr.fault)return;
+    jr.active=1;
+    while(!jr.fault && jr.captured<jp_limit)jp_direct_step();
 }
 /* Ordinary follow-up window reserves 25.5 ms at 25 Hz.
  * Only follow-up jobs in private grants may use the later window.

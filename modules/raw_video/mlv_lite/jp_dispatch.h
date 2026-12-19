@@ -14,7 +14,11 @@ ml_cbr_action jp_control(const char *event, void *data)
 {
     struct jp_request *r=data;
     if(!r)return ML_CBR_CONTINUE;
-    if(r->action==JP_SUBMIT){
+    if(r->action==JP_SUBMIT
+#ifdef JP_ROLL
+       || r->action==JP_SUBMIT_RAW
+#endif
+    ){
         if((jp_state!=JP_IDLE&&jp_state!=JP_DONE&&jp_state!=JP_DENIED)||!jp_ready()){
             r->state=JP_DENIED;
             return ML_CBR_STOP;
@@ -22,7 +26,7 @@ ml_cbr_action jp_control(const char *event, void *data)
         unsigned now=get_ms_clock();
         unsigned irq=cli();
         if(restart_parked&&!session_active&&!ml_rec_request&&restart_phase!=RR_QUEUED){
-            jp_reset_queue();
+            jp_reset_queue(r->action==JP_SUBMIT_RAW);
             jp_when=now;
             jp_state=JP_PENDING;
             r->state=JP_PENDING;

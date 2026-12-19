@@ -1,6 +1,9 @@
 #include <assert.h>
 #include <stdio.h>
 #include "../jp_recorder.h"
+static unsigned direct_mode;
+void jp_reset_queue(unsigned direct){direct_mode=direct;}
+unsigned jp_poll(void){return JP_RUNNING;}
 enum { RR_QUEUED=1, RR_STARTING=2 };
 static int restart_phase,raw4k_enabled=1,raw_lossless,fhd_retiring,restart_parked=1;
 static int ml_rec_request,session_active,ml_only,ready=1,runs,freed,blocked,clock_ms;
@@ -45,10 +48,10 @@ int main(void){
     assert(send(JP_PAGE)==JP_READY&&jp_dispatch()&&runs==1);
     assert(send(JP_CLOSE)==JP_DONE&&freed==1);
     assert(!jp_dispatch()&&!session_active&&!ml_only);
-    assert(send(JP_SUBMIT)==JP_PENDING&&jp_dispatch()&&runs==2);
+    assert(send(JP_SUBMIT_RAW)==JP_PENDING&&direct_mode&&jp_dispatch()&&runs==2);
     clock_ms+=30001;
     assert(!jp_dispatch()&&!ml_only&&freed==2);
-    assert(send(JP_SUBMIT)==JP_PENDING&&jp_dispatch()&&runs==3);
+    assert(send(JP_SUBMIT)==JP_PENDING&&!direct_mode&&jp_dispatch()&&runs==3);
     struct jp_request request={.action=JP_PAGE,.page=113};
     jp_control(JP_EVENT,&request);
     assert(request.value[0]&&jp_attached);

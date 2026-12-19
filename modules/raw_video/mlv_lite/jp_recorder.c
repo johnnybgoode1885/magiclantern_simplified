@@ -33,6 +33,13 @@ void jp_record_pair(void)
     acquisition=jp_acquire();
     if(acquisition!=JP_OK)return;
     jp_verified=1;
+#ifdef JP_ROLL
+    if(jr.direct){
+        jp_direct_run();
+        words[69][0]=jp_ready_count;
+        words[0][0]=jr.fault;
+    }else
+#endif
     run();
 #ifdef JP_ROLL
     if(!jp_roll_drain())pinned=1;
@@ -53,9 +60,12 @@ void jp_record_pair(void)
 #endif
 }
 
-void jp_reset_queue(void){
+void jp_reset_queue(unsigned direct){
 #ifdef JP_ROLL
     jp_roll_reset();
+    jr.direct=direct;
+#else
+    (void)direct;
 #endif
     jp_sent=jp_ready_count=0;
     memset(jp_diag,0,sizeof(jp_diag));
@@ -78,6 +88,10 @@ int jp_export(struct jp_request *r)
         memcpy(r->value,words[diag[r->page-71]],sizeof(r->value));
         return 1;
     }
+    if(jr.direct && r->page==2){
+        r->value[0]=0x52340202u;r->value[1]=jp_goal;r->value[2]=jr.io_error;
+        return 1;
+    }
     if(r->page>=2 && r->page<=67){
         unsigned n=r->page-2;
         memcpy(r->value,&jr.log[n/3][3*(n%3)],sizeof(r->value));
@@ -93,6 +107,9 @@ int jp_export(struct jp_request *r)
     }else if(r->page>=111 && r->page<=112){
         memcpy(r->value,jp_wait+3*(r->page-111),sizeof(r->value));
     }else if(r->page==113){
+#ifdef JP_ROLL
+        if(jr.direct && !attached && !pinned && jp_ready_count)jp_poll();
+#endif
         canon_ptp_handler h=NULL;
         if(!words[0][0]&&!pinned&&!attached&&jp_verified&&size&&bottom_size&&
             ptp_5d4_find_operation(OP,&h)==25&&!ptp_5d4_add_operation(OP,stream,0))
@@ -110,6 +127,10 @@ int jp_export(struct jp_request *r)
 
 int jp_dispose(void)
 {
+#ifdef JP_ROLL
+    /* A failed data operation may still have a DMA reference. */
+    if(jr.direct && jr.io_error==JP_RELEASE)pinned=1;
+#endif
     if(pinned)return 0;
     cleanup();
     if(attached || words[49][2])return 0;

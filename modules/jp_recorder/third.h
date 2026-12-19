@@ -40,6 +40,34 @@ static int stream(void *unused,struct ptp_context *ctx,uint32_t op,
  if(!ctx||!ctx->send_resp)return 1;
  struct ptp_msg r={.id=PTP_RC_GeneralError,.session=session,.transaction=trans};
 #ifdef JP_ROLL
+ /* Direct mode exports only fully observed, unrecycled writer grants.
+  * The PTP task is serialized. Hold the lease through Canon completion. */
+ if(jr.direct){
+    if(session && ctx->send_data && key==0x52340202u && a==jp_sent &&
+       a<jp_ready_count && !jr.io_error && b<=0x3fffffffu &&
+       (a ? (b==jp_goal || !b) : b>=6)){
+        __asm__ volatile("":::"memory");
+        unsigned slot=a%6,ptr=jp_input[slot],hash=jp_seq[slot][2];
+        if(!a)jp_goal=b;
+        if(!b)jp_stop=1;
+        if(!jp_safe(slot) || jp_stride_hash(ptr)!=hash){
+            jr.io_error=JP_GUARD;
+        }else{
+            unsigned start=get_us_clock();
+            int rc=ctx->send_data(ctx->handle,(void*)(uintptr_t)ptr,JP_BYTES,JP_BYTES,0,0,0);
+            unsigned elapsed=get_us_clock()-start;
+            if(rc || !jp_safe(slot) || jp_stride_hash(ptr)!=hash){
+                jr.io_error=rc?JP_RELEASE:JP_CHANGED;
+            }else{
+                r.param[0]=JP_BYTES;r.param[1]=a;r.param[2]=jp_seq[slot][0];
+                r.param[3]=hash;r.param[4]=elapsed;
+                r.param_count=5;r.id=PTP_RC_OK;
+                __asm__ volatile("":::"memory");
+                jp_sent=a+1;
+            }
+        }
+    }
+ }else
  /* The first strip sets the run length. Zero on a later strip requests
   * graceful stop after the last already armed pass. */
  if(session && ctx->send_data && key==0x52340200u && a==jp_sent &&
