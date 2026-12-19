@@ -40,6 +40,7 @@
 #include "mlv_lite_5d4.h"
 #include "jp_recorder.h"
 #include "fhd_ring.h"
+#include "raw12_crop.h"
 #include "../mlv_rec/mlv.h"
 
 static void set_type(void *header, const char *type)
@@ -126,16 +127,14 @@ static void set_geometry(void)
 }
 
 /* Move the crop rows to the start of the buffer. Each destination row
- * starts at or before its source, so rows can be moved in order. */
+ * starts at or before its source, so rows can be moved in order. The
+ * buffer is uncached: copy whole words, never bytes (raw12_crop.h). */
 static void compact_frame(uint32_t address)
 {
     if (out_bpp != 12 || (out_width == WIDTH && out_height == HEIGHT))
         return;
     uint64_t started = get_us_clock();
-    uint8_t *base = (uint8_t *)address;
-    const uint8_t *src = base + out_y * PITCH + out_x * 3 / 2;
-    for (int row = 0; row < out_height; row++)
-        memmove(base + row * OUT_PITCH, src + row * PITCH, OUT_PITCH);
+    raw12_compact((uint8_t *)address, PITCH, out_y * PITCH + out_x * 3 / 2, OUT_PITCH, out_height);
     uint32_t elapsed = (uint32_t)(get_us_clock() - started);
     copy_us_total += elapsed;
     copy_us_max = MAX(copy_us_max, elapsed);
