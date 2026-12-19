@@ -211,6 +211,20 @@ static const uint32_t *indexed2rgb_table(void)
     return indexed2rgb_cache;
 }
 
+#ifdef CONFIG_5D4
+/* The conversion writes BMP_VRAM_SIZE words with a pitch of BMPPITCH.
+ * Canon's WINSYS surface pointer is re-read on every refresh and can be
+ * unset or another surface during Live View and display transitions.
+ * Only touch a 'MARV' surface of exactly that size, as the modules that
+ * write to this surface (mlv_lite, usbplus, filmlook) already require. */
+static int rgba_surface_ok(const struct MARV *marv)
+{
+    return marv && !((uintptr_t)marv & 3) && marv->signature == 0x5652414d &&
+           marv->bitmap_data && marv->width == BMPPITCH &&
+           marv->height == BMP_VRAM_SIZE / BMPPITCH;
+}
+#endif
+
 void refresh_yuv_from_rgb(void)
 {
     // get our indexed buffer, convert into our real rgb buffer
@@ -234,7 +248,11 @@ void refresh_yuv_from_rgb(void)
     rgb_vram_preinit();
 #endif
 
+#ifdef CONFIG_5D4
+    if (rgba_surface_ok(rgb_vram_info))
+#else
     if (rgb_vram_info != NULL && rgb_vram_info->bitmap_data != NULL)
+#endif
     {
         rgb_data = (uint32_t *)rgb_vram_info->bitmap_data;
     }
@@ -333,7 +351,7 @@ void rgba_buffer_clear()
     if (!sem || take_semaphore(sem, 50) != 0)
         return;
     uint8_t *bitmap = rgb_vram_preinit();
-    if (bitmap)
+    if (bitmap && rgba_surface_ok(rgb_vram_info))
         bzero32(bitmap, BMP_VRAM_SIZE * 4);
     give_semaphore(sem);
 #else
