@@ -499,9 +499,11 @@ digest. Keep dumps, reports and captured media out of Git.
 
 ## Build and test helpers
 
-The build invokes `analyze_compile.py` to run GCC analysis separately
+Set `ML_ANALYZE=1` in a fresh build directory to invoke `analyze_compile.py` separately
 before compiling ARM C and C++ objects. Run `python3 tools/test_analyze_compile.py`
-with the ARM toolchain to check the compiler rules. For the combined USB
+with the ARM toolchain to check the compiler rules. Set `ML_CHECK_TRAPS=1`
+on a fresh build with a GCC that supports `-Wtrap` to reject emitted traps
+at compile time. An unsupported compiler rejects the option. For the combined USB
 suite, see the dependencies and test command above.
 
 ### Module and platform scripts

@@ -552,15 +552,15 @@ flash/ISO key aliases collided with wheel-up. They and the unverified
 
 Use Python 3 and an ARM GCC toolchain with the analyzer flags in
 [analyze_compile.py](../../tools/analyze_compile.py). Tested with
-arm-none-eabi-gcc 15.2. The normal standalone build is sufficient.
+arm-none-eabi-gcc 15.2. Use a fresh build directory and limit parallelism for periodic analysis.
 
 ```sh
-make -C platform/5D4.133 -j6
+make -C platform/5D4.133 BUILD_DIR=/tmp/ml-5d4-analysis ML_ANALYZE=1 -j2
 python3 tools/test_analyze_compile.py
 python3 platform/5D4.133/check_port.py "$RESEARCH_5D4"
 ```
 
-The shared ARM CC and CXX wrappers run GCC's path-sensitive analyzer for
+With `ML_ANALYZE=1`, the shared ARM CC and CXX wrappers run GCC's path-sensitive analyzer for
 each C or C++ object compilation, including nested modules and TCC.
 They run a separate unoptimized analysis pass with production defines,
 target ABI, all default analyzer checkers, fine-grained states, transitive
@@ -568,7 +568,7 @@ constraints, follow-up warnings, verbosity 3 and increased exploration
 budgets. Normal code generation follows with the original compiler flags.
 Assembly, prebuilt libraries and host-only tools are outside this check.
 
-Each object has a sibling .analyzer.log. A standalone build refreshes
+Each analyzed object has a sibling .analyzer.log. A standalone build refreshes
 module dependencies, then check_analysis.py checks the core, TCC and
 packaged modules before ZIP creation, including cached reports on
 incremental builds. The summary is in build/analysis.txt. Missing reports
