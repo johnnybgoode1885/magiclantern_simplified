@@ -36,11 +36,49 @@ static const char *status;
 #define NotifyBox(...) abort()
 #include "../halo_lcd.h"
 static void step(void) {tick+=160;halo_update();}
+/* The blur divides by a reciprocal; compare with plain division. */
+static uint8_t blur_in[HCELLS],blur_tmp[HCELLS],blur_out[HCELLS],blur_ref[HCELLS];
+static void blur_reference(int radius) {
+    int width=2*radius+1;
+    for(int y=0;y<HHEIGHT;y++) for(int x=0;x<HWIDTH;x++) {
+        int sum=0;
+        for(int k=-radius;k<=radius;k++) {
+            int c=x+k<0?0:x+k>=HWIDTH?HWIDTH-1:x+k;
+            sum+=blur_in[y*HWIDTH+c];
+        }
+        blur_tmp[y*HWIDTH+x]=(sum+radius)/width;
+    }
+    for(int x=0;x<HWIDTH;x++) for(int y=0;y<HHEIGHT;y++) {
+        int sum=0;
+        for(int k=-radius;k<=radius;k++) {
+            int r=y+k<0?0:y+k>=HHEIGHT?HHEIGHT-1:y+k;
+            sum+=blur_tmp[r*HWIDTH+x];
+        }
+        blur_ref[y*HWIDTH+x]=(sum+radius)/width;
+    }
+}
+static void check_blur(void) {
+    unsigned seed=12345;
+    for(int radius=1;radius<=7;radius++) {
+        unsigned width=2*radius+1,reciprocal=(65536u+width-1)/width;
+        for(unsigned x=0;x<256*width;x++) assert(((x*reciprocal)>>16)==x/width);
+        for(int pattern=0;pattern<3;pattern++) {
+            for(int i=0;i<HCELLS;i++) {
+                seed=seed*1103515245u+12345u;
+                blur_in[i]=pattern==0?255:pattern==1?(seed>>16)&255:(i%HWIDTH<HWIDTH/2?0:255);
+            }
+            blur_reference(radius);
+            halo_blur(blur_in,blur_tmp,blur_out,radius);
+            assert(!memcmp(blur_out,blur_ref,HCELLS));
+        }
+    }
+}
 static void edge(int x) {
     for(int y=0;y<506;y++) for(int i=0;i<464;i++)
         frame[y*464+i]=i*2<x?0x30803080:0xeb80eb80;
 }
 int main(void) {
+    check_blur();
     edge(400);
     step();assert(!halo);
     halation=1;draw=1;step();assert(!halo && status);
@@ -81,6 +119,13 @@ void *memset(void *p,int v,size_t n) {
     return p;
 }
 int puts(const char *message) {return 0;}
+int memcmp(const void *a,const void *b,size_t n) {
+    for(size_t i=0;i<n;i++) {
+        int d=((const unsigned char*)a)[i]-((const unsigned char*)b)[i];
+        if(d) return d;
+    }
+    return 0;
+}
 static __attribute__((noreturn)) void finish(int code) {
     register int result asm("r0")=code,call asm("r7")=1;
     asm volatile("svc 0"::"r"(result),"r"(call):"memory");
