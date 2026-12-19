@@ -1910,6 +1910,61 @@ static void test_wire_submit_fetch(void)
     expect(mcp_wire(MCP_SUB_ACK, 7, 0, 0, 0, NULL, 0, out, sizeof(out), &out_len, &rc) == 0, "ack");
 }
 
+static void test_bulk_read_etag(void)
+{
+    static uint8_t data[40000];
+    static uint8_t out[MCP_BULK_CHUNK];
+    uint8_t hello[2048];
+    char json[2048];
+    const char *p;
+    uint32_t out_len = 0, rc = 0, handle = 0;
+    int i;
+    for (i = 0; i < 1001; i++) plat_now_ms();
+    mcp_wire(MCP_SUB_HELLO, 1, 0, 0, 0, NULL, 0, hello, sizeof(hello), &out_len, &rc);
+    for (i = 0; i < (int)sizeof(data); i++) data[i] = (uint8_t)(i * 7 + 1);
+    plat_fs_write_all("B:/DCIM/DL.BIN", data, sizeof(data));
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":470,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_read\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM/DL.BIN\",\"length\":256}}}", json, sizeof(json));
+    p = strstr(json, "\"bulk_handle\":");
+    expect(p != NULL, "download handle issued");
+    if (!p) return;
+    handle = (uint32_t)strtoul(p + 14, NULL, 10);
+    expect(mcp_wire(MCP_SUB_BULK_READ, handle, 0, 0, 4096, NULL, 0, out, sizeof(out), &out_len, &rc) == 0 &&
+           out_len == 4096 && memcmp(out, data, 4096) == 0, "first chunk");
+    /* Same-size change behind the service's back: caught at the latest on the
+     * chunk that reaches the end of the file. */
+    plat_fs_write_chunk("B:/DCIM/DL.BIN", 100, (const uint8_t *)"XY", 2);
+    expect(mcp_wire(MCP_SUB_BULK_READ, handle, 4096, 0, 4096, NULL, 0, out, sizeof(out), &out_len, &rc) == 0,
+           "middle chunk without a service mutation");
+    expect(mcp_wire(MCP_SUB_BULK_READ, handle, 36000, 0, 4096, NULL, 0, out, sizeof(out), &out_len, &rc) < 0,
+           "end-of-file chunk re-checks the etag");
+    /* After a mutation through the service the next chunk re-checks too. */
+    plat_fs_write_all("B:/DCIM/DL.BIN", data, sizeof(data));
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":471,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_read\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM/DL.BIN\",\"length\":256}}}", json, sizeof(json));
+    p = strstr(json, "\"bulk_handle\":");
+    expect(p != NULL, "second download handle issued");
+    if (!p) return;
+    handle = (uint32_t)strtoul(p + 14, NULL, 10);
+    expect(mcp_wire(MCP_SUB_BULK_READ, handle, 0, 0, 4096, NULL, 0, out, sizeof(out), &out_len, &rc) == 0 &&
+           out_len == 4096, "second handle first chunk");
+    mcp_mutation_seq++;
+    plat_fs_write_chunk("B:/DCIM/DL.BIN", 100, (const uint8_t *)"XY", 2);
+    expect(mcp_wire(MCP_SUB_BULK_READ, handle, 8192, 0, 4096, NULL, 0, out, sizeof(out), &out_len, &rc) < 0,
+           "chunk after a service mutation re-checks the etag");
+    /* Unchanged file: every chunk reads, the last one short. */
+    plat_fs_write_all("B:/DCIM/DL.BIN", data, sizeof(data));
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":472,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_read\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM/DL.BIN\",\"length\":256}}}", json, sizeof(json));
+    p = strstr(json, "\"bulk_handle\":");
+    expect(p != NULL, "third download handle issued");
+    if (!p) return;
+    handle = (uint32_t)strtoul(p + 14, NULL, 10);
+    for (i = 0; i < (int)sizeof(data); i += 4096) {
+        uint32_t want = sizeof(data) - (uint32_t)i < 4096 ? sizeof(data) - (uint32_t)i : 4096;
+        expect(mcp_wire(MCP_SUB_BULK_READ, handle, (uint32_t)i, 0, 4096, NULL, 0, out, sizeof(out), &out_len, &rc) == 0 &&
+               out_len == want && memcmp(out, data + i, want) == 0, "sequential download chunk");
+    }
+    plat_fs_remove("B:/DCIM/DL.BIN");
+}
+
 static void test_every_tool_dispatches(void)
 {
     char json[8192];
@@ -1970,6 +2025,7 @@ int main(void)
     test_nonce_kept();
     test_journal_restore();
     test_wire_submit_fetch();
+    test_bulk_read_etag();
     test_every_tool_dispatches();
     if (fails) {
         fprintf(stderr, "%d failures\n", fails);

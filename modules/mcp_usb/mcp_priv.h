@@ -91,6 +91,8 @@ typedef struct {
     uint8_t *blob;       /* optional heap payload for LV/raw frames */
     uint32_t blob_cap;
     int closed;
+    int etag_checked;      /* expected_etag verified at etag_seq */
+    uint32_t etag_seq;
 } mcp_handle;
 
 uint8_t *mcp_handle_bytes(mcp_handle *h);
@@ -343,6 +345,9 @@ const char *plat_backend_name(void);
 const char *plat_unavailable_reason(const char *tool);
 
 extern int mcp_state_revision;
+/* Bumped before every mutating tool call or bulk write, so a cached file
+ * check can tell whether this service may have changed the card since. */
+extern uint32_t mcp_mutation_seq;
 extern char mcp_device_id[32];
 extern char mcp_boot_id[32];
 extern char mcp_lease_id[32];

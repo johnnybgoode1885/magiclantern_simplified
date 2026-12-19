@@ -340,6 +340,7 @@ int mcp_jsonrpc(const char *in, int in_len, char *out, int out_cap, int *out_len
             return 0;
         }
         mcp_out_init(&body, payload, sizeof(payload));
+        if (!tool->read_only) mcp_mutation_seq++;
         rc = mcp_dispatch_tool(name, &args, a && a->raw ? a->raw : "{}", a ? a->rawlen : 2, &body, &err);
         if (rc < 0) {
             mcp_out_init(&body, payload, sizeof(payload));

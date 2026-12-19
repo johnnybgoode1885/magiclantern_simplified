@@ -429,6 +429,7 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
             *rc = PTP_RC_ERROR;
             return -1;
         }
+        mcp_mutation_seq++;
         if (length != in_len || length > MCP_BULK_CHUNK) {
             *rc = PTP_RC_PARAM;
             return -1;
@@ -555,12 +556,23 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
                     *rc = PTP_RC_ERROR;
                     return -1;
                 }
-                if (h->expected_etag[0]) {
+                /* The etag reads the whole file. Recomputing it for every chunk
+                 * made a download O(size^2) (a 30 MB CR2 fetched in 4 KiB
+                 * pieces re-read the card ~7,700 times). Check it when this
+                 * service may have changed the card since the last check, and
+                 * always on the chunk that reaches the end of the file, so a
+                 * complete download is still verified end to end; the size is
+                 * compared on every chunk above. */
+                if (h->expected_etag[0] &&
+                    (!h->etag_checked || h->etag_seq != mcp_mutation_seq || length >= remain - offset)) {
                     mcp_etag_of_path(h->path, now_etag, (int)sizeof(now_etag));
                     if (!now_etag[0] || strcmp(now_etag, h->expected_etag) != 0) {
+                        h->etag_checked = 0;
                         *rc = PTP_RC_ERROR;
                         return -1;
                     }
+                    h->etag_checked = 1;
+                    h->etag_seq = mcp_mutation_seq;
                 }
             }
             if (plat_fs_read(h->path, h->offset + offset, out, length, &got) < 0) {
