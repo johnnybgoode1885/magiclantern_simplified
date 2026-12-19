@@ -144,9 +144,9 @@ void* edmac_copy_rectangle_cbr_start(void* dst, void* src,
      * Do not remove this check, or risk permanent camera bricking.
      */
     uint32_t bpt = edmac_bytes_per_transfer(edmac_memcpy_flags);
-    if ((w * h) % bpt)
+    if (!bpt || (w * h) % bpt)
     {
-        printf("Invalid EDMAC output size: %d x %d (mod%d = %d)\n", w, h, bpt, (w * h) % bpt);
+        printf("Invalid EDMAC output size: %d x %d (transfer size %d)\n", w, h, bpt);
         return 0;
     }
 
@@ -313,8 +313,6 @@ void* edmac_memset(void* dst, int value, size_t length)
 
 uint32_t edmac_find_divider(size_t length, size_t transfer_size)
 {
-    uint32_t max_width = (uint32_t) sqrtf(length);
-
     /* find a fitting divider for length = width * height */
     /* note: (width * height) % (bytes per transfer) must be 0 */
     if (!transfer_size)
@@ -322,12 +320,12 @@ uint32_t edmac_find_divider(size_t length, size_t transfer_size)
         transfer_size = edmac_bytes_per_transfer(edmac_memcpy_flags);
     }
 
-    if (length % transfer_size)
+    if (!transfer_size || length % transfer_size)
     {
-        /* this will crash */
         return 0;
     }
 
+    uint32_t max_width = (uint32_t) sqrtf(length);
     for (uint32_t width = max_width; width > 0; width--)
     {
         if (length % width == 0)
