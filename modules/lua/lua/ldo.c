@@ -10,7 +10,11 @@
 #include "lprefix.h"
 
 
+#ifdef CONFIG_MAGICLANTERN
+#include "ml-setjmp.h"
+#else
 #include <setjmp.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
