@@ -3514,6 +3514,23 @@ void raw_video_rec_task(uint32_t card_index)
             goto cleanup;
         }
 
+        /* 5D4: after lv_set_raw_wp the RAW writer (EDMAC ch8) keeps its old
+         * row size until the next LV restart (see fhd_lj.h, v34), so it can
+         * disagree with Canon's reported raster. Wrong stride = shear.
+         * The low half of the ch8 size shadow is bytes per row (LJ_GEOM_REC,
+         * 0x08a41d0a). Warn and log only: not yet checked in every mode. */
+        if (cam_5d4)
+        {
+            uint32_t ch8_row = shamem_read(0xD0026410) & 0xFFFF;
+            if (ch8_row != (uint32_t)raw_info.pitch)
+            {
+                printf("[5D4] ch8 row %d B != pitch %d B, expect shear\n",
+                       (int)ch8_row, (int)raw_info.pitch);
+                NotifyBox(5000, "RAW row %d != %d B. Restart LiveView?",
+                          (int)ch8_row, (int)raw_info.pitch);
+            }
+        }
+
         take_semaphore(settings_sem, 0);
         /* A previous start attempt may have freed both suites in cleanup. */
         if (cam_5d4 && !shoot_mem_suite && !srm_mem_suite)
