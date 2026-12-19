@@ -377,24 +377,37 @@ int plat_fs_create(const char *native, int exclusive)
 int plat_fs_read(const char *native, uint32_t offset, uint8_t *buf, uint32_t len, uint32_t *got)
 {
     FILE *f = FIO_OpenFile(native, O_RDONLY | O_SYNC);
-    uint32_t done = 0;
+    uint32_t done = 0, step = 4096;
+    uint8_t *dma = NULL;
     if (!f) return -1;
     if (offset && FIO_SeekSkipFile(f, (int64_t)offset, SEEK_SET) < 0) {
         FIO_CloseFile(f);
         return -1;
     }
+    /* Callers pass cacheable stack/heap/static buffers. FIO_ReadFile() then
+     * allocates a DMA bounce, prints a "fixme" line and frees it again for
+     * every chunk; do that once per call here instead, with larger reads. */
+    if (len && buf == CACHEABLE(buf)) {
+        step = len < 16384 ? len : 16384;
+        dma = fio_malloc(step);
+        if (!dma) step = 4096;
+    }
     while (done < len) {
         uint32_t chunk = len - done;
         int n;
-        if (chunk > 4096) chunk = 4096;
-        n = FIO_ReadFile(f, buf + done, chunk);
+        if (chunk > step) chunk = step;
+        n = FIO_ReadFile(f, dma ? dma : buf + done, chunk);
         if (n < 0) {
+            if (dma) fio_free(dma);
             FIO_CloseFile(f);
             return -1;
         }
+        if (n > (int)chunk) n = (int)chunk;
+        if (dma) memcpy(buf + done, dma, (size_t)n);
         done += (uint32_t)n;
         if ((uint32_t)n < chunk) break;
     }
+    if (dma) fio_free(dma);
     FIO_CloseFile(f);
     *got = done;
     return 0;
