@@ -50,6 +50,9 @@ with tempfile.TemporaryDirectory() as tmp:
         run("cc", "-O2", "-Wall", "-Wextra", "-Werror", tests / (name + ".c"), "-o", binary, *libs)
         run(binary)
 run(sys.executable, "-B", "modules/rawusb/tests/test_ram.py")
+with tempfile.TemporaryDirectory() as tmp:
+    run("cc", "-O2", "-Wall", "-Wextra", "-Werror", "modules/rawusb/tests/crc.c", "-o", Path(tmp) / "crc")
+    run(Path(tmp) / "crc")
 test("bridge")
 test("mirror", *(["--archive", ref / "reference.MLV"] if ref else []))
 test("file_disk")
