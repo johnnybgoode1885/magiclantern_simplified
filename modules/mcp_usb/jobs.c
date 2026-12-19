@@ -107,6 +107,21 @@ void mcp_log(const char *msg)
     else mcp_log_dropped++;
 }
 
+void mcp_audit(const char *tool, const char *outcome, int profile)
+{
+    char buf[96];
+    mcp_out o;
+    mcp_out_init(&o, buf, (int)sizeof(buf));
+    mcp_put_i32(&o, plat_now_ms());
+    mcp_putc(&o, ' ');
+    mcp_puts(&o, tool && tool[0] ? tool : "?");
+    mcp_putc(&o, ' ');
+    mcp_puts(&o, outcome && outcome[0] ? outcome : "?");
+    mcp_puts(&o, " p=");
+    mcp_put_i32(&o, profile);
+    if (!o.err) mcp_log(buf);
+}
+
 void mcp_bump_revision(void)
 {
     mcp_state_revision++;

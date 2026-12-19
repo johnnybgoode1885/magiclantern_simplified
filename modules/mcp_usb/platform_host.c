@@ -9,6 +9,7 @@ typedef struct {
     int is_dir;
     uint32_t size;
     uint32_t mtime;
+    int oversize;
     uint8_t data[MCP_FS_DATA];
 } fake_file;
 
@@ -221,6 +222,7 @@ int plat_fs_stat(const char *native, int *is_dir, uint32_t *size, uint32_t *mtim
     ensure_seed();
     f = find_file(native);
     if (!f) return -1;
+    if (f->oversize) return -2;
     *is_dir = f->is_dir;
     *size = f->size;
     *mtime = f->mtime;
@@ -430,8 +432,27 @@ int plat_fs_copy(const char *src, const char *dst)
 {
     fake_file *f = find_file(src);
     if (!f || f->is_dir) return -1;
+    if (f->oversize) return -2;
     if (plat_fs_write_all(dst, f->data, f->size) < 0) return -1;
     return 0;
+}
+int plat_fs_probe(const char *native, int *isdir, uint32_t *size)
+{
+    fake_file *f;
+    ensure_seed();
+    f = find_file(native);
+    if (!f || !isdir || !size) return -1;
+    if (f->oversize) return -2;
+    *isdir = f->is_dir;
+    *size = f->size;
+    return 0;
+}
+void plat_host_mark_oversize(const char *native)
+{
+    fake_file *f;
+    ensure_seed();
+    f = find_file(native);
+    if (f && !f->is_dir) f->oversize = 1;
 }
 int plat_fs_exists(const char *native) { return find_file(native) != NULL; }
 
@@ -574,7 +595,12 @@ int plat_mode_set(const char *mode)
 }
 int plat_exposure_set(const char *mode)
 {
+    if (!mode) return -1;
+    if (strcmp(mode, "P") && strcmp(mode, "Tv") && strcmp(mode, "Av") &&
+        strcmp(mode, "M") && strcmp(mode, "B"))
+        return -1;
     strncpy(fake_exposure, mode, sizeof(fake_exposure) - 1);
+    fake_exposure[sizeof(fake_exposure) - 1] = 0;
     return 0;
 }
 int plat_photo_capture(int autofocus, char *file_out, int fcap)
@@ -650,6 +676,18 @@ void plat_last_clip(char *out, int cap)
     if (!fake_clip[0]) return;
     strncpy(out, fake_clip, (size_t)cap - 1);
     out[cap - 1] = 0;
+}
+void plat_host_publish_clip(const char *logical)
+{
+    char native[64];
+    mcp_out o;
+    if (!logical || logical[0] != '/') return;
+    strncpy(fake_clip, logical, sizeof(fake_clip) - 1);
+    fake_clip[sizeof(fake_clip) - 1] = 0;
+    mcp_out_init(&o, native, (int)sizeof(native));
+    mcp_puts(&o, "B:");
+    mcp_puts(&o, fake_clip);
+    plat_fs_write_all(native, (const uint8_t *)"FAKEMOV", 7);
 }
 int plat_lv_enable(void) { fake_lv = 1; return 0; }
 int plat_lv_disable(void) { fake_lv = 0; return 0; }

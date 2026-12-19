@@ -5,7 +5,11 @@ CORE = ../wire.c ../json.c ../jsonrpc.c ../schema.c ../schema_gen.c ../jobs.c \
 	../svc_diag.c ../sha256.c ../platform_host.c ../dispatch.c
 
 CFLAGS = -std=gnu99 -O1 -g -Wall -Wextra -Werror -DMCP_HOST -I..
-ifneq ($(wildcard /usr/lib64/libasan.so.8.0.0),)
+# gcc ASan needs the distro runtime sonames. Fall back to clang when they are absent.
+ifeq ($(SANITIZE),1)
+CC = clang
+CFLAGS += -fsanitize=address,undefined -fno-omit-frame-pointer
+else ifneq ($(wildcard /usr/lib64/libasan.so.8.0.0),)
 CFLAGS += -fsanitize=address,undefined
 endif
 
@@ -19,7 +23,7 @@ mcp_sim: mcp_sim.c $(CORE)
 	$(CC) $(CFLAGS) -o $@ mcp_sim.c $(CORE)
 
 test: test_core mcp_sim
-	./test_core
+	ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 ./test_core
 
 clean:
 	rm -f test_core mcp_sim

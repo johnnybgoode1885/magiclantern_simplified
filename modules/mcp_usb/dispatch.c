@@ -42,13 +42,23 @@ static int tools_list(const jobject *params, char *buf, int cap, mcp_err *err)
     mcp_out_init(&o, buf, cap);
     cursor[0] = 0;
     if (params) {
-        json_get_str(params, "cursor", cursor, sizeof(cursor), 0, err);
+        if (json_get_str(params, "cursor", cursor, sizeof(cursor), 0, err) < 0) return -1;
         {
             uint32_t start_u = 0;
             if (mcp_cursor_u32(cursor, (uint32_t)mcp_tool_count, &start_u, err) < 0) return -1;
             start = (int)start_u;
         }
-        if (json_get_i32(params, "limit", &want, 0, err) > 0 && want > 0 && want <= 32) limit = want;
+        {
+            int got = json_get_i32(params, "limit", &want, 0, err);
+            if (got < 0) return -1;
+            if (got > 0) {
+                if (want < 1 || want > 32) {
+                    mcp_err_set(err, "OUT_OF_RANGE", "tools/list limit must be 1..32", 0, "not_applied");
+                    return -1;
+                }
+                limit = want;
+            }
+        }
     }
     last = start;
     mcp_puts(&o, "{\"tools\":[");
@@ -238,6 +248,8 @@ int mcp_jsonrpc(const char *in, int in_len, char *out, int out_cap, int *out_len
             *out_len = 0;
             return 0;
         }
+        mcp_host_profile = -1;
+        mcp_host_signed_profile = -1;
         if (a && a->type == JV_OBJ) {
             if (json_parse_object(a->raw, a->rawlen, &args, &err) < 0) {
                 jsonrpc_error(out, out_cap, out_len, id_raw, id_len, -32602, err.message);
@@ -248,12 +260,25 @@ int mcp_jsonrpc(const char *in, int in_len, char *out, int out_cap, int *out_len
         /* Transport envelope may also sit beside arguments. */
         {
             const jfield *envf = json_get(&params, "_mcp");
-            if (envf && envf->type == JV_OBJ)
-                json_parse_object(envf->raw, envf->rawlen, &env, &err);
+            if (envf) {
+                if (envf->type != JV_OBJ) {
+                    jsonrpc_error(out, out_cap, out_len, id_raw, id_len, -32602, "_mcp must be an object");
+                    return 0;
+                }
+                if (json_parse_object(envf->raw, envf->rawlen, &env, &err) < 0) {
+                    jsonrpc_error(out, out_cap, out_len, id_raw, id_len, -32602, err.message);
+                    return 0;
+                }
+            }
             {
                 int32_t want = -1;
-                mcp_host_signed_profile = -1;
-                if (json_get_i32(&env, "profile", &want, 0, &err) > 0) {
+                int got_profile;
+                got_profile = json_get_i32(&env, "profile", &want, 0, &err);
+                if (got_profile < 0) {
+                    jsonrpc_error(out, out_cap, out_len, id_raw, id_len, -32602, err.message);
+                    return 0;
+                }
+                if (got_profile > 0) {
                     mcp_host_signed_profile = want;
                     if (want < 0) want = 0;
                     if (want > plat_profile()) want = plat_profile();
@@ -261,16 +286,47 @@ int mcp_jsonrpc(const char *in, int in_len, char *out, int out_cap, int *out_len
                 }
             }
         }
-        if (!tool->read_only) mcp_log(name);
+        {
+            int audit_profile = mcp_host_profile >= 0 ? mcp_host_profile : plat_profile();
+            static int rate_window_ms;
+            static int rate_count;
+            int now = plat_now_ms();
+            if (now - rate_window_ms > 1000 || now < rate_window_ms) {
+                rate_window_ms = now;
+                rate_count = 0;
+            }
+            rate_count++;
+            if (rate_count > 40) {
+                if (!tool->read_only) mcp_audit(name, "rate", audit_profile);
+                jsonrpc_error(out, out_cap, out_len, id_raw, id_len, -32000, "rate limited");
+                return 0;
+            }
+        }
+        {
+            int audit_profile = mcp_host_profile >= 0 ? mcp_host_profile : plat_profile();
         mcp_digest_args(a && a->raw ? a->raw : "{}", a ? a->rawlen : 2, digest);
-        json_get_str(&env, "op_id", op_id, sizeof(op_id), 0, &err);
+        if (json_get_str(&env, "op_id", op_id, sizeof(op_id), 0, &err) < 0) {
+            if (!tool->read_only) mcp_audit(name, "denied", audit_profile);
+            mcp_out_init(&body, payload, sizeof(payload));
+            mcp_write_error(&body, &err);
+            mcp_out_init(&wrap, result, sizeof(result));
+            mcp_puts(&wrap, "{\"content\":[{\"type\":\"text\",\"text\":");
+            mcp_put_json_str(&wrap, payload);
+            mcp_puts(&wrap, "}],\"structuredContent\":");
+            mcp_puts(&wrap, payload);
+            mcp_puts(&wrap, ",\"isError\":true}");
+            jsonrpc_result(out, out_cap, out_len, id_raw, id_len, result);
+            return 0;
+        }
         if (!tool->read_only) {
             hit = nonce_lookup(op_id, name, digest, cached, sizeof(cached), &err);
             if (hit > 0) {
+                mcp_audit(name, "replay", audit_profile);
                 jsonrpc_result(out, out_cap, out_len, id_raw, id_len, cached);
                 return 0;
             }
             if (hit < 0) {
+                mcp_audit(name, "conflict", audit_profile);
                 mcp_out_init(&body, payload, sizeof(payload));
                 mcp_write_error(&body, &err);
                 mcp_out_init(&wrap, result, sizeof(result));
@@ -283,22 +339,9 @@ int mcp_jsonrpc(const char *in, int in_len, char *out, int out_cap, int *out_len
                 return 0;
             }
         }
-        {
-            static int rate_window_ms;
-            static int rate_count;
-            int now = plat_now_ms();
-            if (now - rate_window_ms > 1000 || now < rate_window_ms) {
-                rate_window_ms = now;
-                rate_count = 0;
-            }
-            rate_count++;
-            if (rate_count > 40) {
-                jsonrpc_error(out, out_cap, out_len, id_raw, id_len, -32000, "rate limited");
-                return 0;
-            }
-        }
         if (mcp_reject_unknown_schema(tool, &args, &err) < 0 ||
             mcp_policy_check(tool, &args, &env, digest, &err) < 0) {
+            if (!tool->read_only) mcp_audit(name, "denied", audit_profile);
             mcp_out_init(&body, payload, sizeof(payload));
             mcp_write_error(&body, &err);
             mcp_out_init(&wrap, result, sizeof(result));
@@ -311,6 +354,7 @@ int mcp_jsonrpc(const char *in, int in_len, char *out, int out_cap, int *out_len
             return 0;
         }
         if (!tool->read_only && nonce_reserve(op_id, &err) < 0) {
+            mcp_audit(name, "denied", audit_profile);
             mcp_out_init(&body, payload, sizeof(payload));
             mcp_write_error(&body, &err);
             mcp_out_init(&wrap, result, sizeof(result));
@@ -324,6 +368,7 @@ int mcp_jsonrpc(const char *in, int in_len, char *out, int out_cap, int *out_len
         }
         hit = nonce_lookup(op_id, name, digest, cached, sizeof(cached), &err);
         if (hit < 0) {
+            if (!tool->read_only) mcp_audit(name, "conflict", audit_profile);
             mcp_out_init(&body, payload, sizeof(payload));
             mcp_write_error(&body, &err);
             mcp_out_init(&wrap, result, sizeof(result));
@@ -336,6 +381,7 @@ int mcp_jsonrpc(const char *in, int in_len, char *out, int out_cap, int *out_len
             return 0;
         }
         if (hit > 0) {
+            if (!tool->read_only) mcp_audit(name, "replay", audit_profile);
             jsonrpc_result(out, out_cap, out_len, id_raw, id_len, cached);
             return 0;
         }
@@ -361,16 +407,21 @@ int mcp_jsonrpc(const char *in, int in_len, char *out, int out_cap, int *out_len
             mcp_puts(&wrap, "}],\"structuredContent\":");
             mcp_puts(&wrap, payload);
             mcp_puts(&wrap, ",\"isError\":true}");
+            rc = -1;
         } else {
             mcp_puts(&wrap, rc < 0 ? ",\"isError\":true}" : ",\"isError\":false}");
         }
-        if (!tool->read_only) nonce_commit(op_id, name, digest, result);
+        if (!tool->read_only) {
+            mcp_audit(name, rc < 0 ? "error" : "ok", audit_profile);
+            nonce_commit(op_id, name, digest, result);
+        }
         if (!id) {
             *out_len = 0;
             return 0;
         }
         jsonrpc_result(out, out_cap, out_len, id_raw, id_len, result);
         return 0;
+        }
     }
     if (!id) {
         *out_len = 0;

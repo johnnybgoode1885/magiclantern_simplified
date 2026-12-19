@@ -22,8 +22,8 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
         int start = 0, emitted = 0, limit = 16;
         int32_t want = 16;
         char cursor[32];
-        json_get_str(args, "cursor", cursor, sizeof(cursor), 0, err);
-        json_get_i32(args, "limit", &want, 0, err);
+        if (json_get_str(args, "cursor", cursor, sizeof(cursor), 0, err) < 0) return -1;
+        if (json_get_i32(args, "limit", &want, 0, err) < 0) return -1;
         {
             uint32_t start_u = 0;
             if (mcp_cursor_u32(cursor, (uint32_t)n, &start_u, err) < 0) return -1;
@@ -62,7 +62,7 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
         char id[16], apply[16];
         int enable = strcmp(name, "ml_module_enable") == 0;
         if (json_get_str(args, "module_id", id, sizeof(id), 1, err) < 0) return -1;
-        json_get_str(args, "apply", apply, sizeof(apply), 0, err);
+        if (json_get_str(args, "apply", apply, sizeof(apply), 0, err) < 0) return -1;
         /* Same guard as ml_module_remove: disabling this module from USB
          * would drop the USB service on the next boot. */
         if (!enable && strcmp(id, "mcpusb") == 0) {
@@ -85,7 +85,7 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
     if (strcmp(name, "ml_module_remove") == 0) {
         int dry = 1;
         char id[16];
-        json_get_bool(args, "dry_run", &dry, 0, 1, err);
+        if (json_get_bool(args, "dry_run", &dry, 0, 1, err) < 0) return -1;
         if (json_get_str(args, "module_id", id, sizeof(id), 1, err) < 0) return -1;
         if (strcmp(id, "mcpusb") == 0) {
             mcp_err_set(err, "PERMISSION_DENIED", "cannot remove the active MCP module", 0, "not_applied");
@@ -110,30 +110,51 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
             mcp_err_set(err, "INVALID_ARGUMENT", "manifest object is required", 0, "not_applied");
             return -1;
         }
-        if (man->raw && man->rawlen > 0) {
-            int mi;
-            for (mi = 0; mi + 13 < man->rawlen; mi++) {
-                if (memcmp(man->raw + mi, "\"total_bytes\"", 13) == 0) {
-                    const char *sz = man->raw + mi + 13;
-                    const char *end = man->raw + man->rawlen;
-                    int overflow = 0;
-                    while (sz < end && (*sz == ' ' || *sz == ':')) sz++;
-                    if (sz < end && *sz == '"') sz++;
-                    while (sz < end && *sz >= '0' && *sz <= '9') {
-                        uint32_t digit = (uint32_t)(*sz++ - '0');
-                        if (expect > 429496729u || (expect == 429496729u && digit > 5)) overflow = 1;
-                        else expect = expect * 10u + digit;
-                    }
-                    if (overflow) {
-                        mcp_err_set(err, "OUT_OF_RANGE", "update size does not fit", 0, "not_applied");
-                        return -1;
-                    }
-                    break;
+        {
+            jobject man_obj;
+            mcp_err perr;
+            char total[24];
+            int fi, di, overflow = 0;
+            memset(&perr, 0, sizeof(perr));
+            if (!man->raw || man->rawlen <= 0 ||
+                json_parse_object(man->raw, man->rawlen, &man_obj, &perr) < 0) {
+                mcp_err_set(err, "INVALID_ARGUMENT", "manifest is not a valid object", 0, "not_applied");
+                return -1;
+            }
+            for (fi = 0; fi < man_obj.n; fi++) {
+                if (strcmp(man_obj.f[fi].key, "total_bytes") != 0) {
+                    mcp_err_set(err, "INVALID_ARGUMENT", "unknown manifest field", 0, "not_applied");
+                    return -1;
                 }
             }
+            if (!json_get(&man_obj, "total_bytes")) {
+                mcp_err_set(err, "INVALID_ARGUMENT", "manifest.total_bytes is required", 0, "not_applied");
+                return -1;
+            }
+            if (json_get_str(&man_obj, "total_bytes", total, sizeof(total), 1, err) < 0) return -1;
+            if (!total[0]) {
+                mcp_err_set(err, "INVALID_ARGUMENT", "manifest.total_bytes must be all digits", 0, "not_applied");
+                return -1;
+            }
+            for (di = 0; total[di]; di++) {
+                uint32_t digit;
+                if (total[di] < '0' || total[di] > '9') {
+                    mcp_err_set(err, "INVALID_ARGUMENT", "manifest.total_bytes must be all digits", 0, "not_applied");
+                    return -1;
+                }
+                digit = (uint32_t)(total[di] - '0');
+                if (expect > 429496729u || (expect == 429496729u && digit > 5)) overflow = 1;
+                else expect = expect * 10u + digit;
+            }
+            if (overflow) {
+                mcp_err_set(err, "OUT_OF_RANGE", "update size does not fit", 0, "not_applied");
+                return -1;
+            }
         }
-        if (expect > MCP_STAGE_MAX) {
-            mcp_err_set(err, "QUOTA_EXCEEDED", "update staging exceeds limit", 0, "not_applied");
+        if (expect == 0 || expect > MCP_STAGE_MAX) {
+            mcp_err_set(err, expect == 0 ? "OUT_OF_RANGE" : "QUOTA_EXCEEDED",
+                        expect == 0 ? "update size must be greater than zero" : "update staging exceeds limit",
+                        0, "not_applied");
             return -1;
         }
         if (mcp_update_used) {
@@ -148,7 +169,7 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
             mcp_err_set(err, "QUOTA_EXCEEDED", "no free handles", 1, "not_applied");
             return -1;
         }
-        h->size = expect ? expect : MCP_STAGE_MAX;
+        h->size = expect;
         h->offset = expect;
         strncpy(h->mode, "update", sizeof(h->mode) - 1);
         mcp_update_used = 1;
@@ -180,7 +201,7 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
     }
     if (strcmp(name, "ml_update_status") == 0) {
         char id[MCP_ID_MAX];
-        json_get_str(args, "update_id", id, sizeof(id), 0, err);
+        if (json_get_str(args, "update_id", id, sizeof(id), 0, err) < 0) return -1;
         if (id[0] && mcp_update_used && strcmp(id, mcp_update_id) != 0) {
             mcp_err_set(err, "NOT_FOUND", "update id not found", 0, "not_applied");
             return -1;
@@ -224,7 +245,7 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
             mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "update payload has not been received", 0, "not_applied");
             return -1;
         }
-        if (h->offset && h->received != h->offset) {
+        if (h->received != h->offset) {
             strncpy(mcp_update_state, "STAGING", sizeof(mcp_update_state) - 1);
             mcp_err_set(err, "CONFLICT", "update payload is incomplete", 0, "not_applied");
             return -1;
@@ -244,7 +265,7 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
     if (strcmp(name, "ml_update_commit") == 0) {
         char digest[65];
         char uid[MCP_ID_MAX];
-        json_get_str(args, "update_id", uid, sizeof(uid), 0, err);
+        if (json_get_str(args, "update_id", uid, sizeof(uid), 0, err) < 0) return -1;
         if (uid[0] && strcmp(uid, mcp_update_id) != 0) {
             mcp_err_set(err, "NOT_FOUND", "update id not found", 0, "not_applied");
             return -1;
@@ -262,7 +283,9 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
         return -1;
     }
     if (strcmp(name, "ml_update_abort") == 0) {
-        if (!mcp_update_used) {
+        char uid[MCP_ID_MAX];
+        if (json_get_str(args, "update_id", uid, sizeof(uid), 1, err) < 0) return -1;
+        if (!mcp_update_used || strcmp(uid, mcp_update_id) != 0) {
             mcp_err_set(err, "NOT_FOUND", "no staged update", 0, "not_applied");
             return -1;
         }
@@ -287,7 +310,7 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
     }
     if (strcmp(name, "ml_update_rollback") == 0) {
         int dry = 1;
-        json_get_bool(args, "dry_run", &dry, 0, 1, err);
+        if (json_get_bool(args, "dry_run", &dry, 0, 1, err) < 0) return -1;
         if (!dry) {
             mcp_err_set(err, "UNSUPPORTED", "update rollback is not implemented", 0, "not_applied");
             return -1;
@@ -298,7 +321,7 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
         return 0;
     }
     if (strcmp(name, "ml_update_confirm_boot") == 0) {
-        char expected[128];
+        char expected[129];
         char uid[MCP_ID_MAX];
         char model[32], serial[32], fw[32], mlver[48], build[48], boot[32];
         if (json_get_str(args, "update_id", uid, sizeof(uid), 1, err) < 0) return -1;

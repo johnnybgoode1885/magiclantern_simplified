@@ -13,7 +13,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from camera_mcp.approval import PROFILES
-from camera_mcp.hmacgrant import digest_args, make_grant
+from camera_mcp.hmacgrant import camera_now, digest_args, make_grant
 from camera_mcp.transport import SimTransport, UsbTransport
 
 
@@ -35,6 +35,7 @@ class CameraSession:
         self.auto_grant = auto_grant
         self.tx: SimTransport | UsbTransport | None = None
         self.hello: dict[str, Any] = {}
+        self.hello_mono: float | None = None
         self.op = 1
         self._lock = threading.RLock()
         self.stream_id: str | None = None
@@ -48,6 +49,7 @@ class CameraSession:
             else:
                 self.tx = SimTransport()
             self.hello = self.tx.connect()
+            self.hello_mono = time.monotonic()
             self._note(f"connected backend={self.backend} boot={self.hello.get('boot_id')}")
             return dict(self.hello)
 
@@ -94,6 +96,7 @@ class CameraSession:
                     digest_args(raw),
                     int(self.hello.get("challenge", 0)),
                     profile_n,
+                    now=camera_now(self.hello, self.hello_mono),
                 )
             reply = self.tx.rpc(
                 {

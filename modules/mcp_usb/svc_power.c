@@ -127,7 +127,7 @@ int mcp_svc_power(const char *name, const jobject *args, mcp_out *r, mcp_err *er
         char work[24];
         int rc;
         work[0] = 0;
-        json_get_str(args, "active_work", work, sizeof(work), 0, err);
+        if (json_get_str(args, "active_work", work, sizeof(work), 0, err) < 0) return -1;
         if (!work[0]) strcpy(work, "refuse");
         if (strcmp(work, "stop_and_finalize") == 0) {
             int needed_clip = plat_is_recording() || mcp_recording_owned ||

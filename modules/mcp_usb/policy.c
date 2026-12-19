@@ -35,7 +35,9 @@ int mcp_grant_ok(const char *grant, const char *op_id, const char *tool, const c
     p++;
     while (*p >= '0' && *p <= '9') counter = counter * 10u + (uint32_t)(*p++ - '0');
     if (*p) return 0;
-    if (!expiry || expiry < 1700000000u) return 0;
+    /* Expiry is camera wall-clock seconds (HELLO camera_unix_time family).
+     * Do not require a post-2023 floor: an RTC set to 2020–2023 must still work. */
+    if (!expiry) return 0;
     {
         uint32_t now = plat_unix_time();
         if (!now || expiry < now) return 0;
@@ -193,7 +195,7 @@ static const char *schema_prop_body(const char *schema, const char *key)
             while (*p && *p != '"') p++;
             if (*p == '"') p++;
             while (*p == ' ') p++;
-            if (*p == ':' && (int)(p - start) >= wn && strncmp(start, want, (size_t)wn) == 0) {
+            if (*p == ':' && (int)(p - start) == wn && strncmp(start, want, (size_t)wn) == 0) {
                 p++;
                 while (*p == ' ') p++;
                 return p;
@@ -332,6 +334,23 @@ static int schema_check_field(const char *schema, const jfield *f, mcp_err *err)
         mcp_err_set(err, "OUT_OF_RANGE", "string exceeds maxLength", 0, "not_applied");
         return -1;
     }
+    if (f->type == JV_STR) {
+        const char *pat = strstr(body, "\"pattern\":\"");
+        const char *limit = schema_value_end(body);
+        if (pat && pat < limit && strncmp(pat, "\"pattern\":\"^[0-9]+$\"", 20) == 0) {
+            int pi;
+            if (!f->s || f->slen <= 0) {
+                mcp_err_set(err, "INVALID_ARGUMENT", "string does not match pattern", 0, "not_applied");
+                return -1;
+            }
+            for (pi = 0; pi < f->slen; pi++) {
+                if (f->s[pi] < '0' || f->s[pi] > '9') {
+                    mcp_err_set(err, "INVALID_ARGUMENT", "string does not match pattern", 0, "not_applied");
+                    return -1;
+                }
+            }
+        }
+    }
     if (f->type == JV_INT && schema_number_after(body, "\"minimum\"", &bound) && f->i < bound) {
         mcp_err_set(err, "OUT_OF_RANGE", "integer below minimum", 0, "not_applied");
         return -1;
@@ -341,13 +360,23 @@ static int schema_check_field(const char *schema, const jfield *f, mcp_err *err)
         return -1;
     }
     if (f->type == JV_ARR && f->raw) {
-        int items = 0, depth = 0, i;
+        int items = 0, depth = 0, i, in_str = 0;
         int64_t max_items = 0, min_items = 0;
         int has_max = schema_number_after(body, "\"maxItems\"", &max_items);
         int has_min = schema_number_after(body, "\"minItems\"", &min_items);
         const char *items_schema = strstr(body, "\"items\":");
         for (i = 0; i < f->rawlen; i++) {
             char c = f->raw[i];
+            if (in_str) {
+                if (c == '\\' && i + 1 < f->rawlen) { i++; continue; }
+                if (c == '"') in_str = 0;
+                continue;
+            }
+            if (c == '"') {
+                if (depth == 1) items++;
+                in_str = 1;
+                continue;
+            }
             if (c == '{' || c == '[') {
                 if (depth == 1) items++;
                 depth++;
@@ -371,21 +400,90 @@ static int schema_check_field(const char *schema, const jfield *f, mcp_err *err)
         if (items_schema) {
             const char *item_type = strstr(items_schema, "\"type\":\"");
             if (item_type && strncmp(item_type, "\"type\":\"string\"", 15) == 0) {
-            for (i = 0; i < f->rawlen; i++) {
-                if (f->raw[i] == '"') {
-                    i++;
-                    while (i < f->rawlen && f->raw[i] != '"') {
-                        if (f->raw[i] == '\\' && i + 1 < f->rawlen) i++;
+                int64_t item_max = 0;
+                int has_item_max = 0;
+                const char *items_body = items_schema + 8;
+                while (*items_body == ' ') items_body++;
+                has_item_max = schema_number_after(items_body, "\"maxLength\"", &item_max);
+                depth = 0;
+                for (i = 0; i < f->rawlen; i++) {
+                    char c = f->raw[i];
+                    if (c == '"') {
+                        int slen = 0;
                         i++;
+                        while (i < f->rawlen && f->raw[i] != '"') {
+                            if (f->raw[i] == '\\' && i + 1 < f->rawlen) i++;
+                            slen++;
+                            i++;
+                        }
+                        if (depth == 1 && has_item_max && slen > item_max) {
+                            mcp_err_set(err, "OUT_OF_RANGE", "string exceeds maxLength", 0, "not_applied");
+                            return -1;
+                        }
+                        continue;
                     }
-                    continue;
-                }
-                if ((f->raw[i] >= '0' && f->raw[i] <= '9') || f->raw[i] == '-' ||
-                    f->raw[i] == 't' || f->raw[i] == 'f' || f->raw[i] == 'n' || f->raw[i] == '{') {
-                    mcp_err_set(err, "INVALID_ARGUMENT", "array item must be string", 0, "not_applied");
-                    return -1;
+                    if (c == '{' || c == '[') {
+                        if (depth == 1) {
+                            mcp_err_set(err, "INVALID_ARGUMENT", "array item must be string", 0, "not_applied");
+                            return -1;
+                        }
+                        depth++;
+                    } else if (c == '}' || c == ']') {
+                        if (depth > 0) depth--;
+                    } else if (depth == 1 && c != ' ' && c != ',' && c != '\n' && c != '\t') {
+                        mcp_err_set(err, "INVALID_ARGUMENT", "array item must be string", 0, "not_applied");
+                        return -1;
+                    }
                 }
             }
+            if (item_type && strncmp(item_type, "\"type\":\"object\"", 15) == 0) {
+                depth = 0;
+                for (i = 0; i < f->rawlen; i++) {
+                    char c = f->raw[i];
+                    if (c == '"') {
+                        i++;
+                        while (i < f->rawlen && f->raw[i] != '"') {
+                            if (f->raw[i] == '\\' && i + 1 < f->rawlen) i++;
+                            i++;
+                        }
+                        continue;
+                    }
+                    if (c == '{' || c == '[') {
+                        if (depth == 1 && c == '[') {
+                            mcp_err_set(err, "INVALID_ARGUMENT", "array item must be object", 0, "not_applied");
+                            return -1;
+                        }
+                        depth++;
+                    } else if (c == '}' || c == ']') {
+                        if (depth > 0) depth--;
+                    } else if (depth == 1 && c != ' ' && c != ',' && c != '\n' && c != '\t') {
+                        mcp_err_set(err, "INVALID_ARGUMENT", "array item must be object", 0, "not_applied");
+                        return -1;
+                    }
+                }
+            }
+            if (item_type && strncmp(item_type, "\"type\":\"integer\"", 16) == 0) {
+                depth = 0;
+                for (i = 0; i < f->rawlen; i++) {
+                    char c = f->raw[i];
+                    if (c == '"') {
+                        mcp_err_set(err, "INVALID_ARGUMENT", "array item must be integer", 0, "not_applied");
+                        return -1;
+                    }
+                    if (c == '{' || c == '[') {
+                        if (depth == 1) {
+                            mcp_err_set(err, "INVALID_ARGUMENT", "array item must be integer", 0, "not_applied");
+                            return -1;
+                        }
+                        depth++;
+                    } else if (c == '}' || c == ']') {
+                        if (depth > 0) depth--;
+                    } else if (depth == 1 && c != ' ' && c != ',' && c != '\n' && c != '\t' &&
+                               c != '-' && !(c >= '0' && c <= '9')) {
+                        mcp_err_set(err, "INVALID_ARGUMENT", "array item must be integer", 0, "not_applied");
+                        return -1;
+                    }
+                }
             }
         }
     }
@@ -442,7 +540,7 @@ int mcp_policy_check(const struct mcp_tool_desc *tool, const jobject *args, cons
     {
         int need_profile = tool->profile;
         int overwrite = 0;
-        json_get_bool(args, "overwrite", &overwrite, 0, 0, err);
+        if (json_get_bool(args, "overwrite", &overwrite, 0, 0, err) < 0) return -1;
         /* Overwrite replaces an existing file; require destructive profile (≥2). */
         if (overwrite && need_profile < 2) need_profile = 2;
         if (!plat_writes_unlocked() && need_profile > 0) {
@@ -465,7 +563,9 @@ int mcp_policy_check(const struct mcp_tool_desc *tool, const jobject *args, cons
             mcp_err_set(err, "INVALID_ARGUMENT", "expected_revision must be an integer", 0, "not_applied");
             return -1;
         }
-        if (rev && rev->type == JV_INT && (int)rev->i != mcp_state_revision) {
+        if (rev && rev->type == JV_INT &&
+            (rev->i < -2147483648LL || rev->i > 2147483647LL ||
+             rev->i != (int64_t)mcp_state_revision)) {
             mcp_err_set(err, "CONFLICT", "expected_revision does not match camera state", 0, "not_applied");
             return -1;
         }
@@ -478,8 +578,8 @@ int mcp_policy_check(const struct mcp_tool_desc *tool, const jobject *args, cons
     {
         int persist = 0;
         int overwrite = 0;
-        json_get_bool(args, "persist", &persist, 0, 0, err);
-        json_get_bool(args, "overwrite", &overwrite, 0, 0, err);
+        if (json_get_bool(args, "persist", &persist, 0, 0, err) < 0) return -1;
+        if (json_get_bool(args, "overwrite", &overwrite, 0, 0, err) < 0) return -1;
         if (!plat_is_fake() && (tool->profile >= 2 || overwrite)) {
             if (!mcp_priv_confirm) {
                 mcp_err_set(err, "APPROVAL_REQUIRED", "local confirmation required", 0, "not_applied");
@@ -487,9 +587,15 @@ int mcp_policy_check(const struct mcp_tool_desc *tool, const jobject *args, cons
             }
         }
         if (tool->profile >= 2 || persist || overwrite || strcmp(tool->name, "ml_settings_save") == 0) {
-            if (json_get_str(env, "grant", grant, sizeof(grant), 1, err) < 0) {
-                mcp_err_set(err, "APPROVAL_REQUIRED", "privileged mutation requires operator grant", 0, "not_applied");
-                return -1;
+            {
+                int got_grant = json_get_str(env, "grant", grant, sizeof(grant), 1, err);
+                if (got_grant < 0) {
+                    if (err && strcmp(err->code, "INVALID_ARGUMENT") == 0 &&
+                        strcmp(err->message, "missing required field") == 0) {
+                        mcp_err_set(err, "APPROVAL_REQUIRED", "privileged mutation requires operator grant", 0, "not_applied");
+                    }
+                    return -1;
+                }
             }
             if (!digest || !mcp_grant_ok(grant, op_id, tool->name, digest)) {
                 mcp_err_set(err, "PERMISSION_DENIED", "grant rejected", 0, "not_applied");

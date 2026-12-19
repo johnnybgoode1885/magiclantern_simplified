@@ -1,9 +1,13 @@
 {
+  "encoding": "little-endian",
   "submit": {"subcommand": 1, "params": ["request_id", "nbytes", "flags", 0], "direction": "out"},
+  "fetch": {"subcommand": 2, "params": ["request_id", "offset", "max_bytes", 0], "direction": "in"},
   "fetch_header": {
     "magic": "MLMP",
     "bytes": 24,
-    "fields": ["major", "minor", "state", "total_len", "offset", "payload_len"]
+    "fields": ["major", "minor", "state", "total_len", "offset", "payload_len"],
+    "pending_hex": "4d4c4d500100000000000000000000000000000000000000"
   },
-  "ack": {"subcommand": 3, "direction": "none"}
+  "ack": {"subcommand": 3, "params": ["request_id", 0, 0, 0], "direction": "none"},
+  "notes": "FETCH header is 24 bytes: magic[4], u16 major, u16 minor, u32 state/total/offset/payload_len. Pending fetch has zero payload."
 }

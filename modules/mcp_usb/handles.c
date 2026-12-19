@@ -4,6 +4,10 @@ mcp_handle *mcp_handle_alloc(int kind)
 {
     int i;
     for (i = 0; i < MCP_HANDLES; i++) {
+        if (mcp_handles[i].used && mcp_handles[i].kind == 1 && mcp_handles[i].closed)
+            mcp_handle_release(&mcp_handles[i]);
+    }
+    for (i = 0; i < MCP_HANDLES; i++) {
         if (!mcp_handles[i].used) {
             memset(&mcp_handles[i], 0, sizeof(mcp_handles[i]));
             mcp_handles[i].used = 1;
@@ -80,11 +84,41 @@ int mcp_handle_ensure_blob(mcp_handle *h, uint32_t need)
     return 0;
 }
 
+int mcp_stage_defer;
+#define MCP_STAGE_PENDING 16
+static char mcp_stage_pending[MCP_STAGE_PENDING][160];
+static int mcp_stage_pending_n;
+
+void mcp_stage_gc(void)
+{
+    int i;
+    for (i = 0; i < mcp_stage_pending_n; i++) {
+        if (mcp_stage_pending[i][0] && plat_fs_exists(mcp_stage_pending[i]))
+            plat_fs_remove(mcp_stage_pending[i]);
+        mcp_stage_pending[i][0] = 0;
+    }
+    mcp_stage_pending_n = 0;
+}
+
 void mcp_handle_release(mcp_handle *h)
 {
     if (!h) return;
-    if (h->stage_path[0] && plat_fs_exists(h->stage_path))
-        plat_fs_remove(h->stage_path);
+    if (h->stage_path[0] && (mcp_stage_defer || plat_fs_exists(h->stage_path))) {
+        if (mcp_stage_defer) {
+            /* Never FIO on the PTP task. If the queue is full, leave the file for a later worker sweep. */
+            if (mcp_stage_pending_n < MCP_STAGE_PENDING) {
+                int n = 0;
+                while (h->stage_path[n] && n + 1 < (int)sizeof(mcp_stage_pending[0])) {
+                    mcp_stage_pending[mcp_stage_pending_n][n] = h->stage_path[n];
+                    n++;
+                }
+                mcp_stage_pending[mcp_stage_pending_n][n] = 0;
+                mcp_stage_pending_n++;
+            }
+        } else {
+            plat_fs_remove(h->stage_path);
+        }
+    }
     if (h->blob) {
         plat_free(h->blob);
         h->blob = NULL;

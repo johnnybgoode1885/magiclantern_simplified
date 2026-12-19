@@ -142,6 +142,22 @@ class RegressionTests(unittest.TestCase):
         self.assertFalse(status["result"]["isError"], status)
         self.assertEqual(status["result"]["structuredContent"]["result"]["received"], 0)
 
+    def test_host_schema_rejects_long_artifact_and_read_length(self):
+        proc, lines = run_mcp([
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "artifact_info", "arguments": {"artifact_id": "a" * 65}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "fs_read", "arguments": {"volume": "sd", "path": "/DCIM/README.TXT", "length": 300}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "artifact_info", "arguments": {"artifact_id": "ab" * 32, "nope": 1}}},
+        ])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(lines[1]["result"]["isError"])
+        self.assertIn("string exceeds maxLength", json.dumps(lines[1]))
+        self.assertTrue(lines[2]["result"]["isError"])
+        self.assertIn("integer above maximum", json.dumps(lines[2]))
+        self.assertTrue(lines[3]["result"]["isError"])
+        self.assertIn("unknown input field", json.dumps(lines[3]))
+
 
 if __name__ == "__main__":
     unittest.main()

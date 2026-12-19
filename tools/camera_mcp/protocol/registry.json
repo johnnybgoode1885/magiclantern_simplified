@@ -27,7 +27,7 @@
         "properties": {
           "cursor": {
             "type": "string",
-            "maxLength": 32
+            "maxLength": 31
           },
           "limit": {
             "type": "integer",
@@ -73,7 +73,7 @@
         "properties": {
           "job_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           }
         },
         "additionalProperties": false,
@@ -99,7 +99,7 @@
         "properties": {
           "cursor": {
             "type": "string",
-            "maxLength": 32
+            "maxLength": 31
           },
           "limit": {
             "type": "integer",
@@ -108,7 +108,7 @@
           },
           "state": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 31
           }
         },
         "additionalProperties": false
@@ -131,7 +131,7 @@
         "properties": {
           "job_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           }
         },
         "additionalProperties": false,
@@ -157,7 +157,7 @@
         "properties": {
           "cursor": {
             "type": "string",
-            "maxLength": 32
+            "maxLength": 31
           },
           "limit": {
             "type": "integer",
@@ -185,7 +185,7 @@
         "properties": {
           "lease_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           }
         },
         "additionalProperties": false,
@@ -236,11 +236,11 @@
           },
           "path": {
             "type": "string",
-            "maxLength": 120
+            "maxLength": 127
           },
           "cursor": {
             "type": "string",
-            "maxLength": 32
+            "maxLength": 31
           },
           "limit": {
             "type": "integer",
@@ -279,7 +279,7 @@
           },
           "path": {
             "type": "string",
-            "maxLength": 120
+            "maxLength": 127
           }
         },
         "additionalProperties": false,
@@ -313,7 +313,7 @@
           },
           "path": {
             "type": "string",
-            "maxLength": 120
+            "maxLength": 127
           },
           "parents": {
             "type": "boolean"
@@ -350,7 +350,7 @@
           },
           "path": {
             "type": "string",
-            "maxLength": 120
+            "maxLength": 127
           },
           "exclusive": {
             "type": "boolean"
@@ -387,7 +387,7 @@
           },
           "path": {
             "type": "string",
-            "maxLength": 120
+            "maxLength": 127
           },
           "offset": {
             "type": "string",
@@ -397,7 +397,7 @@
           "length": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 4294967295
+            "maximum": 256
           },
           "expected_etag": {
             "type": "string",
@@ -435,7 +435,7 @@
           },
           "path": {
             "type": "string",
-            "maxLength": 120
+            "maxLength": 127
           },
           "mode": {
             "type": "string",
@@ -510,7 +510,7 @@
         "properties": {
           "upload_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           }
         },
         "additionalProperties": false,
@@ -536,7 +536,7 @@
         "properties": {
           "upload_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           },
           "sha256": {
             "type": "string",
@@ -566,7 +566,7 @@
         "properties": {
           "upload_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           }
         },
         "additionalProperties": false,
@@ -599,7 +599,7 @@
           },
           "path": {
             "type": "string",
-            "maxLength": 120
+            "maxLength": 127
           },
           "size": {
             "type": "string",
@@ -644,11 +644,11 @@
           },
           "path": {
             "type": "string",
-            "maxLength": 120
+            "maxLength": 127
           },
           "new_path": {
             "type": "string",
-            "maxLength": 120
+            "maxLength": 127
           },
           "overwrite": {
             "type": "boolean"
@@ -691,7 +691,7 @@
           },
           "src_path": {
             "type": "string",
-            "maxLength": 120
+            "maxLength": 127
           },
           "dst_volume": {
             "type": "string",
@@ -702,7 +702,7 @@
           },
           "dst_path": {
             "type": "string",
-            "maxLength": 120
+            "maxLength": 127
           },
           "overwrite": {
             "type": "boolean"
@@ -741,7 +741,7 @@
           },
           "src_path": {
             "type": "string",
-            "maxLength": 120
+            "maxLength": 127
           },
           "dst_volume": {
             "type": "string",
@@ -752,7 +752,7 @@
           },
           "dst_path": {
             "type": "string",
-            "maxLength": 120
+            "maxLength": 127
           },
           "overwrite": {
             "type": "boolean"
@@ -796,7 +796,7 @@
           },
           "path": {
             "type": "string",
-            "maxLength": 120
+            "maxLength": 127
           },
           "recursive": {
             "type": "boolean"
@@ -841,7 +841,7 @@
           },
           "path": {
             "type": "string",
-            "maxLength": 120
+            "maxLength": 127
           },
           "algorithm": {
             "type": "string",
@@ -879,7 +879,7 @@
         "properties": {
           "object_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           }
         },
         "additionalProperties": false,
@@ -905,11 +905,11 @@
         "properties": {
           "group": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 31
           },
           "cursor": {
             "type": "string",
-            "maxLength": 32
+            "maxLength": 31
           },
           "limit": {
             "type": "integer",
@@ -939,7 +939,7 @@
             "type": "array",
             "items": {
               "type": "string",
-              "maxLength": 128
+              "maxLength": 31
             },
             "maxItems": 16,
             "minItems": 1
@@ -968,7 +968,7 @@
         "properties": {
           "key": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 31
           },
           "value": {},
           "expected_revision": {
@@ -1007,7 +1007,7 @@
               "properties": {
                 "key": {
                   "type": "string",
-                  "maxLength": 128
+                  "maxLength": 31
                 },
                 "value": {}
               },
@@ -1055,7 +1055,7 @@
             "type": "array",
             "items": {
               "type": "string",
-              "maxLength": 128
+              "maxLength": 31
             },
             "maxItems": 16,
             "minItems": 1
@@ -1139,11 +1139,7 @@
               "Tv",
               "Av",
               "M",
-              "B",
-              "C1",
-              "C2",
-              "C3",
-              "auto"
+              "B"
             ]
           }
         },
@@ -1532,7 +1528,7 @@
           },
           "format_id": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 31
           },
           "max_duration_s": {
             "type": "integer",
@@ -1541,7 +1537,7 @@
           },
           "destination": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 31
           }
         },
         "additionalProperties": false,
@@ -1567,7 +1563,7 @@
         "properties": {
           "recording_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           }
         },
         "additionalProperties": false
@@ -1590,7 +1586,7 @@
         "properties": {
           "recording_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           }
         },
         "additionalProperties": false,
@@ -1753,7 +1749,7 @@
         "properties": {
           "stream_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           },
           "after_seq": {
             "type": "integer",
@@ -1789,7 +1785,7 @@
         "properties": {
           "stream_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           }
         },
         "additionalProperties": false,
@@ -1822,7 +1818,7 @@
           },
           "expected_capture_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           }
         },
         "additionalProperties": false,
@@ -1879,7 +1875,7 @@
           },
           "label": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 23
           }
         },
         "additionalProperties": false,
@@ -1905,7 +1901,7 @@
         "properties": {
           "cursor": {
             "type": "string",
-            "maxLength": 32
+            "maxLength": 31
           },
           "limit": {
             "type": "integer",
@@ -1933,7 +1929,7 @@
         "properties": {
           "object_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           },
           "offset": {
             "type": "integer",
@@ -1971,7 +1967,7 @@
         "properties": {
           "object_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           },
           "offset": {
             "type": "integer",
@@ -1985,7 +1981,7 @@
           },
           "expected_digest": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 64
           }
         },
         "additionalProperties": false,
@@ -2013,7 +2009,7 @@
         "properties": {
           "upload_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           },
           "sha256": {
             "type": "string",
@@ -2044,7 +2040,7 @@
         "properties": {
           "upload_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           }
         },
         "additionalProperties": false,
@@ -2070,7 +2066,7 @@
         "properties": {
           "object_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           },
           "new_size": {
             "type": "integer",
@@ -2105,7 +2101,7 @@
         "properties": {
           "object_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           },
           "offset": {
             "type": "integer",
@@ -2143,7 +2139,7 @@
         "properties": {
           "object_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           }
         },
         "additionalProperties": false,
@@ -2169,7 +2165,7 @@
         "properties": {
           "cursor": {
             "type": "string",
-            "maxLength": 32
+            "maxLength": 31
           },
           "limit": {
             "type": "integer",
@@ -2197,7 +2193,7 @@
         "properties": {
           "region_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           },
           "offset": {
             "type": "integer",
@@ -2235,7 +2231,7 @@
         "properties": {
           "region_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           },
           "offset": {
             "type": "integer",
@@ -2279,7 +2275,7 @@
             "type": "array",
             "items": {
               "type": "string",
-              "maxLength": 64
+              "maxLength": 39
             },
             "maxItems": 8,
             "minItems": 1
@@ -2313,7 +2309,7 @@
         "properties": {
           "object_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           },
           "entry_offset": {
             "type": "integer",
@@ -2438,7 +2434,7 @@
         "properties": {
           "region_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           },
           "offset": {
             "type": "integer",
@@ -2476,7 +2472,7 @@
         "properties": {
           "region_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           },
           "offset": {
             "type": "integer",
@@ -2558,7 +2554,7 @@
         "properties": {
           "cursor": {
             "type": "string",
-            "maxLength": 32
+            "maxLength": 31
           },
           "limit": {
             "type": "integer",
@@ -2588,7 +2584,7 @@
             "type": "array",
             "items": {
               "type": "string",
-              "maxLength": 128
+              "maxLength": 31
             },
             "maxItems": 16,
             "minItems": 1
@@ -2624,7 +2620,7 @@
             "type": "array",
             "items": {
               "type": "string",
-              "maxLength": 128
+              "maxLength": 31
             },
             "maxItems": 16,
             "minItems": 1
@@ -2664,11 +2660,11 @@
         "properties": {
           "watch_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           },
           "cursor": {
             "type": "string",
-            "maxLength": 32
+            "maxLength": 31
           },
           "limit": {
             "type": "integer",
@@ -2699,7 +2695,7 @@
         "properties": {
           "watch_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           }
         },
         "additionalProperties": false,
@@ -2733,11 +2729,11 @@
           },
           "module_id": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 15
           },
           "cursor": {
             "type": "string",
-            "maxLength": 32
+            "maxLength": 31
           },
           "limit": {
             "type": "integer",
@@ -2767,7 +2763,7 @@
             "type": "array",
             "items": {
               "type": "string",
-              "maxLength": 128
+              "maxLength": 47
             },
             "maxItems": 16,
             "minItems": 1
@@ -2796,7 +2792,7 @@
         "properties": {
           "key": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 47
           },
           "value": {
             "type": "integer",
@@ -2842,7 +2838,7 @@
               "properties": {
                 "key": {
                   "type": "string",
-                  "maxLength": 128
+                  "maxLength": 47
                 },
                 "value": {
                   "type": "integer",
@@ -2889,7 +2885,7 @@
             "type": "array",
             "items": {
               "type": "string",
-              "maxLength": 128
+              "maxLength": 47
             },
             "maxItems": 16,
             "minItems": 1
@@ -2921,11 +2917,11 @@
         "properties": {
           "scope": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 15
           },
           "module_id": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 15
           }
         },
         "additionalProperties": false
@@ -2948,11 +2944,11 @@
         "properties": {
           "scope": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 15
           },
           "module_id": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 15
           }
         },
         "additionalProperties": false
@@ -2975,11 +2971,11 @@
         "properties": {
           "scope": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 15
           },
           "module_id": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 15
           }
         },
         "additionalProperties": false
@@ -3052,7 +3048,7 @@
         "properties": {
           "cursor": {
             "type": "string",
-            "maxLength": 32
+            "maxLength": 31
           },
           "limit": {
             "type": "integer",
@@ -3080,7 +3076,7 @@
         "properties": {
           "module_id": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 15
           },
           "apply": {
             "type": "string",
@@ -3113,7 +3109,7 @@
         "properties": {
           "module_id": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 15
           },
           "apply": {
             "type": "string",
@@ -3146,7 +3142,7 @@
         "properties": {
           "module_id": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 15
           },
           "dry_run": {
             "type": "boolean"
@@ -3183,8 +3179,17 @@
           },
           "manifest": {
             "type": "object",
-            "properties": {},
-            "additionalProperties": false
+            "properties": {
+              "total_bytes": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[0-9]+$"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "total_bytes"
+            ]
           }
         },
         "additionalProperties": false,
@@ -3211,7 +3216,7 @@
         "properties": {
           "update_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           }
         },
         "additionalProperties": false,
@@ -3237,7 +3242,7 @@
         "properties": {
           "update_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           }
         },
         "additionalProperties": false,
@@ -3263,7 +3268,7 @@
         "properties": {
           "update_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           },
           "plan_digest": {
             "type": "string",
@@ -3294,7 +3299,7 @@
         "properties": {
           "update_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           }
         },
         "additionalProperties": false,
@@ -3320,7 +3325,7 @@
         "properties": {
           "update_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           },
           "dry_run": {
             "type": "boolean"
@@ -3349,7 +3354,7 @@
         "properties": {
           "update_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           },
           "expected_build_id": {
             "type": "string",
@@ -3429,7 +3434,7 @@
         "properties": {
           "lease_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           }
         },
         "additionalProperties": false,
@@ -3634,7 +3639,7 @@
         "properties": {
           "cursor": {
             "type": "string",
-            "maxLength": 32
+            "maxLength": 31
           },
           "limit": {
             "type": "integer",
@@ -3643,7 +3648,7 @@
           },
           "level": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 15
           }
         },
         "additionalProperties": false
@@ -3666,7 +3671,7 @@
         "properties": {
           "cursor": {
             "type": "string",
-            "maxLength": 32
+            "maxLength": 31
           },
           "limit": {
             "type": "integer",
@@ -3751,7 +3756,7 @@
         "properties": {
           "object_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           }
         },
         "additionalProperties": false,
@@ -3781,7 +3786,7 @@
           },
           "upload_id": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 39
           }
         },
         "additionalProperties": false,

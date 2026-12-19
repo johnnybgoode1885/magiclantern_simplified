@@ -265,20 +265,73 @@ int plat_fs_space(const char *volume, uint64_t *free_bytes, uint64_t *total_byte
     return 0;
 }
 
+static int file_size32(const char *native, uint32_t *size)
+{
+    uint64_t sz64 = 0;
+    if (!native || !size) return -1;
+    if (FIO_GetFileSize64(native, &sz64) != 0) return -1;
+    if (sz64 > 0xffffffffULL) return -2;
+    *size = (uint32_t)sz64;
+    return 0;
+}
+
+static uint32_t file_mtime_from_parent(const char *native)
+{
+    char parent[160];
+    const char *base;
+    struct fio_file *file;
+    struct fio_dirent *dir;
+    int n = 0;
+    if (!native) return 0;
+    base = strrchr(native, '/');
+    if (!base || !base[1]) return 0;
+    while (native[n] && native + n < base && n + 1 < (int)sizeof(parent)) {
+        parent[n] = native[n];
+        n++;
+    }
+    parent[n] = 0;
+    if (!parent[0]) return 0;
+    file = alloc_fio_file();
+    if (!file) return 0;
+    dir = FIO_FindFirstEx(parent, file);
+    if (!dir || IS_ERROR(dir)) {
+        plat_free(file);
+        return 0;
+    }
+    {
+        int walked = 0;
+        do {
+            struct file_info info = convert_fio_file_info(file);
+            if (strcmp(info.name, base + 1) == 0) {
+                uint32_t mt = (uint32_t)info.timestamp;
+                FIO_FindClose(dir);
+                plat_free(file);
+                return mt;
+            }
+            walked++;
+        } while (walked < 4096 && FIO_FindNextEx(dir, file) == 0);
+    }
+    FIO_FindClose(dir);
+    plat_free(file);
+    return 0;
+}
+
 int plat_fs_stat(const char *native, int *isdir, uint32_t *size, uint32_t *mtime, uint32_t *attr)
 {
     uint32_t sz = 0;
+    int src;
     if (is_dir(native)) {
-        /* No verified directory mtime on this FIO path; 0 means unknown (JSON null). */
-        *isdir = 1; *size = 0; *mtime = 0; *attr = 0x10;
+        /* Directory mtime from the parent listing when FIO reports it. */
+        *isdir = 1; *size = 0; *mtime = file_mtime_from_parent(native); *attr = 0x10;
         return 0;
     }
-    if (!is_file(native) && FIO_GetFileSize(native, &sz) != 0) return -1;
+    src = file_size32(native, &sz);
+    if (src == -2) return -2;
+    if (src < 0 && !is_file(native)) return -1;
+    if (src < 0 && file_size32(native, &sz) == -2) return -2;
     *isdir = 0;
-    if (FIO_GetFileSize(native, &sz) != 0) sz = 0;
     *size = sz;
-    /* Do not invent mtime from size/content; etag mixes content separately. */
-    *mtime = 0;
+    *mtime = file_mtime_from_parent(native);
     *attr = 0x20;
     return 0;
 }
@@ -334,7 +387,10 @@ int plat_fs_list_page(const char *native, int start, int limit,
             if (n > 0 && child[n - 1] != '/' && n + 1 < (int)sizeof(child)) child[n++] = '/';
             while (info.name[k] && n + 1 < (int)sizeof(child)) child[n++] = info.name[k++];
             child[n] = 0;
-            if (n < 127 && FIO_GetFileSize(child, &fsz) == 0) sz = fsz;
+            if (n < 127) {
+                int src = file_size32(child, &fsz);
+                if (src == 0) sz = fsz;
+            }
         }
         if (isdir) isdir[filled] = di;
         if (size) size[filled] = sz;
@@ -468,16 +524,44 @@ int plat_fs_rename(const char *src, const char *dst)
     if (plat_fs_exists(src) && strcmp(src, dst) != 0) return -1;
     return 0;
 }
+int plat_fs_probe(const char *native, int *isdir, uint32_t *size)
+{
+    uint32_t sz = 0;
+    int src;
+    if (!native || !isdir || !size) return -1;
+    if (is_dir(native)) {
+        *isdir = 1;
+        *size = 0;
+        return 0;
+    }
+    src = file_size32(native, &sz);
+    if (src == -2) return -2;
+    if (src < 0) return -1;
+    *isdir = 0;
+    *size = sz;
+    return 0;
+}
+
 int plat_fs_copy(const char *src, const char *dst)
 {
     uint32_t sz = 0;
-    if (FIO_GetFileSize(src, &sz) == 0 && sz == 0) {
+    int srcsz = file_size32(src, &sz);
+    if (srcsz == -2) return -2;
+    if (srcsz == 0 && sz == 0) {
         if (plat_fs_exists(dst)) return -1;
         return plat_fs_create(dst, 1);
     }
     return FIO_CopyFile(src, dst) < 0 ? -1 : 0;
 }
-int plat_fs_exists(const char *native) { return is_file(native) || is_dir(native); }
+int plat_fs_exists(const char *native)
+{
+    uint32_t sz = 0;
+    int src;
+    if (!native) return 0;
+    src = file_size32(native, &sz);
+    if (src == 0 || src == -2) return 1;
+    return is_dir(native);
+}
 
 void *plat_alloc(uint32_t n) { return __mem_malloc(n, 0, "mcp", 0); }
 void plat_free(void *p) { __mem_free(p); }
@@ -623,7 +707,7 @@ int plat_setting_get(const char *key, char *value, int vcap)
         value[vcap - 1] = 0;
         return 0;
     }
-    if (strcmp(key, "exposure_simulation") == 0) return put_bounded(value, vcap, _expsim, -999999, 999999);
+    if (strcmp(key, "exposure_simulation") == 0) return put_bounded(value, vcap, get_expsim(), -999999, 999999);
     if (strcmp(key, "clock") == 0) {
         struct tm now;
         LoadCalendarFromRTC(&now);
@@ -859,8 +943,22 @@ int plat_video_start(void)
 }
 void plat_last_clip(char *out, int cap)
 {
+    struct card_info *card;
+    static const char *exts[] = { ".MOV", ".MP4", 0 };
+    static const char *prefixes[] = { "MVI_", "IMG_", 0 };
     if (!out || cap < 1) return;
     out[0] = 0;
+    if (!video_last_clip[0]) {
+        card = get_shooting_card();
+        if (card && video_file_before >= 0 && card->file_number > video_file_before) {
+            int p;
+            for (p = 0; prefixes[p]; p++) {
+                if (dcim_logical_file(prefixes[p], card->file_number, exts,
+                                      video_last_clip, (int)sizeof(video_last_clip)) == 0)
+                    break;
+            }
+        }
+    }
     if (!video_last_clip[0]) return;
     strncpy(out, video_last_clip, (size_t)cap - 1);
     out[cap - 1] = 0;

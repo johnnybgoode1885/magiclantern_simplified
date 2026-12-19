@@ -1,0 +1,13 @@
+{
+  "encoding": "little-endian",
+  "bulk_write": {"subcommand": 4, "params": ["handle", "offset_lo", "offset_hi", "length"], "direction": "out"},
+  "bulk_read": {"subcommand": 5, "params": ["handle", "offset_lo", "offset_hi", "length"], "direction": "in"},
+  "bulk_read_example": {
+    "handle": 1,
+    "offset_lo": 0,
+    "offset_hi": 0,
+    "length": 16,
+    "sim_envelope_hex": "05000000010000000000000000000000100000000000000000000000"
+  },
+  "notes": "Bulk transfers carry raw bytes after the 28-byte sim command header. Offset is split into offset_lo/offset_hi uint32; length is the payload size."
+}

@@ -1,0 +1,8 @@
+{
+  "encoding": "little-endian",
+  "poll_events": {"subcommand": 6, "params": ["cursor", "max_events", 0, 0], "direction": "in"},
+  "cancel": {"subcommand": 7, "params": ["request_id", 0, 0, 0], "direction": "none"},
+  "goodbye": {"subcommand": 8, "params": [0, 0, 0, 0], "direction": "none"},
+  "cancel_envelope_hex": "070000000b0000000000000000000000000000000000000000000000",
+  "notes": "POLL_EVENTS returns a MLMP frame. CANCEL is cooperative. GOODBYE ends the lease."
+}

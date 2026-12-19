@@ -47,9 +47,34 @@ static void journal_apply(const char *journal, char drive, int legacy)
         memcpy(bak + 2, "/MCPSTG/BAK", 12);
     }
     if (!(target[0] == drive && target[1] == ':')) return;
+    {
+        char logical[MCP_PATH_MAX];
+        char norm[MCP_PATH_MAX];
+        mcp_err nerr;
+        int n = 0;
+        memset(&nerr, 0, sizeof(nerr));
+        if (target[2] != '/') return;
+        while (target[2 + n] && n + 1 < MCP_PATH_MAX) {
+            logical[n] = target[2 + n];
+            n++;
+        }
+        logical[n] = 0;
+        if (mcp_path_normalize("sd", logical, norm, sizeof(norm), &nerr) < 0) return;
+        if (mcp_path_protected(norm)) return;
+    }
+    /* Backup must be this volume's staging tree, never a protected path rename. */
+    if (!(bak[0] == drive && bak[1] == ':' &&
+          (strncmp(bak + 2, "/MCPSTG/", 8) == 0 || strcmp(bak + 2, "/MCPSTG") == 0)))
+        return;
     if (!plat_fs_exists(target)) {
         if (!plat_fs_exists(bak)) return;
         if (plat_fs_rename(bak, target) < 0) return;
+        plat_fs_remove(journal);
+        return;
+    }
+    if (plat_fs_exists(bak)) {
+        /* Both target and backup remain: keep the journal for reconciliation. */
+        return;
     }
     plat_fs_remove(journal);
 }
@@ -204,11 +229,9 @@ int mcp_path_protected(const char *path)
 {
     /* Ancestors of protected entries: renaming or deleting them would move or
      * remove /ML/MODULES, /ML/SETTINGS, /AUTOEXEC.BIN etc. without naming them. */
-    if (strcmp(path, "/") == 0 || strcmp(path, "/ML") == 0) return 1;
+    if (strcmp(path, "/") == 0) return 1;
     if (strcmp(path, "/AUTOEXEC.BIN") == 0) return 1;
-    if (strcmp(path, "/ML/MODULES") == 0 || strncmp(path, "/ML/MODULES/", 12) == 0) return 1;
-    if (strcmp(path, "/ML/SETTINGS") == 0 || strncmp(path, "/ML/SETTINGS/", 13) == 0) return 1;
-    if (strcmp(path, "/ML/MCP") == 0 || strncmp(path, "/ML/MCP/", 8) == 0) return 1;
+    if (strcmp(path, "/ML") == 0 || strncmp(path, "/ML/", 4) == 0) return 1;
     {
         size_t n = strlen(path);
         if (n >= 4 && strcmp(path + n - 4, ".FIR") == 0) return 1;
@@ -216,6 +239,22 @@ int mcp_path_protected(const char *path)
     if (strcmp(path, "/MCPJRN") == 0 || strncmp(path, "/MCPJRN/", 8) == 0) return 1;
     if (strcmp(path, "/MCPSTG") == 0 || strncmp(path, "/MCPSTG/", 8) == 0) return 1;
     return 0;
+}
+
+static void fs_list_path_tag(const char *volume, const char *logical, char out[9])
+{
+    char msg[MCP_PATH_MAX + 8];
+    char hex[65];
+    int n = 0;
+    const char *p;
+    msg[n++] = volume && volume[0] ? volume[0] : 's';
+    msg[n++] = volume && volume[1] ? volume[1] : 'd';
+    msg[n++] = '|';
+    p = logical ? logical : "/";
+    while (*p && n + 1 < (int)sizeof(msg)) msg[n++] = *p++;
+    sha256_hex((const uint8_t *)msg, (uint32_t)n, hex);
+    memcpy(out, hex, 8);
+    out[8] = 0;
 }
 
 int mcp_path_to_native(const char *volume, const char *logical, char *out, int cap, mcp_err *err)
@@ -288,30 +327,32 @@ static void etag_of_file(const char *native, uint32_t size, uint32_t mtime, int 
     mcp_out o;
     mix_bytes(&mix, (const uint8_t *)native, (int)strlen(native));
     if (is_dir) {
-        char nm[128];
-        int child_dir = 0, li = 0;
-        uint32_t csz = 0, cmt = 0;
-        /* Mix every directory entry (cap avoids unbounded FIO walks). */
-        while (li < 4096) {
-            int lrc = plat_fs_list(native, li, nm, (int)sizeof(nm), &child_dir, &csz, &cmt);
-            if (lrc < 0) {
-                /* Overlong name: skip mixing this entry; keep walking. */
-                mix ^= 0xA5A5A5A5u ^ (uint32_t)li;
-                li++;
-                continue;
+        char names[32][128];
+        int isdirs[32];
+        uint32_t sizes[32], mtimes[32];
+        int start = 0, filled, i, has_more = 0;
+        /* One walk per page. Per-index plat_fs_list restarts FindFirst and stalls the body. */
+        while (start < 4096) {
+            int want = 32;
+            if (start + want > 4096) want = 4096 - start;
+            filled = plat_fs_list_page(native, start, want, &names[0][0], 128,
+                                       isdirs, sizes, mtimes, &has_more);
+            if (filled < 0) {
+                mix ^= 0xA5A5A5A5u ^ (uint32_t)start;
+                break;
             }
-            if (lrc == 0) break;
-            mix_bytes(&mix, (const uint8_t *)nm, (int)strlen(nm));
-            mix ^= csz * 131u;
-            mix ^= cmt;
-            if (child_dir) mix ^= 0x80000000u;
-            li++;
+            if (filled == 0) break;
+            for (i = 0; i < filled; i++) {
+                mix_bytes(&mix, (const uint8_t *)names[i], (int)strlen(names[i]));
+                mix ^= sizes[i] * 131u;
+                mix ^= mtimes[i];
+                if (isdirs[i]) mix ^= 0x80000000u;
+            }
+            start += filled;
+            if (!has_more) break;
         }
-        if (li == 4096) {
-            int lrc = plat_fs_list(native, li, nm, (int)sizeof(nm), &child_dir, &csz, &cmt);
-            if (lrc > 0 || lrc < 0) mix ^= 0x33333333u;
-        }
-        mix ^= (uint32_t)li * 17u;
+        if (start == 4096 && has_more) mix ^= 0x33333333u;
+        mix ^= (uint32_t)start * 17u;
     } else if (size) {
         /* Full-file mix so expected_etag is a real conflict check for delete/replace/truncate. */
         uint8_t local[256];
@@ -355,7 +396,11 @@ void mcp_etag_of_path(const char *native, char *out, int cap)
     uint32_t size = 0, mtime = 0, attr = 0;
     if (!out || cap < 2) return;
     out[0] = 0;
-    if (!native || plat_fs_stat(native, &is_dir, &size, &mtime, &attr) < 0) return;
+    if (!native) return;
+    {
+        int src = plat_fs_stat(native, &is_dir, &size, &mtime, &attr);
+        if (src == -2 || src < 0) return;
+    }
     etag_of_file(native, size, mtime, is_dir, out, cap);
 }
 
@@ -602,9 +647,16 @@ static int staged_replace_file(const char *native, const char *stage, mcp_err *e
         uint32_t gen = 0;
         const char *vol = (native[0] == 'A') ? "cf" : "sd";
         plat_fs_space(vol, &freeb, &total, &writable, &gen);
-        if (plat_fs_stat(stage, &is_dir, &size, &mtime, &attr) < 0) {
-            mcp_err_set(err, "IO_ERROR", "staging file missing", 0, "not_applied");
-            return -1;
+        {
+            int src = plat_fs_stat(stage, &is_dir, &size, &mtime, &attr);
+            if (src == -2) {
+                mcp_err_set(err, "OUT_OF_RANGE", "staging file exceeds 32-bit size", 0, "not_applied");
+                return -1;
+            }
+            if (src < 0) {
+                mcp_err_set(err, "IO_ERROR", "staging file missing", 0, "not_applied");
+                return -1;
+            }
         }
         if (freeb != ~(uint64_t)0 && freeb && freeb < (uint64_t)size + 4096u) {
             mcp_err_set(err, "NO_SPACE", "insufficient free space for staged replacement", 0, "not_applied");
@@ -747,16 +799,27 @@ static void put_handle_id(mcp_out *r, const char *prefix, mcp_handle *h)
     mcp_put_json_str(r, id);
 }
 
+static int stat_or_err(const char *native, int *is_dir, uint32_t *size, uint32_t *mtime, uint32_t *attr, mcp_err *err)
+{
+    int src = plat_fs_stat(native, is_dir, size, mtime, attr);
+    if (src == -2) {
+        mcp_err_set(err, "OUT_OF_RANGE", "file exceeds 32-bit size", 0, "not_applied");
+        return -1;
+    }
+    if (src < 0) {
+        mcp_err_set(err, "NOT_FOUND", "path not found", 0, "not_applied");
+        return -1;
+    }
+    return 0;
+}
+
 static int hash_file(const char *native, char hex[65], uint32_t *size_out, mcp_err *err)
 {
     uint8_t *buf;
     uint32_t size = 0, got = 0, off = 0;
-    int is_dir = 0, attr = 0;
-    uint32_t mtime = 0;
-    if (plat_fs_stat(native, &is_dir, &size, &mtime, (uint32_t *)&attr) < 0) {
-        mcp_err_set(err, "NOT_FOUND", "file not found", 0, "not_applied");
-        return -1;
-    }
+    int is_dir = 0;
+    uint32_t mtime = 0, attr = 0;
+    if (stat_or_err(native, &is_dir, &size, &mtime, &attr, err) < 0) return -1;
     if (is_dir) {
         mcp_err_set(err, "INVALID_ARGUMENT", "path is a directory", 0, "not_applied");
         return -1;
@@ -806,10 +869,7 @@ static int check_etag(const char *native, const char *expected, mcp_err *err)
     uint32_t size = 0, mtime = 0, attr = 0;
     char etag[48];
     if (!expected || !expected[0]) return 0;
-    if (plat_fs_stat(native, &is_dir, &size, &mtime, &attr) < 0) {
-        mcp_err_set(err, "NOT_FOUND", "file not found", 0, "not_applied");
-        return -1;
-    }
+    if (stat_or_err(native, &is_dir, &size, &mtime, &attr, err) < 0) return -1;
     etag_of_file(native, size, mtime, is_dir, etag, sizeof(etag));
     if (strcmp(etag, expected) != 0) {
         mcp_err_set(err, "CONFLICT", "etag mismatch", 0, "not_applied");
@@ -842,11 +902,38 @@ static int del_join(char *out, int cap, const char *base, const char *name)
     if (!out || cap < 2 || !base || !name) return -1;
     while (*p && k + 1 < cap) out[k++] = *p++;
     if (*p) return -1;
-    if (k + 1 < cap) out[k++] = '/';
+    if (k > 0 && out[k - 1] != '/' && k + 1 < cap) out[k++] = '/';
     p = name;
     while (*p && k + 1 < cap) out[k++] = *p++;
     out[k] = 0;
     return *p ? -1 : 0;
+}
+
+static int refuse_protected_native(const char *native, mcp_err *err)
+{
+    char logical[MCP_PATH_MAX];
+    char norm[MCP_PATH_MAX];
+    mcp_err nerr;
+    int i = 0;
+    if (!native || native[1] != ':' || native[2] != '/') {
+        mcp_err_set(err, "INVALID_ARGUMENT", "delete path is not a volume path", 0, "not_applied");
+        return -1;
+    }
+    while (native[2 + i] && i + 1 < MCP_PATH_MAX) {
+        logical[i] = native[2 + i];
+        i++;
+    }
+    logical[i] = 0;
+    memset(&nerr, 0, sizeof(nerr));
+    if (mcp_path_normalize("sd", logical, norm, sizeof(norm), &nerr) < 0) {
+        mcp_err_set(err, "PERMISSION_DENIED", "protected path", 0, "not_applied");
+        return -1;
+    }
+    if (mcp_path_protected(norm)) {
+        mcp_err_set(err, "PERMISSION_DENIED", "protected path", 0, "not_applied");
+        return -1;
+    }
+    return 0;
 }
 
 /* Collect delete steps: files first within each directory, then the directory itself. */
@@ -863,6 +950,7 @@ static int del_plan_tree(const char *native, int depth, int *files, uint32_t *by
         mcp_err_set(err, "UNSUPPORTED", "directory nesting exceeds the delete plan", 0, "not_applied");
         return -1;
     }
+    if (refuse_protected_native(native, err) < 0) return -1;
     while (n < MCP_DEL_FILES) {
         lrc = plat_fs_list(native, n, names[n], (int)sizeof(names[n]), &child_dir, &csz, &cmt);
         if (lrc < 0) {
@@ -889,6 +977,7 @@ static int del_plan_tree(const char *native, int depth, int *files, uint32_t *by
             mcp_err_set(err, "OUT_OF_RANGE", "delete path does not fit", 0, "not_applied");
             return -1;
         }
+        if (refuse_protected_native(child, err) < 0) return -1;
         if (isdir[i]) {
             if (del_plan_tree(child, depth + 1, files, bytes, steps, nsteps, err) < 0) return -1;
         } else {
@@ -978,23 +1067,20 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         {
             int is_dir = 0;
             uint32_t size = 0, mtime = 0, attr = 0;
-            if (plat_fs_stat(native, &is_dir, &size, &mtime, &attr) < 0) {
-                mcp_err_set(err, "NOT_FOUND", "path not found", 0, "not_applied");
-                return -1;
-            }
+            if (stat_or_err(native, &is_dir, &size, &mtime, &attr, err) < 0) return -1;
             if (!is_dir) {
                 mcp_err_set(err, "INVALID_ARGUMENT", "path is not a directory", 0, "not_applied");
                 return -1;
             }
         }
-        json_get_i32(args, "limit", &limit, 0, err);
+        if (json_get_i32(args, "limit", &limit, 0, err) < 0) return -1;
         if (limit <= 0 || limit > 32) limit = 32;
-        json_get_str(args, "cursor", cursor, sizeof(cursor), 0, err);
+        if (json_get_str(args, "cursor", cursor, sizeof(cursor), 0, err) < 0) return -1;
         if (cursor[0]) {
             const char *p = cursor;
             uint32_t idx = 0, cgen = 0, gen = 0;
             uint64_t fb = 0, tb = 0;
-            int wr = 0, saw_gen = 0;
+            int wr = 0;
             if (*p < '0' || *p > '9') {
                 mcp_err_set(err, "INVALID_ARGUMENT", "directory cursor is not a generation index", 0, "not_applied");
                 return -1;
@@ -1023,11 +1109,31 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
                     return -1;
                 }
                 cgen = cgen * 10u + digit;
-                saw_gen = 1;
             }
-            if (*p || !saw_gen) {
-                mcp_err_set(err, "INVALID_ARGUMENT", "directory cursor has trailing characters", 0, "not_applied");
+            if (*p != ':') {
+                mcp_err_set(err, "INVALID_ARGUMENT", "directory cursor must include the path tag", 0, "not_applied");
                 return -1;
+            }
+            p++;
+            {
+                char tag[9];
+                int ti;
+                fs_list_path_tag(volume, logical, tag);
+                for (ti = 0; ti < 8; ti++) {
+                    char c = p[ti];
+                    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+                        mcp_err_set(err, "INVALID_ARGUMENT", "directory cursor path tag is invalid", 0, "not_applied");
+                        return -1;
+                    }
+                    if (c != tag[ti]) {
+                        mcp_err_set(err, "CONFLICT", "directory cursor does not match this path", 0, "not_applied");
+                        return -1;
+                    }
+                }
+                if (p[8]) {
+                    mcp_err_set(err, "INVALID_ARGUMENT", "directory cursor has trailing characters", 0, "not_applied");
+                    return -1;
+                }
             }
             plat_fs_space(volume, &fb, &tb, &wr, &gen);
             if (cgen != gen) {
@@ -1068,8 +1174,8 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
                     while (nm[ni] && cn + 1 < (int)sizeof(child)) child[cn++] = nm[ni++];
                 }
                 child[cn] = 0;
-                if (cn > 127) {
-                    /* Keep emitting other entries; omit etag when the join does not fit. */
+                if (cn > 127 || (int)strlen(nm) >= MCP_PATH_MAX) {
+                    /* Keep emitting other entries; omit etag when the join cannot be addressed. */
                     mcp_puts(r, "{\"name\":");
                     mcp_put_json_str(r, nm);
                     mcp_puts(r, ",\"type\":");
@@ -1084,11 +1190,21 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
                 }
                 {
                     int sd = 0;
-                    uint32_t ss = 0, sm = 0, sa = 0;
-                    if (plat_fs_stat(child, &sd, &ss, &sm, &sa) == 0) {
-                        is_dir = sd;
-                        size = ss;
-                        mtime = sm;
+                    uint32_t ss = 0;
+                    {
+                        int src = plat_fs_probe(child, &sd, &ss);
+                        if (src == 0) {
+                            is_dir = sd;
+                            size = ss;
+                        } else if (src == -2) {
+                            mcp_puts(r, "{\"name\":");
+                            mcp_put_json_str(r, nm);
+                            mcp_puts(r, ",\"type\":\"file\",\"size\":null,\"mtime\":");
+                            if (mtime) mcp_put_u32(r, mtime); else mcp_puts(r, "null");
+                            mcp_puts(r, ",\"etag\":null,\"reason\":\"file exceeds 32-bit size\"}");
+                            emitted++;
+                            continue;
+                        }
                     }
                 }
                 etag_of_file(child, size, mtime, is_dir, etag, sizeof(etag));
@@ -1117,6 +1233,12 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
                 mcp_put_i32(&co, start + emitted);
                 mcp_putc(&co, ':');
                 mcp_put_u32(&co, gen);
+                mcp_putc(&co, ':');
+                {
+                    char tag[9];
+                    fs_list_path_tag(volume, logical, tag);
+                    mcp_puts(&co, tag);
+                }
                 mcp_put_json_str(r, cbuf);
             } else mcp_puts(r, "null");
             mcp_putc(r, '}');
@@ -1129,10 +1251,7 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         uint32_t size = 0, mtime = 0, attr = 0;
         char etag[48];
         if (resolve(args, "volume", "path", volume, logical, native, 0, err) < 0) return -1;
-        if (plat_fs_stat(native, &is_dir, &size, &mtime, &attr) < 0) {
-            mcp_err_set(err, "NOT_FOUND", "path not found", 0, "not_applied");
-            return -1;
-        }
+        if (stat_or_err(native, &is_dir, &size, &mtime, &attr, err) < 0) return -1;
         etag_of_file(native, size, mtime, is_dir, etag, sizeof(etag));
         mcp_write_ok_prefix(r);
         mcp_puts(r, "{\"identity\":");
@@ -1156,7 +1275,7 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         if (resolve(args, "volume", "path", volume, logical, native, 1, err) < 0) return -1;
         if (refuse_if_recording(err) < 0) return -1;
         if (need_space(volume, 4096, err) < 0) return -1;
-        json_get_bool(args, "parents", &parents, 0, 0, err);
+        if (json_get_bool(args, "parents", &parents, 0, 0, err) < 0) return -1;
         {
             char made[8][120];
             int made_n = 0;
@@ -1226,13 +1345,20 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         int exclusive = 1;
         if (resolve(args, "volume", "path", volume, logical, native, 1, err) < 0) return -1;
         if (refuse_if_recording(err) < 0) return -1;
-        json_get_bool(args, "exclusive", &exclusive, 0, 1, err);
+        if (json_get_bool(args, "exclusive", &exclusive, 0, 1, err) < 0) return -1;
         if (plat_fs_exists(native)) {
             int is_dir = 0;
             uint32_t size = 0, mt = 0, at = 0;
-            if (plat_fs_stat(native, &is_dir, &size, &mt, &at) < 0 || is_dir) {
-                mcp_err_set(err, "INVALID_ARGUMENT", "path is a directory", 0, "not_applied");
-                return -1;
+            {
+                int src = plat_fs_stat(native, &is_dir, &size, &mt, &at);
+                if (src == -2) {
+                    mcp_err_set(err, "OUT_OF_RANGE", "file exceeds 32-bit size", 0, "not_applied");
+                    return -1;
+                }
+                if (src < 0 || is_dir) {
+                    mcp_err_set(err, "INVALID_ARGUMENT", "path is a directory", 0, "not_applied");
+                    return -1;
+                }
             }
             if (exclusive) {
                 mcp_err_set(err, "CONFLICT", "file exists", 0, "not_applied");
@@ -1263,19 +1389,18 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
     if (strcmp(name, "fs_read") == 0) {
         uint64_t offset = 0;
         uint32_t length = 256;
+        uint32_t requested = 256;
         uint32_t size = 0, mtime = 0, attr = 0, got = 0;
         int is_dir = 0;
         uint8_t buf[257];
         char expected[129];
         if (resolve(args, "volume", "path", volume, logical, native, 0, err) < 0) return -1;
         if (parse_u64s(args, "offset", &offset, 0, err) < 0) return -1;
-        json_get_u32(args, "length", &length, 0, err);
+        if (json_get_u32(args, "length", &length, 0, err) < 0) return -1;
+        requested = length;
         if (json_get_str(args, "expected_etag", expected, sizeof(expected), 0, err) < 0) return -1;
         if (check_etag(native, expected, err) < 0) return -1;
-        if (plat_fs_stat(native, &is_dir, &size, &mtime, &attr) < 0) {
-            mcp_err_set(err, "NOT_FOUND", "path not found", 0, "not_applied");
-            return -1;
-        }
+        if (stat_or_err(native, &is_dir, &size, &mtime, &attr, err) < 0) return -1;
         if (is_dir) {
             mcp_err_set(err, "INVALID_ARGUMENT", "path is a directory", 0, "not_applied");
             return -1;
@@ -1322,13 +1447,13 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
              * read path (host profile can be read-only while the menu unlock is on). */
             strncpy(h->path, native, sizeof(h->path) - 1);
             h->size = size;
+            h->mtime = mtime;
+            h->etag_checked = 1;
             h->offset = (uint32_t)offset;
             h->stage_path[0] = 0;
             strncpy(h->expected_etag, etag, sizeof(h->expected_etag) - 1);
             h->expected_etag[sizeof(h->expected_etag) - 1] = 0;
-            h->etag_checked = 1;
             h->etag_seq = mcp_mutation_seq;
-            if (got <= 128) h->closed = 1;
             mcp_puts(r, ",\"object_id\":");
             put_handle_id(r, "obj-", h);
             mcp_puts(r, ",\"bulk_handle\":");
@@ -1350,6 +1475,9 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
             mcp_puts(r, ",\"hex\":");
             mcp_put_hex(r, buf, (int)got);
         }
+        mcp_puts(r, ",\"returned\":");
+        mcp_put_u32(r, got);
+        if (requested > 256) mcp_puts(r, ",\"truncated\":true");
         if (got <= 128) {
             mcp_handle *done = NULL;
             int hi;
@@ -1378,7 +1506,7 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
             return -1;
         }
         if (need_space(volume, size + 4096u, err) < 0) return -1;
-        json_get_str(args, "sha256", sha, sizeof(sha), 0, err);
+        if (json_get_str(args, "sha256", sha, sizeof(sha), 0, err) < 0) return -1;
         if (json_get_str(args, "expected_etag", expected, sizeof(expected), 0, err) < 0) return -1;
         if (strcmp(mode, "create") && strcmp(mode, "replace") && strcmp(mode, "append") && strcmp(mode, "patch")) {
             mcp_err_set(err, "INVALID_ARGUMENT", "unknown write mode", 0, "not_applied");
@@ -1566,7 +1694,7 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         int space_writable = 0, have_free_before = 0, have_free_after = 0, free_ok = 0;
         uint32_t space_gen = 0;
         if (json_get_str(args, "upload_id", id, sizeof(id), 1, err) < 0) return -1;
-        json_get_str(args, "sha256", sha, sizeof(sha), 0, err);
+        if (json_get_str(args, "sha256", sha, sizeof(sha), 0, err) < 0) return -1;
         h = mcp_handle_find_str(id);
         if (!h || h->kind != 2) {
             mcp_err_set(err, "STALE_HANDLE", "upload not found", 0, "not_applied");
@@ -1598,8 +1726,10 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         {
             int was_dir = 0;
             uint32_t mt = 0, at = 0;
-            if (plat_fs_stat(h->path, &was_dir, &prior_size, &mt, &at) < 0 || was_dir) prior_size = 0;
-            if (plat_fs_stat(h->stage_path, &was_dir, &staged_size, &mt, &at) < 0 || was_dir) staged_size = 0;
+            if (plat_fs_exists(h->path) && stat_or_err(h->path, &was_dir, &prior_size, &mt, &at, err) < 0) return -1;
+            if (was_dir) prior_size = 0;
+            if (stat_or_err(h->stage_path, &was_dir, &staged_size, &mt, &at, err) < 0) return -1;
+            if (was_dir) staged_size = 0;
             have_free_before = plat_fs_space(h->volume, &free_before, &space_total, &space_writable, &space_gen) == 0;
         }
         if (strcmp(h->mode, "append") == 0 && plat_fs_exists(h->path)) {
@@ -1607,7 +1737,7 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
             int isd = 0;
             char combined[176];
             int cn = 0;
-            plat_fs_stat(h->path, &isd, &oldsz, &mt, &at);
+            if (stat_or_err(h->path, &isd, &oldsz, &mt, &at, err) < 0) return -1;
             (void)cn;
             if (isd) {
                 mcp_err_set(err, "INVALID_ARGUMENT", "append target is a directory", 0, "not_applied");
@@ -1633,10 +1763,7 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
             char combined[176];
             int cn = 0;
             (void)cn;
-            if (plat_fs_stat(h->path, &isd, &oldsz, &mt, &at) < 0) {
-                mcp_err_set(err, "NOT_FOUND", "patch target missing", 0, "not_applied");
-                return -1;
-            }
+            if (stat_or_err(h->path, &isd, &oldsz, &mt, &at, err) < 0) return -1;
             if (isd) {
                 mcp_err_set(err, "INVALID_ARGUMENT", "patch target is a directory", 0, "not_applied");
                 return -1;
@@ -1705,7 +1832,7 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
             saved_path[sizeof(saved_path) - 1] = 0;
             saved_vol[sizeof(saved_vol) - 1] = 0;
             mcp_handle_release(h);
-            if (plat_fs_stat(saved_path, &isd, &final_size, &mt, &at) < 0 || isd) final_size = 0;
+            if (plat_fs_stat(saved_path, &isd, &final_size, &mt, &at) != 0 || isd) final_size = 0;
             have_free_after = plat_fs_space(saved_vol, &free_after, &space_total, &space_writable, &space_gen) == 0;
             if (have_free_before && have_free_after &&
                 free_after + final_size == free_before + prior_size + staged_size) free_ok = 1;
@@ -1750,7 +1877,10 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
             vol[0] = 0;
             strncpy(vol, h->volume, sizeof(vol) - 1);
             vol[sizeof(vol) - 1] = 0;
-            if (plat_fs_stat(h->stage_path, &isd, &staged, &mt, &at) < 0 || isd) staged = 0;
+            {
+                int src = plat_fs_stat(h->stage_path, &isd, &staged, &mt, &at);
+                if (src == -2 || src < 0 || isd) staged = 0;
+            }
             have_before = plat_fs_space(vol, &free_before, &total, &writable, &gen) == 0;
             mcp_handle_release(h);
             have_after = plat_fs_space(vol, &free_after, &total, &writable, &gen) == 0;
@@ -1780,15 +1910,16 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         if (refuse_if_recording(err) < 0) return -1;
         if (parse_u64s(args, "size", &size, 1, err) < 0) return -1;
         if (json_get_str(args, "expected_etag", expected, sizeof(expected), 1, err) < 0) return -1;
+        if (!expected[0]) {
+            mcp_err_set(err, "INVALID_ARGUMENT", "expected_etag is required", 0, "not_applied");
+            return -1;
+        }
         if (check_etag(native, expected, err) < 0) return -1;
         if (size > MCP_STAGE_MAX) {
             mcp_err_set(err, "QUOTA_EXCEEDED", "truncate size exceeds limit", 0, "not_applied");
             return -1;
         }
-        if (plat_fs_stat(native, &isd, &oldsz, &mt, &at) < 0) {
-            mcp_err_set(err, "NOT_FOUND", "file not found", 0, "not_applied");
-            return -1;
-        }
+        if (stat_or_err(native, &isd, &oldsz, &mt, &at, err) < 0) return -1;
         if (isd) {
             mcp_err_set(err, "INVALID_ARGUMENT", "truncate target is a directory", 0, "not_applied");
             return -1;
@@ -1846,8 +1977,12 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         if (resolve(args, "volume", "path", volume, logical, native, 1, err) < 0) return -1;
         if (refuse_if_recording(err) < 0) return -1;
         if (json_get_str(args, "new_path", newp, sizeof(newp), 1, err) < 0) return -1;
-        json_get_bool(args, "overwrite", &overwrite, 0, 0, err);
+        if (json_get_bool(args, "overwrite", &overwrite, 0, 0, err) < 0) return -1;
         if (json_get_str(args, "expected_etag", expected, sizeof(expected), 1, err) < 0) return -1;
+        if (!expected[0]) {
+            mcp_err_set(err, "INVALID_ARGUMENT", "expected_etag is required", 0, "not_applied");
+            return -1;
+        }
         if (mcp_path_normalize(volume, newp, newp, MCP_PATH_MAX, err) < 0) return -1;
         if (mcp_path_protected(newp)) {
             mcp_err_set(err, "PERMISSION_DENIED", "protected path", 0, "not_applied");
@@ -1864,9 +1999,12 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
             uint32_t src_size = 0, replaced = 0, mt = 0, at = 0, gen = 0;
             uint64_t free_before = 0, free_after = 0, total = 0;
             int writable = 0, have_before, have_after, free_ok = 0;
-            if (plat_fs_stat(native, &src_dir, &src_size, &mt, &at) < 0 || src_dir) src_size = 0;
-            if (overwrite && plat_fs_exists(newn) &&
-                (plat_fs_stat(newn, &dst_dir, &replaced, &mt, &at) < 0 || dst_dir)) replaced = 0;
+            if (stat_or_err(native, &src_dir, &src_size, &mt, &at, err) < 0) return -1;
+            if (src_dir) src_size = 0;
+            if (overwrite && plat_fs_exists(newn)) {
+                if (stat_or_err(newn, &dst_dir, &replaced, &mt, &at, err) < 0) return -1;
+                if (dst_dir) replaced = 0;
+            }
             have_before = plat_fs_space(volume, &free_before, &total, &writable, &gen) == 0;
             if (overwrite && plat_fs_exists(newn)) {
                 char bak[176];
@@ -1908,7 +2046,7 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         if (resolve(args, "src_volume", "src_path", sv, sp, sn, 0, err) < 0) return -1;
         if (resolve(args, "dst_volume", "dst_path", dv, dp, dn, 1, err) < 0) return -1;
         if (refuse_if_recording(err) < 0) return -1;
-        json_get_bool(args, "overwrite", &overwrite, 0, 0, err);
+        if (json_get_bool(args, "overwrite", &overwrite, 0, 0, err) < 0) return -1;
         if (!overwrite && plat_fs_exists(dn)) {
             mcp_err_set(err, "CONFLICT", "destination exists", 0, "not_applied");
             return -1;
@@ -1916,8 +2054,12 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         {
             int is_dir = 0;
             uint32_t size = 0, mt = 0, at = 0;
-            if (plat_fs_stat(sn, &is_dir, &size, &mt, &at) == 0 && !is_dir &&
-                need_space(dv, (uint64_t)size + 4096u, err) < 0) return -1;
+            int src = plat_fs_stat(sn, &is_dir, &size, &mt, &at);
+            if (src == -2) {
+                mcp_err_set(err, "OUT_OF_RANGE", "file exceeds 32-bit size", 0, "not_applied");
+                return -1;
+            }
+            if (src == 0 && !is_dir && need_space(dv, (uint64_t)size + 4096u, err) < 0) return -1;
         }
         if (overwrite && plat_fs_exists(dn)) {
             char bak[176];
@@ -1926,8 +2068,10 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
             uint32_t size = 0, oldsz = 0, mt = 0, at = 0, gen = 0;
             uint64_t free_before = 0, free_after = 0, total = 0;
             int writable = 0, have_before, have_after, free_ok = 0;
-            if (plat_fs_stat(sn, &is_dir, &size, &mt, &at) < 0 || is_dir) size = 0;
-            if (plat_fs_stat(dn, &dst_dir, &oldsz, &mt, &at) < 0 || dst_dir) oldsz = 0;
+            if (stat_or_err(sn, &is_dir, &size, &mt, &at, err) < 0) return -1;
+            if (is_dir) size = 0;
+            if (stat_or_err(dn, &dst_dir, &oldsz, &mt, &at, err) < 0) return -1;
+            if (dst_dir) oldsz = 0;
             have_before = plat_fs_space(dv, &free_before, &total, &writable, &gen) == 0;
             if (preserve_dest(dn, bak, (int)sizeof(bak), jpath, (int)sizeof(jpath), err) < 0) return -1;
             if (preserved_interrupted(err) < 0) return -1;
@@ -1960,7 +2104,8 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
             uint32_t size = 0, mt = 0, at = 0, gen = 0;
             uint64_t free_before = 0, free_after = 0, total = 0;
             int writable = 0, have_before, have_after, free_ok = 0;
-            if (plat_fs_stat(sn, &is_dir, &size, &mt, &at) < 0 || is_dir) size = 0;
+            if (stat_or_err(sn, &is_dir, &size, &mt, &at, err) < 0) return -1;
+            if (is_dir) size = 0;
             have_before = plat_fs_space(dv, &free_before, &total, &writable, &gen) == 0;
             if (plat_fs_copy(sn, dn) < 0) {
                 mcp_err_set(err, "IO_ERROR", "copy failed", 0, "unknown");
@@ -1998,8 +2143,12 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         if (resolve(args, "src_volume", "src_path", sv, sp, sn, 1, err) < 0) return -1;
         if (resolve(args, "dst_volume", "dst_path", dv, dp, dn, 1, err) < 0) return -1;
         if (refuse_if_recording(err) < 0) return -1;
-        json_get_bool(args, "overwrite", &overwrite, 0, 0, err);
+        if (json_get_bool(args, "overwrite", &overwrite, 0, 0, err) < 0) return -1;
         if (json_get_str(args, "expected_etag", expected, sizeof(expected), 1, err) < 0) return -1;
+        if (!expected[0]) {
+            mcp_err_set(err, "INVALID_ARGUMENT", "expected_etag is required", 0, "not_applied");
+            return -1;
+        }
         if (check_etag(sn, expected, err) < 0) return -1;
         if (!overwrite && plat_fs_exists(dn)) {
             mcp_err_set(err, "CONFLICT", "destination exists", 0, "not_applied");
@@ -2008,8 +2157,12 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         if (strcmp(sv, dv) != 0) {
             int is_dir = 0;
             uint32_t size = 0, mt = 0, at = 0;
-            if (plat_fs_stat(sn, &is_dir, &size, &mt, &at) == 0 && !is_dir &&
-                need_space(dv, (uint64_t)size + 4096u, err) < 0) return -1;
+            int src = plat_fs_stat(sn, &is_dir, &size, &mt, &at);
+            if (src == -2) {
+                mcp_err_set(err, "OUT_OF_RANGE", "file exceeds 32-bit size", 0, "not_applied");
+                return -1;
+            }
+            if (src == 0 && !is_dir && need_space(dv, (uint64_t)size + 4096u, err) < 0) return -1;
         }
         int same_volume = strcmp(sv, dv) == 0;
         int src_dir = 0;
@@ -2018,8 +2171,12 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         int move_writable = 0, have_src_before = 0, have_dst_before = 0, have_src_after = 0, have_dst_after = 0, move_free_ok = 1;
         uint32_t replaced = 0;
         int dst_dir = 0;
-        if (plat_fs_stat(sn, &src_dir, &move_size, &move_mt, &move_at) < 0 || src_dir) move_size = 0;
-        if (overwrite && plat_fs_exists(dn) && (plat_fs_stat(dn, &dst_dir, &replaced, &move_mt, &move_at) < 0 || dst_dir)) replaced = 0;
+        if (stat_or_err(sn, &src_dir, &move_size, &move_mt, &move_at, err) < 0) return -1;
+        if (src_dir) move_size = 0;
+        if (overwrite && plat_fs_exists(dn)) {
+            if (stat_or_err(dn, &dst_dir, &replaced, &move_mt, &move_at, err) < 0) return -1;
+            if (dst_dir) replaced = 0;
+        }
         have_src_before = plat_fs_space(sv, &src_before, &move_total, &move_writable, &move_gen) == 0;
         if (same_volume) {
             dst_before = src_before;
@@ -2048,6 +2205,11 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
             if (had_dst) {
                 if (preserve_dest(dn, bak, (int)sizeof(bak), jpath, (int)sizeof(jpath), err) < 0) return -1;
                 if (preserved_interrupted(err) < 0) return -1;
+            }
+            {
+                int src_dir = 0;
+                uint32_t src_sz = 0, src_mt = 0, src_at = 0;
+                if (stat_or_err(sn, &src_dir, &src_sz, &src_mt, &src_at, err) < 0) return -1;
             }
             if (plat_fs_copy(sn, dn) < 0) {
                 if (had_dst) return release_preserved(dn, bak, jpath, 1, err, "cross-volume copy failed", "partially_applied");
@@ -2110,20 +2272,21 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         uint32_t size = 0, mt = 0, at = 0;
         if (resolve(args, "volume", "path", volume, logical, native, 1, err) < 0) return -1;
         if (refuse_if_recording(err) < 0) return -1;
-        json_get_bool(args, "recursive", &recursive, 0, 0, err);
+        if (json_get_bool(args, "recursive", &recursive, 0, 0, err) < 0) return -1;
         if (json_get_str(args, "expected_etag", expected, sizeof(expected), 1, err) < 0) return -1;
-        if (check_etag(native, expected, err) < 0) return -1;
-        if (plat_fs_stat(native, &is_dir, &size, &mt, &at) < 0) {
-            mcp_err_set(err, "NOT_FOUND", "path not found", 0, "not_applied");
+        if (!expected[0]) {
+            mcp_err_set(err, "INVALID_ARGUMENT", "expected_etag is required", 0, "not_applied");
             return -1;
         }
+        if (check_etag(native, expected, err) < 0) return -1;
+        if (stat_or_err(native, &is_dir, &size, &mt, &at, err) < 0) return -1;
         if (mcp_capture_busy) {
             mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "filesystem mutation refused while capture is active", 0, "not_applied");
             return -1;
         }
         if (is_dir && recursive) {
             int confirm = 0;
-            json_get_bool(args, "confirm_plan", &confirm, 0, 0, err);
+            if (json_get_bool(args, "confirm_plan", &confirm, 0, 0, err) < 0) return -1;
             if (confirm) {
                 char steps[MCP_DEL_STEPS][176];
                 int nsteps = 0, files = 0, i;
@@ -2250,7 +2413,7 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         char alg[16], expected[129], hex[65], job[MCP_ID_MAX];
         uint32_t size = 0;
         if (resolve(args, "volume", "path", volume, logical, native, 0, err) < 0) return -1;
-        json_get_str(args, "algorithm", alg, sizeof(alg), 1, err);
+        if (json_get_str(args, "algorithm", alg, sizeof(alg), 1, err) < 0) return -1;
         if (json_get_str(args, "expected_etag", expected, sizeof(expected), 0, err) < 0) return -1;
         if (check_etag(native, expected, err) < 0) return -1;
         if (hash_file(native, hex, &size, err) < 0) return -1;

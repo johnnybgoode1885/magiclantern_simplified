@@ -28,16 +28,25 @@ def obj(props, required=None, extra=None):
 
 S = {"type": "string", "maxLength": 128}
 S256 = {"type": "string", "maxLength": 256}
-PATH = {"type": "string", "maxLength": 120}
+PATH = {"type": "string", "maxLength": 127}
 VOL = {"type": "string", "enum": ["sd", "cf"]}
 U32 = {"type": "integer", "minimum": 0, "maximum": 4294967295}
 I32 = {"type": "integer", "minimum": -2147483648, "maximum": 2147483647}
 BOOL = {"type": "boolean"}
-CUR = {"type": "string", "maxLength": 32}
+CUR = {"type": "string", "maxLength": 31}
 LIM = {"type": "integer", "minimum": 1, "maximum": 32}
-ID = {"type": "string", "maxLength": 64}
+ID = {"type": "string", "maxLength": 39}
+AID = {"type": "string", "maxLength": 64}
 U64S = {"type": "string", "maxLength": 20, "pattern": "^[0-9]+$"}
+READLEN = {"type": "integer", "minimum": 0, "maximum": 256}
+CANONKEY = {"type": "string", "maxLength": 31}
+MLKEY = {"type": "string", "maxLength": 47}
+SENSORID = {"type": "string", "maxLength": 31}
+MODID = {"type": "string", "maxLength": 15}
 KEYS = {"type": "array", "items": S, "maxItems": 16, "minItems": 1}
+CANONKEYS = {"type": "array", "items": CANONKEY, "maxItems": 16, "minItems": 1}
+MLKEYS = {"type": "array", "items": MLKEY, "maxItems": 16, "minItems": 1}
+SENSORIDS = {"type": "array", "items": SENSORID, "maxItems": 16, "minItems": 1}
 
 TOOLS = []
 
@@ -67,7 +76,7 @@ add("camera_info", "Return model, serial if available, Canon firmware, ML build,
 add("camera_capabilities", "Page capabilities with maturity, availability, backend and prerequisite.", obj({"cursor": CUR, "limit": LIM}), "R", 0, idempotent=True)
 add("camera_state", "Return state dimensions, effective modes, revision, active jobs and sampled telemetry summary.", obj({}), "R", 0, idempotent=True)
 add("job_get", "Return job status, progress, result or error, and timestamps.", obj({"job_id": ID}, ["job_id"]), "R", 0, idempotent=True)
-add("job_list", "Page job records.", obj({"cursor": CUR, "limit": LIM, "state": S}), "R", 0, idempotent=True)
+add("job_list", "Page job records.", obj({"cursor": CUR, "limit": LIM, "state": {"type": "string", "maxLength": 31}}), "R", 0, idempotent=True)
 add("job_cancel", "Request cooperative cancellation of a job.", obj({"job_id": ID}, ["job_id"]), "W", 1)
 add("events_poll", "Return bounded events, next cursor and overflow flag.", obj({"cursor": CUR, "limit": LIM}), "R", 0, idempotent=True)
 add("device_lease_release", "Release an owned lease and report remaining active jobs.", obj({"lease_id": ID}, ["lease_id"]), "W", 1)
@@ -77,7 +86,7 @@ add("fs_list", "List directory entries with name, type, size, mtime, etag and ne
 add("fs_stat", "Return identity, size, type, mtime, attributes and etag.", obj({"volume": VOL, "path": PATH}, ["volume", "path"]), "R", 0, idempotent=True)
 add("fs_mkdir", "Create a directory. parents creates missing parents.", obj({"volume": VOL, "path": PATH, "parents": BOOL}, ["volume", "path"]), "W", 1)
 add("fs_create", "Create an empty file. exclusive defaults to true; no implicit overwrite.", obj({"volume": VOL, "path": PATH, "exclusive": BOOL}, ["volume", "path"]), "W", 1)
-add("fs_read", "Read a small text payload or return a binary artifact handle.", obj({"volume": VOL, "path": PATH, "offset": U64S, "length": U32, "expected_etag": S}, ["volume", "path"]), "R", 0, idempotent=True)
+add("fs_read", "Read a small text payload or return a binary artifact handle.", obj({"volume": VOL, "path": PATH, "offset": U64S, "length": READLEN, "expected_etag": S}, ["volume", "path"]), "R", 0, idempotent=True)
 add("fs_write_begin", "Begin a staged upload. Modes: create, replace, append, patch.", obj({
     "volume": VOL, "path": PATH,
     "mode": {"type": "string", "enum": ["create", "replace", "append", "patch"]},
@@ -96,18 +105,18 @@ add("fs_delete", "Delete a file or empty directory. Recursive delete requires co
 add("fs_hash", "Compute SHA-256 of a file.", obj({"volume": VOL, "path": PATH, "algorithm": {"type": "string", "enum": ["sha256"]}, "expected_etag": S}, ["volume", "path", "algorithm"]), "R", 0, idempotent=True)
 add("fs_transfer_close", "Close a read handle and release resources.", obj({"object_id": ID}, ["object_id"]), "R", 0, readonly=True, idempotent=True)
 
-add("canon_settings_list", "Page Canon setting descriptors with type, legal values, unit and availability.", obj({"group": S, "cursor": CUR, "limit": LIM}), "R", 0, idempotent=True)
-add("canon_settings_get", "Read effective values for logical setting keys.", obj({"keys": KEYS}, ["keys"]), "R", 0, idempotent=True)
-add("canon_settings_set", "Set one logical Canon setting and read back the effective value.", obj({"key": S, "value": {}, "expected_revision": I32}, ["key", "value"]), "W", 1)
+add("canon_settings_list", "Page Canon setting descriptors with type, legal values, unit and availability.", obj({"group": {"type": "string", "maxLength": 31}, "cursor": CUR, "limit": LIM}), "R", 0, idempotent=True)
+add("canon_settings_get", "Read effective values for logical setting keys.", obj({"keys": CANONKEYS}, ["keys"]), "R", 0, idempotent=True)
+add("canon_settings_set", "Set one logical Canon setting and read back the effective value.", obj({"key": CANONKEY, "value": {}, "expected_revision": I32}, ["key", "value"]), "W", 1)
 add("canon_settings_set_many", "Apply a batch of setting changes with optional dry run and rollback policy.", obj({
-    "changes": {"type": "array", "maxItems": 16, "items": obj({"key": S, "value": {}}, ["key", "value"])},
+    "changes": {"type": "array", "maxItems": 16, "items": obj({"key": CANONKEY, "value": {}}, ["key", "value"])},
     "policy": {"type": "string", "enum": ["best_effort", "rollback_on_failure"]},
     "dry_run": BOOL,
 }, ["changes", "policy"]), "W", 1)
-add("canon_settings_reset", "Reset supported known defaults. Does not factory-reset the camera.", obj({"keys": KEYS, "dry_run": BOOL}, ["keys"]), "D", 2)
+add("canon_settings_reset", "Reset supported known defaults. Does not factory-reset the camera.", obj({"keys": CANONKEYS, "dry_run": BOOL}, ["keys"]), "D", 2)
 add("camera_mode_get", "Return photo/video mode, exposure dial, physical selector and remote override if known.", obj({}), "R", 0, idempotent=True)
 add("camera_mode_set", "Request photo/video mode; verify actual mode and report physical selector conflicts. Returns a job.", obj({"mode": {"type": "string", "enum": ["photo", "video"]}}, ["mode"]), "W", 1, idempotent=True)
-add("camera_exposure_mode_set", "Request an exposure mode from the advertised subset. Returns a job.", obj({"mode": {"type": "string", "enum": ["P", "Tv", "Av", "M", "B", "C1", "C2", "C3", "auto"]}}, ["mode"]), "W", 1)
+add("camera_exposure_mode_set", "Request an exposure mode from the advertised subset. Returns a job.", obj({"mode": {"type": "string", "enum": ["P", "Tv", "Av", "M", "B"]}}, ["mode"]), "W", 1)
 
 add("photo_capture", "Capture one photo. Distinguishes shutter accepted, exposure complete and file finalized.", obj({"destination": {"type": "string", "enum": ["card", "host", "both"]}, "autofocus": BOOL, "timeout_ms": U32}), "W", 1)
 add("photo_burst", "Capture a bounded burst on the camera.", obj({"count": {"type": "integer", "minimum": 1, "maximum": 9}, "interval_ms": U32, "autofocus": BOOL}, ["count"]), "W", 1)
@@ -126,7 +135,7 @@ add("lens_stabilizer_set", "Set lens image stabilizer when a validated setter ex
 add("focus_autofocus", "Run autofocus and report confirmed or unknown result.", obj({"region": obj({"x": I32, "y": I32, "w": I32, "h": I32}), "timeout_ms": U32}), "W", 1)
 add("focus_drive", "Drive manual focus by relative steps. Absolute distance is not assumed.", obj({"direction": {"type": "string", "enum": ["near", "far"]}, "steps": {"type": "integer", "minimum": 1, "maximum": 100}, "step_size": U32}, ["direction", "steps"]), "W", 1)
 add("video_formats", "List validated format combinations for Canon or ML RAW backends.", obj({"backend": {"type": "string", "enum": ["canon", "ml_raw"]}}), "R", 0, idempotent=True)
-add("video_start", "Start recording after preflight. Success requires confirmed recording state.", obj({"backend": {"type": "string", "enum": ["canon", "ml_raw"]}, "format_id": S, "max_duration_s": U32, "destination": S}, ["backend"]), "W", 1)
+add("video_start", "Start recording after preflight. Success requires confirmed recording state.", obj({"backend": {"type": "string", "enum": ["canon", "ml_raw"]}, "format_id": {"type": "string", "maxLength": 31}, "max_duration_s": U32, "destination": {"type": "string", "maxLength": 31}}, ["backend"]), "W", 1)
 add("video_status", "Return recording state, elapsed time, frames, bytes and warnings.", obj({"recording_id": ID}), "R", 0, idempotent=True)
 add("video_stop", "Stop recording. Success requires recording ended and files closed.", obj({"recording_id": ID}, ["recording_id"]), "W", 1)
 
@@ -140,10 +149,10 @@ add("liveview_stream_close", "Release a preview lease and restore only owned Liv
 add("raw_snapshot", "Capture an immutable RAW snapshot when buffer lifetime is verified.", obj({"source": {"type": "string", "enum": ["photo_raw", "liveview_raw"]}, "expected_capture_id": ID}, ["source"]), "X", 4)
 
 add("ram_info", "Return allocator statistics if verified, budget and allocation count.", obj({}), "R", 0, idempotent=True)
-add("ram_alloc", "Allocate an owned memory object. Zero initialization is mandatory in normal mode.", obj({"size": U32, "alignment": U32, "zero": BOOL, "label": S}, ["size"]), "X", 4)
+add("ram_alloc", "Allocate an owned memory object. Zero initialization is mandatory in normal mode.", obj({"size": U32, "alignment": U32, "zero": BOOL, "label": {"type": "string", "maxLength": 23}}, ["size"]), "X", 4)
 add("ram_list", "List owned memory objects and generation.", obj({"cursor": CUR, "limit": LIM}), "X", 4, readonly=True)
 add("ram_read", "Read bytes from an owned object.", obj({"object_id": ID, "offset": U32, "length": U32}, ["object_id", "offset", "length"]), "X", 4, readonly=True)
-add("ram_write_begin", "Begin a staged write into an owned object.", obj({"object_id": ID, "offset": U32, "length": U32, "expected_digest": S}, ["object_id", "offset", "length"]), "X", 4)
+add("ram_write_begin", "Begin a staged write into an owned object.", obj({"object_id": ID, "offset": U32, "length": U32, "expected_digest": {"type": "string", "maxLength": 64}}, ["object_id", "offset", "length"]), "X", 4)
 add("ram_write_commit", "Commit a staged owned-memory write after hash and generation checks.", obj({"upload_id": ID, "sha256": {"type": "string", "maxLength": 64}}, ["upload_id", "sha256"]), "X", 4)
 add("ram_write_abort", "Discard staged owned-memory bytes.", obj({"upload_id": ID}, ["upload_id"]), "X", 4)
 add("ram_resize", "Resize an owned object by replacement, preserving the prefix.", obj({"object_id": ID, "new_size": U32, "zero_extend": BOOL}, ["object_id", "new_size"]), "X", 4)
@@ -151,7 +160,7 @@ add("ram_zero", "Clear a range of an owned object.", obj({"object_id": ID, "offs
 add("ram_free", "Free an owned object after dependent handles close.", obj({"object_id": ID}, ["object_id"]), "X", 4)
 add("ram_regions", "List verified existing RAM regions and allowed access.", obj({"cursor": CUR, "limit": LIM}), "X", 4, readonly=True)
 add("ram_region_read", "Read a snapshot from an allowlisted existing region.", obj({"region_id": ID, "offset": U32, "length": U32}, ["region_id", "offset", "length"]), "X", 4, readonly=True)
-add("ram_region_write", "Write an allowlisted existing region under maintenance unlock.", obj({"region_id": ID, "offset": U32, "artifact_id": ID, "expected_digest": S}, ["region_id", "offset", "artifact_id", "expected_digest"]), "X", 4)
+add("ram_region_write", "Write an allowlisted existing region under maintenance unlock.", obj({"region_id": ID, "offset": U32, "artifact_id": AID, "expected_digest": S}, ["region_id", "offset", "artifact_id", "expected_digest"]), "X", 4)
 add("ram_dump", "Dump allowlisted regions with per-segment checksums.", obj({"region_ids": {"type": "array", "items": ID, "maxItems": 8, "minItems": 1}, "max_bytes": U32}, ["region_ids"]), "X", 4)
 add("ram_execute", "Execute at an owned or allowlisted address when a trampoline exists.", obj({"object_id": ID, "entry_offset": U32, "arg0": U32}, ["object_id", "entry_offset"]), "X", 4)
 add("cpu_regs_read", "Read CPU registers when a debug path exists.", obj({"names": KEYS}, ["names"]), "X", 4, readonly=True)
@@ -163,27 +172,27 @@ add("sensor_regs_execute", "Trigger an allowlisted sensor command sequence.", ob
 add("sidechannel_info", "Advertise high-rate USB media backends that must not use MCP JSON for frame bytes.", obj({}), "R", 0, idempotent=True)
 
 add("sensors_list", "List sensor descriptors, units, source, sample rate and availability.", obj({"cursor": CUR, "limit": LIM}), "R", 0, idempotent=True)
-add("sensors_read", "Read samples with value, unit, time, quality and reason.", obj({"ids": KEYS, "max_age_ms": U32}, ["ids"]), "R", 0, idempotent=True)
-add("sensors_watch_open", "Open a bounded sensor watch.", obj({"ids": KEYS, "interval_ms": U32, "duration_s": U32}, ["ids", "interval_ms"]), "W", 1)
+add("sensors_read", "Read samples with value, unit, time, quality and reason.", obj({"ids": SENSORIDS, "max_age_ms": U32}, ["ids"]), "R", 0, idempotent=True)
+add("sensors_watch_open", "Open a bounded sensor watch.", obj({"ids": SENSORIDS, "interval_ms": U32, "duration_s": U32}, ["ids", "interval_ms"]), "W", 1)
 add("sensors_watch_poll", "Poll a bounded sample batch.", obj({"watch_id": ID, "cursor": CUR, "limit": LIM}, ["watch_id"]), "R", 0)
 add("sensors_watch_close", "Stop a sensor watch.", obj({"watch_id": ID}, ["watch_id"]), "W", 1)
 
-add("ml_settings_list", "List ML core or module settings.", obj({"scope": {"type": "string", "enum": ["core", "module", "all"]}, "module_id": S, "cursor": CUR, "limit": LIM}), "R", 0, idempotent=True)
-add("ml_settings_get", "Read current and persisted ML settings.", obj({"keys": KEYS}, ["keys"]), "R", 0, idempotent=True)
-add("ml_settings_set", "Set one ML setting. persist defaults to false.", obj({"key": S, "value": I32, "persist": BOOL, "expected_revision": I32}, ["key", "value"]), "W", 1)
-add("ml_settings_set_many", "Set multiple ML settings.", obj({"changes": {"type": "array", "maxItems": 16, "items": obj({"key": S, "value": I32}, ["key", "value"])}, "persist": BOOL, "dry_run": BOOL}, ["changes"]), "W", 1)
-add("ml_settings_reset", "Reset listed ML settings to defaults.", obj({"keys": KEYS, "persist": BOOL}, ["keys"]), "D", 2)
-add("ml_settings_save", "Persist ML settings and report durability.", obj({"scope": S, "module_id": S}), "W", 1)
-add("ml_settings_load", "Reload ML settings only if a safe live reload exists.", obj({"scope": S, "module_id": S}), "D", 2)
-add("ml_settings_export", "Export sanitized typed ML configuration.", obj({"scope": S, "module_id": S}), "R", 0, idempotent=True)
-add("ml_settings_import", "Validate or apply an ML configuration artifact. dry_run defaults to true.", obj({"artifact_id": ID, "dry_run": BOOL, "persist": BOOL}, ["artifact_id"]), "D", 2)
+add("ml_settings_list", "List ML core or module settings.", obj({"scope": {"type": "string", "enum": ["core", "module", "all"]}, "module_id": MODID, "cursor": CUR, "limit": LIM}), "R", 0, idempotent=True)
+add("ml_settings_get", "Read current and persisted ML settings.", obj({"keys": MLKEYS}, ["keys"]), "R", 0, idempotent=True)
+add("ml_settings_set", "Set one ML setting. persist defaults to false.", obj({"key": MLKEY, "value": I32, "persist": BOOL, "expected_revision": I32}, ["key", "value"]), "W", 1)
+add("ml_settings_set_many", "Set multiple ML settings.", obj({"changes": {"type": "array", "maxItems": 16, "items": obj({"key": MLKEY, "value": I32}, ["key", "value"])}, "persist": BOOL, "dry_run": BOOL}, ["changes"]), "W", 1)
+add("ml_settings_reset", "Reset listed ML settings to defaults.", obj({"keys": MLKEYS, "persist": BOOL}, ["keys"]), "D", 2)
+add("ml_settings_save", "Persist ML settings and report durability.", obj({"scope": {"type": "string", "maxLength": 15}, "module_id": MODID}), "W", 1)
+add("ml_settings_load", "Reload ML settings only if a safe live reload exists.", obj({"scope": {"type": "string", "maxLength": 15}, "module_id": MODID}), "D", 2)
+add("ml_settings_export", "Export sanitized typed ML configuration.", obj({"scope": {"type": "string", "maxLength": 15}, "module_id": MODID}), "R", 0, idempotent=True)
+add("ml_settings_import", "Validate or apply an ML configuration artifact. dry_run defaults to true.", obj({"artifact_id": AID, "dry_run": BOOL, "persist": BOOL}, ["artifact_id"]), "D", 2)
 
 add("ml_core_info", "Return running build, card build if readable, ABI, config schema and update status.", obj({}), "R", 0, idempotent=True)
 add("ml_modules_list", "List installed or loaded modules, ABI, dependencies and errors.", obj({"cursor": CUR, "limit": LIM}), "R", 0, idempotent=True)
-add("ml_module_enable", "Enable a module. Defaults to next boot.", obj({"module_id": S, "apply": {"type": "string", "enum": ["next_boot", "live"]}}, ["module_id"]), "M", 3)
-add("ml_module_disable", "Disable a module. Defaults to next boot.", obj({"module_id": S, "apply": {"type": "string", "enum": ["next_boot", "live"]}}, ["module_id"]), "M", 3)
-add("ml_module_remove", "Plan or remove a module. dry_run defaults to true.", obj({"module_id": S, "dry_run": BOOL}, ["module_id"]), "M", 3)
-add("ml_update_begin", "Begin staging an ML core, module or bundle update.", obj({"kind": {"type": "string", "enum": ["core", "module", "bundle"]}, "manifest": obj({})}, ["kind", "manifest"]), "M", 3)
+add("ml_module_enable", "Enable a module. Defaults to next boot.", obj({"module_id": {"type": "string", "maxLength": 15}, "apply": {"type": "string", "enum": ["next_boot", "live"]}}, ["module_id"]), "M", 3)
+add("ml_module_disable", "Disable a module. Defaults to next boot.", obj({"module_id": {"type": "string", "maxLength": 15}, "apply": {"type": "string", "enum": ["next_boot", "live"]}}, ["module_id"]), "M", 3)
+add("ml_module_remove", "Plan or remove a module. dry_run defaults to true.", obj({"module_id": {"type": "string", "maxLength": 15}, "dry_run": BOOL}, ["module_id"]), "M", 3)
+add("ml_update_begin", "Begin staging an ML core, module or bundle update.", obj({"kind": {"type": "string", "enum": ["core", "module", "bundle"]}, "manifest": obj({"total_bytes": {"type": "string", "maxLength": 20, "pattern": "^[0-9]+$"}}, ["total_bytes"])}, ["kind", "manifest"]), "M", 3)
 add("ml_update_status", "Return durable update state, received bytes and recovery flags.", obj({"update_id": ID}, ["update_id"]), "R", 0, idempotent=True)
 add("ml_update_verify", "Verify hashes, compatibility, space and power, and produce a change plan.", obj({"update_id": ID}, ["update_id"]), "M", 3)
 add("ml_update_commit", "Commit a verified update. Does not restart implicitly.", obj({"update_id": ID, "plan_digest": S}, ["update_id", "plan_digest"]), "M", 3)
@@ -203,13 +212,13 @@ add("power_shutdown", "Request graceful shutdown. Default refuses active work.",
 add("camera_restart", "Request restart. Returns PHYSICAL_ACTION_REQUIRED if no software restart primitive exists.", obj({"active_work": {"type": "string", "enum": ["refuse", "stop_and_finalize"]}}), "D", 2)
 
 add("diag_status", "Return heap, USB errors, capture and storage statistics.", obj({}), "R", 0, idempotent=True)
-add("diag_logs", "Return bounded diagnostic log records.", obj({"cursor": CUR, "limit": LIM, "level": S}), "R", 0, idempotent=True)
+add("diag_logs", "Return bounded diagnostic log records.", obj({"cursor": CUR, "limit": LIM, "level": {"type": "string", "maxLength": 15}}), "R", 0, idempotent=True)
 add("diag_tasks", "Return verified read-only task metadata.", obj({"cursor": CUR, "limit": LIM}), "X", 4, readonly=True)
 add("diag_selftest", "Run a bounded self-test suite.", obj({"suite": {"type": "string", "enum": ["protocol", "storage_scratch", "ram_owned", "read_only"]}}, ["suite"]), "W", 1)
-add("artifact_info", "Return size, hash, media type, source, expiry and local availability.", obj({"artifact_id": ID}, ["artifact_id"]), "R", 0, host=True, idempotent=True)
+add("artifact_info", "Return size, hash, media type, source, expiry and local availability.", obj({"artifact_id": AID}, ["artifact_id"]), "R", 0, host=True, idempotent=True)
 add("artifact_download", "Download a camera object into the restricted host artifact store.", obj({"object_id": ID}, ["object_id"]), "R", 0, host=True)
-add("artifact_upload", "Upload a host artifact into a camera staging upload.", obj({"artifact_id": ID, "upload_id": ID}, ["artifact_id", "upload_id"]), "W", 1, host=True)
-add("artifact_release", "Release a cached artifact. Deletes only service-owned temporary objects.", obj({"artifact_id": ID}, ["artifact_id"]), "W", 1, host=True)
+add("artifact_upload", "Upload a host artifact into a camera staging upload.", obj({"artifact_id": AID, "upload_id": ID}, ["artifact_id", "upload_id"]), "W", 1, host=True)
+add("artifact_release", "Release a cached artifact. Deletes only service-owned temporary objects.", obj({"artifact_id": AID}, ["artifact_id"]), "W", 1, host=True)
 
 RISK_N = {"R": 0, "W": 1, "D": 2, "M": 3, "X": 4}
 

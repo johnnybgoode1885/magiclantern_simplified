@@ -4,13 +4,48 @@ int mcp_svc_ml_config(const char *name, const jobject *args, mcp_out *r, mcp_err
 {
     if (strcmp(name, "ml_settings_list") == 0) {
         int i, n = plat_ml_setting_count();
+        int start = 0, emitted = 0, limit = 32, last = -1;
+        int32_t want = 32;
+        char cursor[32], scope[16], module_id[16];
+        if (json_get_str(args, "cursor", cursor, sizeof(cursor), 0, err) < 0) return -1;
+        if (json_get_str(args, "scope", scope, sizeof(scope), 0, err) < 0) return -1;
+        if (json_get_str(args, "module_id", module_id, sizeof(module_id), 0, err) < 0) return -1;
+        if (json_get_i32(args, "limit", &want, 0, err) < 0) return -1;
+        {
+            uint32_t start_u = 0;
+            if (mcp_cursor_u32(cursor, (uint32_t)n, &start_u, err) < 0) return -1;
+            start = (int)start_u;
+        }
+        if (want > 0 && want <= 32) limit = want;
+        if (module_id[0]) {
+            int mi, found = 0, mn = plat_module_count();
+            for (mi = 0; mi < mn; mi++) {
+                char nm[16];
+                int en = 0, loaded = 0;
+                plat_module_desc(mi, nm, sizeof(nm), &en, &loaded);
+                if (strcmp(nm, module_id) == 0) { found = 1; break; }
+            }
+            if (!found) {
+                mcp_err_set(err, "NOT_FOUND", "module_id not found", 0, "not_applied");
+                return -1;
+            }
+        }
         mcp_write_ok_prefix(r);
         mcp_puts(r, "{\"settings\":[");
-        for (i = 0; i < n && i < 32; i++) {
+        for (i = start; i < n && emitted < limit; i++) {
             char key[48];
-            int value = 0, defv = 0;
+            int value = 0, defv = 0, is_mod;
             plat_ml_setting_desc(i, key, sizeof(key), &value, &defv);
-            if (i) mcp_putc(r, ',');
+            is_mod = strncmp(key, "module.", 7) == 0;
+            if (scope[0] && strcmp(scope, "all") != 0) {
+                if (strcmp(scope, "module") == 0 && !is_mod) continue;
+                if (strcmp(scope, "core") == 0 && is_mod) continue;
+            }
+            if (module_id[0]) {
+                /* This build has no per-module setting namespace. */
+                continue;
+            }
+            if (emitted) mcp_putc(r, ',');
             mcp_puts(r, "{\"key\":");
             mcp_put_json_str(r, key);
             mcp_puts(r, ",\"value\":");
@@ -18,8 +53,21 @@ int mcp_svc_ml_config(const char *name, const jobject *args, mcp_out *r, mcp_err
             mcp_puts(r, ",\"default\":");
             mcp_put_i32(r, defv);
             mcp_puts(r, ",\"persist\":false}");
+            emitted++;
+            last = i;
         }
-        mcp_puts(r, "],\"next_cursor\":null}");
+        mcp_puts(r, "],\"next_cursor\":");
+        if (last >= 0 && last + 1 < n) {
+            char cbuf[16];
+            mcp_out co;
+            mcp_out_init(&co, cbuf, sizeof(cbuf));
+            mcp_put_i32(&co, last + 1);
+            mcp_put_json_str(r, cbuf);
+        } else mcp_puts(r, "null");
+        if (module_id[0]) {
+            mcp_puts(r, ",\"reason\":\"ML settings on this build are not namespaced by module_id\"");
+        }
+        mcp_putc(r, '}');
         mcp_write_ok_suffix(r);
         return 0;
     }
@@ -71,7 +119,7 @@ int mcp_svc_ml_config(const char *name, const jobject *args, mcp_out *r, mcp_err
         int persist = 0, actual = 0;
         if (json_get_str(args, "key", key, sizeof(key), 1, err) < 0) return -1;
         if (json_get_i32(args, "value", &value, 1, err) < 0) return -1;
-        json_get_bool(args, "persist", &persist, 0, 0, err);
+        if (json_get_bool(args, "persist", &persist, 0, 0, err) < 0) return -1;
         if (plat_ml_setting_set(key, value) < 0) {
             mcp_err_set(err, "UNSUPPORTED", "unknown or unsettable ML setting", 0, "not_applied");
             return -1;
@@ -108,8 +156,8 @@ int mcp_svc_ml_config(const char *name, const jobject *args, mcp_out *r, mcp_err
         int prev_val[16];
         int prev_n = 0;
         failed_key[0] = 0;
-        json_get_bool(args, "dry_run", &dry, 0, 0, err);
-        json_get_bool(args, "persist", &persist, 0, 0, err);
+        if (json_get_bool(args, "dry_run", &dry, 0, 0, err) < 0) return -1;
+        if (json_get_bool(args, "persist", &persist, 0, 0, err) < 0) return -1;
         mcp_out_init(&rep, report, (int)sizeof(report));
         mcp_puts(&rep, "{\"outcomes\":[");
         if (changes && changes->type == JV_ARR) {
@@ -118,50 +166,92 @@ int mcp_svc_ml_config(const char *name, const jobject *args, mcp_out *r, mcp_err
             while (i < n) {
                 if (p[i] == '{') {
                     char key[48] = {0};
-                    int value = 0, actual = 0, previous = 0, j = i, depth = 0, start = i;
-                    int saw_value = 0, fit = 1;
-                    do {
-                        if (p[j] == '{') depth++;
-                        else if (p[j] == '}') depth--;
-                        j++;
-                    } while (j < n && depth > 0);
-                    {
-                        const char *k = strstr(p + start, "\"key\"");
-                        const char *v = strstr(p + start, "\"value\"");
-                        if (k && k < p + j) {
-                            k = strchr(k + 5, '"');
-                            if (k) {
-                                int c = 0;
-                                k++;
-                                while (*k && *k != '"' && c + 1 < (int)sizeof(key)) key[c++] = *k++;
-                                if (*k && *k != '"') fit = 0;
-                                key[c] = 0;
-                            }
+                    int value = 0, actual = 0, previous = 0, j = i, depth = 0, start = i, in_str = 0, fi;
+                    int saw_value = 0;
+                    jobject change;
+                    mcp_err perr;
+                    for (; j < n; j++) {
+                        char c = p[j];
+                        if (in_str) {
+                            if (c == '\\' && j + 1 < n) { j++; continue; }
+                            if (c == '"') in_str = 0;
+                            continue;
                         }
-                        if (!v || v >= p + j) {
+                        if (c == '"') { in_str = 1; continue; }
+                        if (c == '{') depth++;
+                        else if (c == '}') {
+                            depth--;
+                            if (depth == 0) { j++; break; }
+                        }
+                    }
+                    if (depth != 0) {
+                        int rbi;
+                        for (rbi = 0; rbi < prev_n; rbi++) plat_ml_setting_set(prev_key[rbi], prev_val[rbi]);
+                        mcp_err_set(err, "INVALID_ARGUMENT", "batch change object is truncated", 0, "not_applied");
+                        return -1;
+                    }
+                    memset(&perr, 0, sizeof(perr));
+                    if (json_parse_object(p + start, j - start, &change, &perr) < 0) {
+                        int rbi;
+                        for (rbi = 0; rbi < prev_n; rbi++) plat_ml_setting_set(prev_key[rbi], prev_val[rbi]);
+                        mcp_err_set(err, "INVALID_ARGUMENT", "batch change is not a valid object", 0, "not_applied");
+                        return -1;
+                    }
+                    for (fi = 0; fi < change.n; fi++) {
+                        if (strcmp(change.f[fi].key, "key") != 0 && strcmp(change.f[fi].key, "value") != 0) {
+                            int rbi;
+                            for (rbi = 0; rbi < prev_n; rbi++) plat_ml_setting_set(prev_key[rbi], prev_val[rbi]);
+                            mcp_err_set(err, "INVALID_ARGUMENT", "unknown batch change field", 0, "not_applied");
+                            return -1;
+                        }
+                    }
+                    {
+                        const jfield *kf = json_get(&change, "key");
+                        int rbi;
+                        if (!kf || kf->type != JV_STR) {
+                            for (rbi = 0; rbi < prev_n; rbi++) plat_ml_setting_set(prev_key[rbi], prev_val[rbi]);
+                            mcp_err_set(err, "INVALID_ARGUMENT", "batch key is required", 0, "not_applied");
+                            return -1;
+                        }
+                        if (kf->slen >= (int)sizeof(key)) {
+                            for (rbi = 0; rbi < prev_n; rbi++) plat_ml_setting_set(prev_key[rbi], prev_val[rbi]);
+                            mcp_err_set(err, "INVALID_ARGUMENT", "setting key does not fit", 0, "not_applied");
+                            return -1;
+                        }
+                    }
+                    if (json_get_str(&change, "key", key, sizeof(key), 1, err) < 0) {
+                        int rbi;
+                        for (rbi = 0; rbi < prev_n; rbi++) plat_ml_setting_set(prev_key[rbi], prev_val[rbi]);
+                        return -1;
+                    }
+                    {
+                        const jfield *vf = json_get(&change, "value");
+                        int32_t parsed = 0;
+                        if (!vf) {
+                            int rbi;
+                            for (rbi = 0; rbi < prev_n; rbi++) plat_ml_setting_set(prev_key[rbi], prev_val[rbi]);
                             mcp_err_set(err, "INVALID_ARGUMENT", "batch value is required", 0, "not_applied");
                             return -1;
                         }
-                        v += 7;
-                        while (*v && (*v == ':' || *v == ' ')) v++;
-                        {
-                            char num[16];
-                            int ni = 0;
-                            if (*v == '-') num[ni++] = *v++;
-                            while (*v >= '0' && *v <= '9' && ni + 1 < (int)sizeof(num)) num[ni++] = *v++;
-                            num[ni] = 0;
-                            if (*v >= '0' && *v <= '9') saw_value = 0;
-                            else {
-                                int32_t parsed = 0;
-                                saw_value = mcp_parse_i32(num, &parsed) == 0;
-                                if (saw_value) value = parsed;
+                        if (vf->type == JV_INT) {
+                            if (vf->i < -2147483648LL || vf->i > 2147483647LL) {
+                                int rbi;
+                                for (rbi = 0; rbi < prev_n; rbi++) plat_ml_setting_set(prev_key[rbi], prev_val[rbi]);
+                                mcp_err_set(err, "OUT_OF_RANGE", "setting value does not fit in 32 bits", 0, "not_applied");
+                                return -1;
                             }
+                            value = (int)vf->i;
+                            saw_value = 1;
+                        } else if (vf->type == JV_STR && vf->s &&
+                                   mcp_parse_i32(vf->s, &parsed) == 0) {
+                            value = parsed;
+                            saw_value = 1;
                         }
                     }
-                    if (!fit || !saw_value || !key[0]) {
+                    if (!saw_value || !key[0]) {
                         int rbi;
                         for (rbi = 0; rbi < prev_n; rbi++) plat_ml_setting_set(prev_key[rbi], prev_val[rbi]);
-                        mcp_err_set(err, "INVALID_ARGUMENT", !fit ? "setting key does not fit" : "batch value must be an integer", 0, "not_applied");
+                        mcp_err_set(err, "INVALID_ARGUMENT", "batch value must be an integer", 0, "not_applied");
                         return -1;
                     }
                     if (!first) mcp_putc(&rep, ',');
@@ -309,7 +399,7 @@ int mcp_svc_ml_config(const char *name, const jobject *args, mcp_out *r, mcp_err
     }
     if (strcmp(name, "ml_settings_import") == 0) {
         int dry = 1;
-        json_get_bool(args, "dry_run", &dry, 0, 1, err);
+        if (json_get_bool(args, "dry_run", &dry, 0, 1, err) < 0) return -1;
         if (!plat_is_fake()) {
             mcp_err_set(err, "UNSUPPORTED", "ML settings import requires host artifact validation", 0, "not_applied");
             return -1;

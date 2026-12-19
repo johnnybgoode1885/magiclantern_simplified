@@ -1,5 +1,7 @@
 {
+  "encoding": "little-endian",
   "hello_request": {"opcode": "0xA1EC", "params": [0, 1, 0, 0, 0], "direction": "in"},
+  "sim_envelope_hex": "00000000010000000000000000000000000000000000000000000000",
   "hello_magic": "MLMP",
   "frame_header_bytes": 24
 }

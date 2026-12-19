@@ -26,7 +26,6 @@ def _validate_hello(hello: dict) -> dict:
         raise RuntimeError("HELLO magic mismatch")
     if hello.get("platform") != "5D4.133":
         raise RuntimeError("platform mismatch")
-    hello["_host_time"] = time.time()
     return hello
 
 
@@ -248,9 +247,9 @@ class UsbTransport:
             raise RuntimeError("requested camera not found")
         self.dev = chosen
         try:
-            self.serial = usb.util.get_string(chosen, chosen.iSerialNumber)
+            self.serial = usb.util.get_string(chosen, chosen.iSerialNumber) or ""
         except Exception:
-            self.serial = serial
+            self.serial = ""
         self.requested_serial = serial
         self.path = path
         self.bus = chosen.bus
@@ -295,10 +294,22 @@ class UsbTransport:
         self.hello = {}
         self.broken = False
         self.remote_owned = False
-        self._drain_events()
-        self._get_device_info()
-        self._open_session()
-        self._negotiate_remote()
+        self._rx = b""
+        try:
+            self._drain_events()
+            self._get_device_info()
+            self._open_session()
+            self._negotiate_remote()
+        except Exception:
+            # A killed previous owner can leave bulk endpoints halted.
+            self._clear_stalls()
+            self.broken = False
+            self.tid = 0
+            self._rx = b""
+            self._drain_events()
+            self._get_device_info()
+            self._open_session()
+            self._negotiate_remote()
 
     def _next_tid(self) -> int:
         self.tid += 1
@@ -316,6 +327,7 @@ class UsbTransport:
                 break
 
     def _clear_stalls(self) -> None:
+        self._rx = b""
         for ep in (self.ep_in, self.ep_out, self.ep_int):
             if ep is None:
                 continue
@@ -335,7 +347,23 @@ class UsbTransport:
 
     def _read(self, n: int) -> bytes:
         try:
-            return bytes(self.ep_in.read(n, timeout=8000))
+            # SuperSpeed bulk max packet is 1024. A short host buffer overflows.
+            # PTP responses can be 12 bytes, so a leftover short packet must not
+            # force another USB read.
+            pkt = int(getattr(self.ep_in, "wMaxPacketSize", 0) or 512)
+            # SuperSpeed max packet is 1024. Never ask for less than one packet,
+            # and never pull a blind 64 KiB that can swallow the next container.
+            while len(self._rx) < n:
+                want = max(n - len(self._rx), pkt)
+                chunk = bytes(self.ep_in.read(want, timeout=8000))
+                if not chunk:
+                    break
+                self._rx += chunk
+                if len(chunk) < want:
+                    break
+            out = self._rx[:n]
+            self._rx = self._rx[n:]
+            return out
         except Exception:
             self._clear_stalls()
             raise
@@ -423,7 +451,11 @@ class UsbTransport:
         self.close()
         self.__init__(serial=serial, path=path)
         hello = self.connect()
-        if serial and hello.get("serial") and hello.get("serial") != serial and serial != getattr(self, "serial", None):
+        hello_serial = hello.get("serial")
+        if serial and hello_serial and hello_serial != serial:
+            self.close()
+            raise RuntimeError("reconnect identity mismatch")
+        if serial and not hello_serial and getattr(self, "serial", None) and self.serial != serial:
             self.close()
             raise RuntimeError("reconnect identity mismatch")
         return hello
@@ -464,15 +496,29 @@ class UsbTransport:
         return self._command(self.OPCODE, [sub, p2, p3, p4, p5], data_out=data_out, expect_in=expect_in)
 
     def connect(self) -> dict:
-        rc, data = self.call(HELLO, 1, 0, 0, 0, b"")
+        rc = 0x2019
+        data = b""
+        busy = 0
+        while rc == 0x2019 and busy < 3000:
+            rc, data = self.call(HELLO, 1, 0, 0, 0, b"")
+            if rc == 0x2019:
+                busy += 1
+                time.sleep(0.02)
         if rc != self.OK:
             raise RuntimeError(f"HELLO failed {rc:#x}")
         self.hello = _validate_hello(json.loads(data.decode("utf-8")))
         if self.hello.get("major") not in (None, 1):
             raise RuntimeError("wire major mismatch")
         hello_serial = self.hello.get("serial")
-        if self.requested_serial and hello_serial and self.requested_serial != hello_serial and self.requested_serial != self.serial:
-            raise RuntimeError("HELLO serial mismatch")
+        if self.requested_serial:
+            if hello_serial:
+                if hello_serial != self.requested_serial:
+                    raise RuntimeError("HELLO serial mismatch")
+            elif self.serial:
+                if self.serial != self.requested_serial:
+                    raise RuntimeError("USB serial mismatch")
+            else:
+                raise RuntimeError("camera serial unavailable")
         if hello_serial:
             self.hello_serial = hello_serial
         return self.hello

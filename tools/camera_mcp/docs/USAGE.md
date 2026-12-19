@@ -41,25 +41,31 @@ make -C modules/mcp_usb/tests mcp_sim
 RawUSB preview needs the combined bridge in **webcam** mode and idle movie Live View
 (FHD25/4K25), same as `tools/5d4_webcam.py`.
 
-Standard MCP client config:
+Standard MCP client config (replace `ML_ROOT` with the absolute Magic Lantern tree path):
 
 ```json
 {
   "mcpServers": {
     "camera": {
       "command": "python3",
-      "args": ["tools/camera_mcp/camera-mcp", "--device", "<serial>", "--profile", "read-only", "--backend", "usb"]
+      "args": [
+        "ML_ROOT/tools/camera_mcp/camera-mcp",
+        "--device", "<serial>",
+        "--profile", "read-only",
+        "--backend", "usb"
+      ],
+      "cwd": "ML_ROOT"
     }
   }
 }
 ```
 
 The USB command is implemented. It is not hardware-validated by this document.
-No root execution is required.
+No root execution is required. Do not present a bare `camera-mcp` binary as installed unless that entry point exists on `PATH`.
 
 ## Hardware bring-up order
 
-1. Load `mcphello.mo` only. Run H01/H02 HELLO before `mcpusb.mo`.
+1. Load `mcphello.mo` only. Run H01/H02 HELLO before `mcpusb.mo`. Disable `mcphello` before enabling `mcpusb`; both claim `0xA1EC`.
 2. Confirm lease/profile with a read-only `tools/list` and `camera_info`.
 3. Enable writes from the MCP USB menu when intentional; inject a host grant.
 4. Exercise media, settings, capture and Live View only after the matching H0x gate.
