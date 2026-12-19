@@ -14,7 +14,10 @@ diagnostic object with `make -C modules/rawprobe`. Activate and run it in
 one session with `tools/5d4_raw_usb.py --reload-probe
 modules/rawprobe/build/rawprobe.mo --raw-progress`. The replacement lasts
 until restart. Probe code runs synchronously and must own no background
-tasks, timers, or registered callbacks.
+tasks, timers, or registered callbacks after a normal run. ABI 2 probes
+provide a nonblocking `rawprobe_can_unload` check. If a failed diagnostic
+still owns a camera buffer or hook, the bridge holds it resident until
+the camera is power-cycled.
 
 Booting with USB connected
 --------------------------

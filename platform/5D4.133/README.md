@@ -237,6 +237,9 @@ reads and writes only. It does not emulate wireless pairing.
 
 ## RAW recording
 
+The [experimental 5208-column probe](../../modules/longrow_probe/README.md)
+checks wider RAW readout in memory.
+
 Load `mlv_lite.mo`, enable RAW video, select Canon **4K 25p** or **1080p 25p**,
 and start recording with Canon's Record button. **Resolution** shows the
 dimensions saved in the MLV. Select the source in Canon's movie menu.
