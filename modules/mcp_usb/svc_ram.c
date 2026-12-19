@@ -63,7 +63,7 @@ int mcp_svc_ram(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         if (json_get_u32(args, "size", &size, 1, err) < 0) return -1;
         json_get_u32(args, "alignment", &align, 0, err);
         json_get_bool(args, "zero", &zero, 0, 1, err);
-        json_get_str(args, "label", label, sizeof(label), 0, err);
+        if (json_get_str(args, "label", label, sizeof(label), 0, err) < 0) return -1;
         if (align && (align & (align - 1)) != 0) {
             mcp_err_set(err, "INVALID_ARGUMENT", "alignment must be a power of two", 0, "not_applied");
             return -1;

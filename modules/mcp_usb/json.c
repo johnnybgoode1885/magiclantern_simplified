@@ -467,6 +467,9 @@ const jfield *json_get(const jobject *o, const char *key)
 int json_get_str(const jobject *o, const char *key, char *dst, int cap, int required, mcp_err *err)
 {
     const jfield *f = json_get(o, key);
+    /* Callers often ignore the result for optional fields: never leave dst
+     * holding stale stack bytes, whatever path returns below. */
+    if (dst && cap > 0) dst[0] = 0;
     if (!f) {
         if (required) {
             mcp_err_set(err, "INVALID_ARGUMENT", "missing required field", 0, "not_applied");

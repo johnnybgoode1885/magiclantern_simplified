@@ -8,6 +8,7 @@ import json
 import queue
 import sys
 import threading
+import time
 from pathlib import Path
 
 from .approval import PROFILES, approve, effective_risk
@@ -58,6 +59,13 @@ class Server:
 
     def close(self) -> None:
         self.tx.close()
+
+    def _camera_now(self) -> int | None:
+        cam = self.hello.get("unix_time")
+        sent = self.hello.get("_host_time")
+        if not isinstance(cam, int) or cam <= 0 or not isinstance(sent, (int, float)):
+            return None
+        return int(cam + (time.time() - sent))
 
     def _write(self, obj: dict) -> None:
         sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
@@ -234,6 +242,7 @@ class Server:
                     digest_args(raw_args),
                     int(self.hello.get("challenge", 0)),
                     PROFILES.get(self.profile, 0),
+                    now=self._camera_now(),
                 )
             try:
                 self.inflight[mid] = getattr(self.tx, "req", 0)

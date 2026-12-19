@@ -29,9 +29,12 @@ def make_grant(
     challenge: int = 0,
     profile: int = 0,
     key: bytes | None = None,
+    now: int | None = None,
 ) -> str:
+    """`now` is the camera's clock (see HELLO unix_time); the camera RTC is
+    usually local time, so host UTC would put the expiry outside its window."""
     global _grant_counter
-    expiry = int(time.time()) + 60
+    expiry = int(now if now is not None else time.time()) + 60
     counter = _grant_counter
     _grant_counter += 1
     msg = (

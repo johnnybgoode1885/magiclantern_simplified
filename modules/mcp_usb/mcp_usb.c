@@ -132,8 +132,10 @@ static void mcp_worker(void *arg)
             if (!handler_busy) {
                 mcp_worker_housekeeping();
                 if (mcp_worker_claim(exec_in, (int)sizeof(exec_in), &len, &slot)) {
-                    worker_in_poll = 0;
+                    /* Raise executing before dropping in_poll: the handler must never
+                     * see both clear while a claimed request is about to run. */
                     worker_executing = 1;
+                    worker_in_poll = 0;
                     mcp_jsonrpc(exec_in, len, exec_out, MCP_JSON_MAX, &out_len);
                     worker_executing = 0;
                     for (;;) {

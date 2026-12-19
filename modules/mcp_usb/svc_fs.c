@@ -195,6 +195,9 @@ int mcp_path_normalize(const char *volume, const char *path, char *out, int cap,
 
 int mcp_path_protected(const char *path)
 {
+    /* Ancestors of protected entries: renaming or deleting them would move or
+     * remove /ML/MODULES, /ML/SETTINGS, /AUTOEXEC.BIN etc. without naming them. */
+    if (strcmp(path, "/") == 0 || strcmp(path, "/ML") == 0) return 1;
     if (strcmp(path, "/AUTOEXEC.BIN") == 0) return 1;
     if (strcmp(path, "/ML/MODULES") == 0 || strncmp(path, "/ML/MODULES/", 12) == 0) return 1;
     if (strcmp(path, "/ML/SETTINGS") == 0 || strncmp(path, "/ML/SETTINGS/", 13) == 0) return 1;
@@ -1768,7 +1771,7 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         int overwrite = 0;
         if (resolve(args, "volume", "path", volume, logical, native, 1, err) < 0) return -1;
         if (refuse_if_recording(err) < 0) return -1;
-        json_get_str(args, "new_path", newp, sizeof(newp), 1, err);
+        if (json_get_str(args, "new_path", newp, sizeof(newp), 1, err) < 0) return -1;
         json_get_bool(args, "overwrite", &overwrite, 0, 0, err);
         if (json_get_str(args, "expected_etag", expected, sizeof(expected), 1, err) < 0) return -1;
         if (mcp_path_normalize(volume, newp, newp, MCP_PATH_MAX, err) < 0) return -1;

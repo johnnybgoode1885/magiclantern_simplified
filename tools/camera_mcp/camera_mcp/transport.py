@@ -26,6 +26,7 @@ def _validate_hello(hello: dict) -> dict:
         raise RuntimeError("HELLO magic mismatch")
     if hello.get("platform") != "5D4.133":
         raise RuntimeError("platform mismatch")
+    hello["_host_time"] = time.time()
     return hello
 
 

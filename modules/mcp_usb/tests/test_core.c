@@ -49,7 +49,8 @@ static void test_hello_and_info(void)
 {
     uint8_t out[2048];
     uint32_t out_len = 0, rc = 0;
-    char json[4096];
+    /* Replies are built for MCP_JSON_MAX; a smaller buffer now yields an error, not a cut reply. */
+    static char json[MCP_JSON_MAX + 1];
     mcp_init();
     plat_host_reset_fs();
     expect(mcp_wire(MCP_SUB_HELLO, 1, 0, 0, 0, NULL, 0, out, sizeof(out), &out_len, &rc) == 0, "hello");
@@ -1070,7 +1071,7 @@ static void test_bracket_partial(void)
 
 static void test_capture_file(void)
 {
-    char json[1024];
+    static char json[MCP_JSON_MAX + 1];
     plat_set_profile(4);
     {
         int left0 = 0, left1 = 0;
