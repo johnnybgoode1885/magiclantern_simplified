@@ -192,6 +192,25 @@ void bmp_idle_copy(int direction, int fullsize)
 // but this struct is not yet determined for 200D
 extern int XimrExe(void *);
 extern struct semaphore *winsys_sem;
+
+/* indexed2rgb() is a fixed mapping. Expand it once, so converting the
+ * whole bitmap costs one table load per pixel instead of a call (with
+ * range checks, and divisions for the 5D4 review colors) per pixel.
+ * Built and used under bmp_lock. */
+static uint32_t indexed2rgb_cache[256];
+static int indexed2rgb_cache_ready;
+
+static const uint32_t *indexed2rgb_table(void)
+{
+    if (!indexed2rgb_cache_ready)
+    {
+        for (int i = 0; i < 256; i++)
+            indexed2rgb_cache[i] = indexed2rgb(i);
+        indexed2rgb_cache_ready = 1;
+    }
+    return indexed2rgb_cache;
+}
+
 void refresh_yuv_from_rgb(void)
 {
     // get our indexed buffer, convert into our real rgb buffer
@@ -227,11 +246,13 @@ void refresh_yuv_from_rgb(void)
     // sets it again, so it gets converted on the next refresh
     ml_refresh_display_needed = 0;
 
+    const uint32_t *lut = indexed2rgb_table();
+
 #if !defined(CONFIG_INSTALLER)
     if(zebra_should_run()){
         // always draw our stuff, including full alpha
         for (size_t n = 0; n < BMP_VRAM_SIZE; n++){
-            *rgb_data++ = indexed2rgb(*b);
+            *rgb_data++ = lut[*b];
             b++;
         }
     }
@@ -250,7 +271,7 @@ void refresh_yuv_from_rgb(void)
             rgb_data = rgb_row;
             for(uint x = 0; x < BMPPITCH; x++ )
             {
-                uint32_t rgb = indexed2rgb(*b);
+                uint32_t rgb = lut[*b];
                 if ((rgb && 0xff000000) == 0x00000000)
                     rgb_data++;
                 else
@@ -266,7 +287,7 @@ void refresh_yuv_from_rgb(void)
             // limited alpha support, if dest pixel would be full alpha,
             // don't copy into dest.  This is COLOR_TRANSPARENT_BLACK in
             // the LUT
-            uint32_t rgb = indexed2rgb(*b);
+            uint32_t rgb = lut[*b];
             if ((rgb && 0xff000000) == 0x00000000)
                 rgb_data++;
             else
