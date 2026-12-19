@@ -1,0 +1,271 @@
+/* 5D4 menu text using Canon's CUD Gothic Regular from ROM. */
+
+#include "dryos.h"
+#include "bmp.h"
+#include "vram.h"
+#include "canon_ui.h"
+
+#ifdef CONFIG_5D4
+
+#define STBTT_STATIC
+#define STB_TRUETYPE_IMPLEMENTATION
+#define STBTT_malloc(x,u) ((void)(u), malloc(x))
+#define STBTT_free(x,u)   ((void)(u), free(x))
+#define STBTT_assert(x)   ((void)(x))
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wshadow"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#pragma GCC diagnostic ignored "-Wdouble-promotion"
+#pragma GCC diagnostic ignored "-Wfloat-conversion"
+#include "stb_truetype.h"
+#pragma GCC diagnostic pop
+
+#define CUD_DIR_VA     0xFFE604F0u
+#define CUD_FACE_KEY   0x10000007u
+#define CUD_FACE_LEN   186860u
+#define CUD_MAX_SIZES  8
+#define CUD_FIRST_CH   32
+#define CUD_LAST_CH    126
+#define CUD_GLYPHS     (CUD_LAST_CH - CUD_FIRST_CH + 1)
+
+struct cud_glyph {
+    uint8_t *bmp;
+    int16_t w, h, xoff, yoff, adv;
+};
+
+struct cud_size {
+    int pixel_height;
+    int ascent;
+    struct cud_glyph glyphs[CUD_GLYPHS];
+};
+
+static stbtt_fontinfo cud_font;
+static int cud_ready;
+static struct cud_size cud_sizes[CUD_MAX_SIZES];
+static int cud_size_count;
+static uint8_t *text_cov;
+static uint8_t *text_fg;
+
+static uint32_t blend_argb(uint32_t dst, uint32_t fg, uint8_t a)
+{
+    uint32_t ia = 255u - a;
+    uint32_t rb = (((fg & 0x00FF00FFu) * a) + ((dst & 0x00FF00FFu) * ia)) >> 8;
+    uint32_t g  = (((fg & 0x0000FF00u) * a) + ((dst & 0x0000FF00u) * ia)) >> 8;
+    return 0xFF000000u | (rb & 0x00FF00FFu) | (g & 0x0000FF00u);
+}
+
+static int full_index(int x, int y)
+{
+    if (x < BMP_W_MINUS || x >= BMP_W_PLUS || y < BMP_H_MINUS || y >= BMP_H_PLUS)
+        return -1;
+    return BMP_HDMI_OFFSET + BM(x, y);
+}
+
+static const uint8_t *cud_face_from_rom(void)
+{
+    const uint8_t *dir = (const uint8_t *)CUD_DIR_VA;
+    uint32_t tag = *(const uint32_t *)dir;
+    uint32_t count = *(const uint32_t *)(dir + 4);
+    if (tag != 0x4FFFFu || count != 13)
+        return NULL;
+    for (uint32_t i = 0; i < count; i++)
+    {
+        uint32_t key = *(const uint32_t *)(dir + 8 + i * 8);
+        uint32_t off = *(const uint32_t *)(dir + 12 + i * 8);
+        const uint8_t *rec = dir + 4 + off;
+        uint32_t size = *(const uint32_t *)rec;
+        const uint8_t *data = rec + 4;
+        if (key == CUD_FACE_KEY && size == CUD_FACE_LEN &&
+            data[0] == 0x00 && data[1] == 0x01 && data[2] == 0x00 && data[3] == 0x00)
+            return data;
+    }
+    return NULL;
+}
+
+static struct cud_size *size_slot(int pixel_height)
+{
+    if (pixel_height < 8)
+        pixel_height = 8;
+    if (pixel_height > 48)
+        pixel_height = 48;
+    for (int i = 0; i < cud_size_count; i++)
+        if (cud_sizes[i].pixel_height == pixel_height)
+            return &cud_sizes[i];
+    if (cud_size_count >= CUD_MAX_SIZES)
+        return &cud_sizes[0];
+    struct cud_size *slot = &cud_sizes[cud_size_count++];
+    memset(slot, 0, sizeof(*slot));
+    slot->pixel_height = pixel_height;
+    float scale = stbtt_ScaleForPixelHeight(&cud_font, (float)pixel_height);
+    int ascent = 0;
+    stbtt_GetFontVMetrics(&cud_font, &ascent, 0, 0);
+    slot->ascent = (int)(ascent * scale + 0.5f);
+    return slot;
+}
+
+static struct cud_glyph *glyph_for(struct cud_size *slot, int ch)
+{
+    if (ch < CUD_FIRST_CH || ch > CUD_LAST_CH)
+        ch = '?';
+    struct cud_glyph *g = &slot->glyphs[ch - CUD_FIRST_CH];
+    if (g->bmp || g->adv)
+        return g;
+    float scale = stbtt_ScaleForPixelHeight(&cud_font, (float)slot->pixel_height);
+    int adv = 0, lsb = 0;
+    stbtt_GetCodepointHMetrics(&cud_font, ch, &adv, &lsb);
+    g->adv = (int16_t)(adv * scale + 0.5f);
+    if (g->adv < 1)
+        g->adv = 1;
+    int x0, y0, x1, y1;
+    stbtt_GetCodepointBitmapBox(&cud_font, ch, scale, scale, &x0, &y0, &x1, &y1);
+    g->w = (int16_t)(x1 - x0);
+    g->h = (int16_t)(y1 - y0);
+    g->xoff = (int16_t)x0;
+    g->yoff = (int16_t)y0;
+    if (g->w > 0 && g->h > 0)
+    {
+        g->bmp = malloc((size_t)g->w * (size_t)g->h);
+        if (!g->bmp)
+        {
+            g->w = g->h = 0;
+            return g;
+        }
+        stbtt_MakeCodepointBitmap(&cud_font, g->bmp, g->w, g->h, g->w, scale, scale, ch);
+    }
+    return g;
+}
+
+int canon_ui_init(void)
+{
+    if (cud_ready)
+        return 1;
+    const uint8_t *face = cud_face_from_rom();
+    if (!face || !stbtt_InitFont(&cud_font, face, 0))
+        return 0;
+    text_cov = malloc(BMP_VRAM_SIZE);
+    text_fg = malloc(BMP_VRAM_SIZE);
+    if (!text_cov || !text_fg)
+    {
+        free(text_cov);
+        free(text_fg);
+        text_cov = text_fg = NULL;
+        return 0;
+    }
+    memset(text_cov, 0, BMP_VRAM_SIZE);
+    memset(text_fg, 0, BMP_VRAM_SIZE);
+    cud_ready = 1;
+    return 1;
+}
+
+int canon_ui_ready(void)
+{
+    return cud_ready;
+}
+
+int canon_ui_char_width(int pixel_height, int ch)
+{
+    if (!cud_ready)
+        return 0;
+    struct cud_size *slot = size_slot(pixel_height);
+    if (!slot)
+        return 0;
+    return glyph_for(slot, ch)->adv;
+}
+
+static void stamp_glyph(struct cud_size *slot, struct cud_glyph *g, int x, int y, int color)
+{
+    uint8_t *vram = bmp_vram();
+    if (!vram || !g->bmp)
+        return;
+    int x0 = x + g->xoff;
+    int y0 = y + slot->ascent + g->yoff;
+    for (int row = 0; row < g->h; row++)
+    {
+        int py = y0 + row;
+        for (int col = 0; col < g->w; col++)
+        {
+            uint8_t a = g->bmp[row * g->w + col];
+            if (!a)
+                continue;
+            int px = x0 + col;
+            int idx = full_index(px, py);
+            if (idx < 0)
+                continue;
+            if (a >= text_cov[idx])
+            {
+                text_cov[idx] = a;
+                text_fg[idx] = (uint8_t)color;
+            }
+            if (a >= 128)
+                vram[BM(px, py)] = (uint8_t)color;
+        }
+    }
+}
+
+int canon_ui_draw_char(int pixel_height, int x, int y, int ch, int fg, int bg, int shadow)
+{
+    if (!cud_ready)
+        return 0;
+    struct cud_size *slot = size_slot(pixel_height);
+    struct cud_glyph *g = glyph_for(slot, ch);
+    int adv = g->adv;
+    if (bg != NO_BG_ERASE)
+        bmp_fill((uint8_t)bg, x, y, adv, pixel_height);
+    if (shadow && bg != NO_BG_ERASE)
+        stamp_glyph(slot, g, x + 1, y + 1, bg);
+    stamp_glyph(slot, g, x, y, fg);
+    ml_refresh_display_needed = 1;
+    return adv;
+}
+
+void canon_ui_clear_pixel(int x, int y)
+{
+    int idx = full_index(x, y);
+    if (idx < 0 || !text_cov)
+        return;
+    text_cov[idx] = 0;
+}
+
+void canon_ui_clear_rect(int x, int y, int w, int h)
+{
+    if (!text_cov || w <= 0 || h <= 0)
+        return;
+    for (int py = y; py < y + h; py++)
+        for (int px = x; px < x + w; px++)
+            canon_ui_clear_pixel(px, py);
+}
+
+void canon_ui_blend_argb(uint32_t *rgb, const uint8_t *indexed)
+{
+    if (!cud_ready || !rgb || !text_cov)
+        return;
+    for (int i = 0; i < BMP_VRAM_SIZE; i++)
+    {
+        uint8_t a = text_cov[i];
+        if (!a)
+            continue;
+        /* Keep module or menu writes that replaced the quantized glyph. */
+        if (indexed && indexed[i] != text_fg[i] && a >= 128)
+            continue;
+        uint32_t fg = indexed2rgb(text_fg[i]);
+        rgb[i] = blend_argb(rgb[i], fg, a);
+    }
+}
+
+#else
+
+int canon_ui_init(void) { return 0; }
+int canon_ui_ready(void) { return 0; }
+int canon_ui_char_width(int pixel_height, int ch) { (void)pixel_height; (void)ch; return 0; }
+int canon_ui_draw_char(int pixel_height, int x, int y, int ch, int fg, int bg, int shadow)
+{
+    (void)pixel_height; (void)x; (void)y; (void)ch; (void)fg; (void)bg; (void)shadow;
+    return 0;
+}
+void canon_ui_clear_pixel(int x, int y) { (void)x; (void)y; }
+void canon_ui_clear_rect(int x, int y, int w, int h) { (void)x; (void)y; (void)w; (void)h; }
+void canon_ui_blend_argb(uint32_t *rgb, const uint8_t *indexed) { (void)rgb; (void)indexed; }
+
+#endif

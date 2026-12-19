@@ -4127,6 +4127,8 @@ void menus_display(
                 bmp_fill(bg, x-1, y+2, icon_spacing+3, 38);
 
             int icon_char = menu->icon ? menu->icon : menu->name[0];
+            if (!menu->icon && !bfnt_ok())
+                icon_char = ICON_ML_INFO;
             int icon_width = bfnt_char_get_width(icon_char);
             int x_ico = x + (icon_spacing - icon_width) / 2 + 1;
             bfnt_draw_char(icon_char, x_ico, y + 2, fg, NO_BG_ERASE);

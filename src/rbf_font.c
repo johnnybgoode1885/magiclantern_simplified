@@ -3,6 +3,7 @@
 #include "bmp.h"
 #include "beep.h"
 #include "rbf_font.h"
+#include "canon_ui.h"
 
 extern uint32_t ml_refresh_display_needed;
 
@@ -229,6 +230,14 @@ static inline int rbf_font_height(font *rbf_font) {
 }
 //-------------------------------------------------------------------
 static inline int rbf_char_width(font *rbf_font, int ch) {
+#ifdef CONFIG_5D4
+    if (canon_ui_ready() && rbf_font)
+    {
+        int w = canon_ui_char_width(rbf_font->hdr.height, ch);
+        if (w > 0)
+            return w;
+    }
+#endif
     return rbf_font->wTable[ch];
 }
 
@@ -353,6 +362,16 @@ static void FAST font_draw_char_shadow(font *rbf_font, int x, int y, char *cdata
 //-------------------------------------------------------------------
 static int FAST rbf_draw_char(font *rbf_font, int x, int y, int ch, int fontspec) {
     if (!rbf_font || (unsigned)ch >= 256) return 0;
+#ifdef CONFIG_5D4
+    if (canon_ui_ready())
+    {
+        int adv = canon_ui_draw_char(rbf_font->hdr.height, x, y, ch,
+                                     FG_COLOR(fontspec), BG_COLOR(fontspec),
+                                     fontspec & SHADOW_MASK);
+        if (adv > 0)
+            return adv;
+    }
+#endif
     char* cdata = rbf_font_char(rbf_font, ch);
     if (rbf_font->cTable && !cdata) return 0;
     
@@ -713,4 +732,20 @@ void _load_fonts()
     font_med = *fontspec_font(FONT_MED);
     font_med_large = *fontspec_font(FONT_MED_LARGE);
     font_large = *fontspec_font(FONT_LARGE);
+
+#ifdef CONFIG_5D4
+    if (canon_ui_init())
+    {
+        for (int i = 0; i < (int)dyn_fonts; i++)
+        {
+            font *loaded = (font *)font_dynamic[i].bitmap;
+            if (loaded)
+                font_dynamic[i].width = canon_ui_char_width(loaded->hdr.height, '0');
+        }
+        font_small = *fontspec_font(FONT_SMALL);
+        font_med = *fontspec_font(FONT_MED);
+        font_med_large = *fontspec_font(FONT_MED_LARGE);
+        font_large = *fontspec_font(FONT_LARGE);
+    }
+#endif
 }

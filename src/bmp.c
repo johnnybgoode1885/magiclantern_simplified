@@ -32,6 +32,7 @@
 #include <stdarg.h>
 #include "propvalues.h"
 #include "zebra.h"
+#include "canon_ui.h"
 
 //~ int bmp_enabled = 1;
 
@@ -265,10 +266,10 @@ void refresh_yuv_from_rgb(void)
         DryosDebugMsg(0, 15, "rgb_vram_info/bitmap_data was NULL, can't refresh OSD");
         return;
     }
+    uint32_t *rgb_base = rgb_data;
 
+    // Convert only whole frames.
 #ifndef CONFIG_5D4
-    // convert only whole frames: drawing done under BMP_LOCK (menu,
-    // overlays) is either finished or waits until the conversion is done
     AcquireRecursiveLock(bmp_lock, 0);
 #endif
 
@@ -327,6 +328,10 @@ void refresh_yuv_from_rgb(void)
 #endif
 #if !defined(CONFIG_INSTALLER)
     }
+#endif
+
+#ifdef CONFIG_5D4
+    canon_ui_blend_argb(rgb_base, bmp_vram_indexed);
 #endif
 
     ReleaseRecursiveLock(bmp_lock);
@@ -461,6 +466,9 @@ inline void bmp_putpixel_fast(uint8_t *const bvram, int x, int y, uint8_t color)
         SET_4BIT_PIXEL(p, x, color);
     #else
         bvram[x + y * BMPPITCH] = color;
+#ifdef CONFIG_5D4
+        canon_ui_clear_pixel(x, y);
+#endif
     #endif
 }
 
@@ -681,6 +689,9 @@ bmp_fill(
         memset(row, color, w);
 #endif
     }
+#ifdef CONFIG_5D4
+    canon_ui_clear_rect(x, y, w, h);
+#endif
     ml_refresh_display_needed = 1;
 }
 
@@ -1207,7 +1218,7 @@ void bmp_draw_scaled_ex(struct bmp_file_t * bmp, int x0, int y0, int w, int h, u
 // http://chdk.setepontos.com/index.php?topic=6204.0
 
 // quick sanity test
-static int bfnt_ok()
+int bfnt_ok(void)
 {
     int* codes = (int*) BFNT_CHAR_CODES;
     int i;
@@ -1288,7 +1299,10 @@ int bfnt_draw_char(int c, int px, int py, int fg, int bg)
     if (c >= 0 && !bfnt_ok())
     {
         #ifndef PYCPARSER   /* circular dependency */
-        bmp_printf(FONT_SMALL, 0, 0, "font addr bad");
+        /* Missing BFNT is normal on Digic 6+ without ML/FONTS/bitmap.bfn.
+         * Only report a loaded table that failed the sanity check. */
+        if (BFNT_CHAR_CODES)
+            bmp_printf(FONT_SMALL, 0, 0, "font addr bad");
         #endif
         return 0;
     }

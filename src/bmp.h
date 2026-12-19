@@ -499,6 +499,9 @@ int bfnt_draw_char(int c, int px, int py, int fg, int bg);
 /* return the width of a Canon built-in character */
 int bfnt_char_get_width(int c);
 
+/* 1 when Canon/card BFNT tables look usable; 0 if missing or invalid */
+int bfnt_ok(void);
+
 // kitor TODO? if CONFIG_NO_BFNT and font was loaded, this should work anyway, right?
 #if !defined(CONFIG_DIGIC_678X)
 // Canon built-in icons (CanonGothic font)
