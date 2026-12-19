@@ -218,10 +218,19 @@ void refresh_yuv_from_rgb(void)
     uint32_t *rgb_data = NULL;
 
 #ifdef CONFIG_5D4
-    /* Canon takes this semaphore before submitting its XIMR composition. */
+    /* Canon takes this semaphore before submitting its XIMR composition.
+     * Lock order is bmp_lock, then winsys_sem: ML code that draws under
+     * BMP_LOCK takes winsys_sem too (startup message, usbplus backdrop).
+     * Wait for a long ML redraw without holding Canon's semaphore. */
     struct semaphore *sem = winsys_sem;
-    if (!b || !sem || take_semaphore(sem, 50) != 0)
+    if (!b || !sem || !bmp_lock)
         return;
+    AcquireRecursiveLock(bmp_lock, 0);
+    if (take_semaphore(sem, 50) != 0)
+    {
+        ReleaseRecursiveLock(bmp_lock);
+        return;
+    }
     rgb_vram_preinit();
 #endif
 
@@ -233,14 +242,17 @@ void refresh_yuv_from_rgb(void)
     {
 #ifdef CONFIG_5D4
         give_semaphore(sem);
+        ReleaseRecursiveLock(bmp_lock);
 #endif
         DryosDebugMsg(0, 15, "rgb_vram_info/bitmap_data was NULL, can't refresh OSD");
         return;
     }
 
+#ifndef CONFIG_5D4
     // convert only whole frames: drawing done under BMP_LOCK (menu,
     // overlays) is either finished or waits until the conversion is done
     AcquireRecursiveLock(bmp_lock, 0);
+#endif
 
     // clear it before converting: drawing done meanwhile (other tasks)
     // sets it again, so it gets converted on the next refresh
