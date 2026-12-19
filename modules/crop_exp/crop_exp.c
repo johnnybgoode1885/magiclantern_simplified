@@ -69,7 +69,7 @@ static void flush_out(void)
 
 static void out(const char *fmt, ...)
 {
-    char line[128];
+    char line[256];   /* longest line (mt_geo AFTER_RESTORE) is ~141 chars */
     if (!file || io_error) return;
     va_list ap;
     va_start(ap, fmt);
