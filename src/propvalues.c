@@ -126,11 +126,11 @@ volatile PROP_INT(PROP_AE_MODE_MOVIE, ae_mode_movie);
 volatile int shooting_mode;
 volatile PROP_INT(PROP_SHOOTING_MODE, shooting_mode_custom);
 
-// This triggers when the mode dial is rotated,
-// each mode (e.g. Av, Tv, P) returning a presumably
-// unique value.
+// Legacy bodies report the dial or exposure mode here.
 PROP_HANDLER(PROP_SHOOTING_MODE_2)
 {
+    if (len < sizeof(*buf))
+        return;
     shooting_mode = buf[0];
 
     #ifdef CONFIG_NO_DEDICATED_MOVIE_MODE
@@ -157,8 +157,9 @@ int get_expsim();
 
 bool FAST is_movie_mode()
 {
-    #if defined(CONFIG_5D4)
-    /* The Live View movie switch is independent of the exposure mode dial. */
+    #if defined(CONFIG_5D4) || defined(CONFIG_M6II) || defined(CONFIG_R) || \
+        defined(CONFIG_RP) || defined(CONFIG_R5) || defined(CONFIG_R6)
+    /* Movie selection can be independent of the exposure mode or mode UI. */
     return lv_movie_select == LVMS_ENABLE_MOVIE || shooting_mode == SHOOTMODE_MOVIE;
     #elif defined(CONFIG_NO_DEDICATED_MOVIE_MODE)
     return 
