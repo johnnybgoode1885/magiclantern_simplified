@@ -6,8 +6,8 @@
  * slots. Slots that are adjacent in memory (one SRM block carved into equal
  * strides) can then go to the card in one write.
  *
- * Each slot is [VIDF header 32][pad 32][frame]; addr[] is the frame (64-byte
- * aligned), the slot starts at addr - FHD_SLOT_PAD.
+ * Each slot is [VIDF header 32][pad 32][frame][sector padding]; addr[] is the
+ * frame (64-byte aligned), the slot starts at addr - FHD_SLOT_PAD.
  *
  * Pure C, no DryOS calls. Suitable for host tests.
  */
