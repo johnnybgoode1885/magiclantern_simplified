@@ -102,6 +102,11 @@ static int out_lj92;             /* frames are LJ92 streams (MLVI video class fl
 static int out_audio_ch;         /* nonzero: WAV audio (48 kHz 16-bit) with this many channels, WAVI header */
 #define OUT_PITCH (out_width * out_bpp / 8)
 #define OUT_BYTES (OUT_PITCH * out_height)
+/* Card writes stay on 512-byte sector boundaries: uncompressed VIDF blocks
+ * end on a multiple of 512 (trailing padding, as in mlv_lite), and the
+ * file headers are padded with a NULL block (header_bytes). */
+#define SECTOR_ALIGN(n) (((n) + 511u) & ~511u)
+#define OUT_BLOCK SECTOR_ALIGN(32u + (uint32_t)OUT_BYTES)
 static int fps_nom = 25000;
 static uint64_t session_guid;
 static uint32_t copy_us_max, copy_us_total, copy_count;
@@ -124,6 +129,7 @@ static void set_geometry(void)
     out_white = 4095;
     out_cfa = 0x01000201;
     out_rawc_y = 0;
+    out_lj92 = out_audio_ch = 0;
 }
 
 /* Move the crop rows to the start of the buffer. Each destination row
@@ -244,6 +250,22 @@ static int mlv_stop_flags;             /* 8 = clip stopped on a write error */
 extern void usbplus_lj_v1(unsigned event, const void *source, unsigned size, unsigned gap);
 #endif
 
+static int header_blocks_bytes(void)
+{
+    return sizeof(mlv_file_hdr_t) + sizeof(mlv_rawi_hdr_t) + sizeof(mlv_idnt_hdr_t) +
+           (out_rawc_y ? sizeof(mlv_rawc_hdr_t) : 0) + (out_audio_ch ? sizeof(mlv_wavi_hdr_t) : 0);
+}
+
+/* NULL block that ends the uncompressed headers on a sector boundary. */
+static int header_pad_bytes(void)
+{
+    if (out_lj92)
+        return 0;
+    int used = header_blocks_bytes();
+    int pad = SECTOR_ALIGN(used) - used;
+    return pad < (int)sizeof(mlv_hdr_t) ? pad + 512 : pad;
+}
+
 static int write_headers(FILE *file, uint32_t frames, uint32_t audio_frames, int chunk)
 {
     mlv_file_hdr_t mlvi = {0};
@@ -333,17 +355,25 @@ static int write_headers(FILE *file, uint32_t frames, uint32_t audio_frames, int
         usbplus_lj_v1(1, header, used, 0);
     }
 #endif
+    /* Uncompressed writers only: LJ92 blocks have no fixed size. */
+    static uint8_t pad[512 + sizeof(mlv_hdr_t)];
+    int pad_bytes = header_pad_bytes();
+    if (pad_bytes)
+    {
+        set_type(pad, "NULL");
+        ((mlv_hdr_t *)pad)->blockSize = pad_bytes;
+    }
     return FIO_WriteFile(file, &mlvi, sizeof(mlvi)) == sizeof(mlvi) &&
            FIO_WriteFile(file, &rawi, sizeof(rawi)) == sizeof(rawi) &&
            FIO_WriteFile(file, &idnt, sizeof(idnt)) == sizeof(idnt) &&
            (!out_rawc_y || FIO_WriteFile(file, &rawc, sizeof(rawc)) == sizeof(rawc)) &&
-           (!out_audio_ch || FIO_WriteFile(file, &wavi, sizeof(wavi)) == sizeof(wavi));
+           (!out_audio_ch || FIO_WriteFile(file, &wavi, sizeof(wavi)) == sizeof(wavi)) &&
+           (!pad_bytes || FIO_WriteFile(file, pad, pad_bytes) == pad_bytes);
 }
 
 static int header_bytes(void)
 {
-    return sizeof(mlv_file_hdr_t) + sizeof(mlv_rawi_hdr_t) + sizeof(mlv_idnt_hdr_t) +
-           (out_rawc_y ? sizeof(mlv_rawc_hdr_t) : 0) + (out_audio_ch ? sizeof(mlv_wavi_hdr_t) : 0);
+    return header_blocks_bytes() + header_pad_bytes();
 }
 
 /* The frame's VIDF header occupies the 32 bytes before the DMA target,
@@ -355,13 +385,13 @@ static int write_frame(FILE *file, const struct frame *frame, uint32_t number,
     mlv_vidf_hdr_t *vidf = (mlv_vidf_hdr_t *)(frame->address - sizeof(mlv_vidf_hdr_t));
     memset(vidf, 0, sizeof(*vidf));
     set_type(vidf, "VIDF");
-    vidf->blockSize = sizeof(*vidf) + OUT_BYTES;
+    vidf->blockSize = OUT_BLOCK;
     vidf->cropPosX = vidf->panPosX = out_x;
     vidf->cropPosY = vidf->panPosY = out_y;
     int32_t offset = (int32_t)(frame->tick - first_tick);
     vidf->timestamp = offset > 0 ? (uint32_t)offset : 0;
     vidf->frameNumber = number;
-    int size = sizeof(*vidf) + OUT_BYTES;
+    int size = OUT_BLOCK;
     uint64_t started = get_us_clock();
     int ok = FIO_WriteFile(file, vidf, size) == size;
     uint32_t elapsed = (uint32_t)(get_us_clock() - started);
@@ -392,7 +422,8 @@ static void allocate_one(void)
     int per_half = (target + 1) / 2;
     if (allocation_count >= target || allocation_failures >= 3 || wrong_half_strikes >= 8)
         return;
-    void *allocation = fio_malloc(FRAME_BYTES + 128);
+    /* 64 for the VIDF header and alignment, the rest for the sector padding. */
+    void *allocation = fio_malloc(FRAME_BYTES + 128 + 512);
     if (!allocation)
     {
         allocation_failures++;
@@ -563,7 +594,7 @@ static int save_frame(struct output *out, const struct frame *frame, uint32_t nu
 {
     if (!out->ok)
         return 0;
-    if (out->written + sizeof(mlv_vidf_hdr_t) + OUT_BYTES > FILE_LIMIT)
+    if (out->written + OUT_BLOCK > FILE_LIMIT)
     {
         close_chunk(out);
         if (!out->ok) return 0;
@@ -954,7 +985,7 @@ static void record_session(void)
 #define FHD_BYTES (FHD_PITCH * FHD_HEIGHT)
 #define FHD_LAST_ROW (FHD_PITCH * (FHD_HEIGHT - 1))
 #define FHD_MAX_BUFFERS 48              /* heap (fio_malloc) slots */
-#define FHD_STRIDE (FHD_BYTES + FHD_SLOT_PAD)   /* 2,823,616, a multiple of 64 */
+#define FHD_STRIDE SECTOR_ALIGN(FHD_BYTES + FHD_SLOT_PAD)   /* 2,823,680, a multiple of 512 */
 #define FHD_RUN_MAX 4                   /* frames per card write (about 11 MB) */
 #define FHD_POLL_LOG 256
 
@@ -1617,6 +1648,7 @@ static void record_fhd_session(void)
     out_white = 16383;          /* provisional: clipping level not yet measured */
     out_cfa = FHD_CFA_RGGB;
     out_rawc_y = 4;             /* 1824 x 774 shown as 16:9: 4/3 vertical stretch */
+    out_lj92 = out_audio_ch = 0;
     fps_nom = raw4k_half_rate ? 12500 : 25000;
     session_guid = ((uint64_t)get_us_clock() << 32) ^ get_ms_clock();
     snprintf(status, sizeof(status), "1080p: starting");
