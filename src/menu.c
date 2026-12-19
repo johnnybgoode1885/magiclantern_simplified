@@ -7215,6 +7215,7 @@ void run_in_separate_task(void* routine, int argument)
     if (!routine) return;
     
     struct cbr * cbr = malloc(sizeof(struct cbr));
+    if (!cbr) return;
     cbr->user_routine = routine;
     cbr->argument = argument;
     task_create("run_test", 0x1a, 0x8000, task_without_powersave, cbr);
