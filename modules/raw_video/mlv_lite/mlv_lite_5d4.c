@@ -615,7 +615,13 @@ static int save_frame(struct output *out, const struct frame *frame, uint32_t nu
     compact_frame(frame->address);
     if (!write_frame(out->file, frame, number, first_tick, &out->written, pending, live,
                      copy_us_total - before))
+    {
+        /* Part of the block may be on the card: a later block would land
+         * behind it and every reader would lose the block boundaries. */
+        mlv_stop_flags = 8;
+        out->ok = 0;
         return 0;
+    }
     clip_frame(&clip,frame->tick);
     out->frames++;
     return 1;
@@ -1541,6 +1547,7 @@ static int fhd_write_run(struct output *out, int n, uint32_t number, uint32_t fi
             .pending = (uint16_t)MIN(MAX(pending - k, 0), 0xffff), .live = (uint16_t)live };
     if (!ok)
     {
+        mlv_stop_flags = 8;
         out->ok = 0;
         return 0;
     }
