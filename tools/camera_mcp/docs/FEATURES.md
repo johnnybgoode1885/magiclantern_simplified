@@ -1,6 +1,6 @@
 # MCP feature map (operator request)
 
-Grade: host/simulator unless marked. Hardware gates H01–H15 remain blocked without a Canon USB device.
+Grade: host/simulator unless marked. Hardware gates H01–H15 remain unpassed on the body.
 
 | Request | MCP status | Path / notes |
 |---|---|---|

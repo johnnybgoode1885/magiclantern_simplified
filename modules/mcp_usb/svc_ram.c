@@ -61,8 +61,8 @@ int mcp_svc_ram(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         char label[24];
         int i;
         if (json_get_u32(args, "size", &size, 1, err) < 0) return -1;
-        json_get_u32(args, "alignment", &align, 0, err);
-        json_get_bool(args, "zero", &zero, 0, 1, err);
+        if (json_get_u32(args, "alignment", &align, 0, err) < 0) return -1;
+        if (json_get_bool(args, "zero", &zero, 0, 1, err) < 0) return -1;
         if (json_get_str(args, "label", label, sizeof(label), 0, err) < 0) return -1;
         if (align && (align & (align - 1)) != 0) {
             mcp_err_set(err, "INVALID_ARGUMENT", "alignment must be a power of two", 0, "not_applied");
@@ -131,8 +131,8 @@ int mcp_svc_ram(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         uint32_t skip = 0, seen = 0;
         int32_t limit = 32;
         char cursor[32];
-        json_get_str(args, "cursor", cursor, sizeof(cursor), 0, err);
-        json_get_i32(args, "limit", &limit, 0, err);
+        if (json_get_str(args, "cursor", cursor, sizeof(cursor), 0, err) < 0) return -1;
+        if (json_get_i32(args, "limit", &limit, 0, err) < 0) return -1;
         {
             uint32_t start_u = 0;
             if (mcp_cursor_u32(cursor, 0xffffffffu, &start_u, err) < 0) return -1;
@@ -236,7 +236,7 @@ int mcp_svc_ram(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         }
         {
             char expected[65], actual[65];
-            json_get_str(args, "expected_digest", expected, sizeof(expected), 0, err);
+            if (json_get_str(args, "expected_digest", expected, sizeof(expected), 0, err) < 0) return -1;
             if (expected[0]) {
                 sha256_hex(m->data + offset, length, actual);
                 if (strcmp(expected, actual) != 0) {
@@ -341,7 +341,7 @@ int mcp_svc_ram(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         char id[MCP_ID_MAX];
         if (json_get_str(args, "object_id", oid, sizeof(oid), 1, err) < 0) return -1;
         if (json_get_u32(args, "new_size", &new_size, 1, err) < 0) return -1;
-        json_get_bool(args, "zero_extend", &zero_extend, 0, 1, err);
+        if (json_get_bool(args, "zero_extend", &zero_extend, 0, 1, err) < 0) return -1;
         m = ram_from_str(oid, err);
         if (!m) return -1;
         {

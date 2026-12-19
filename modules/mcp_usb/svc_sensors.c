@@ -70,7 +70,7 @@ static void emit_sample(mcp_out *r, const char *id, int first)
         mcp_puts(r, ok == 0 ? "\"measured\"" : "\"unknown\"");
         mcp_puts(r, ",\"source\":\"lens\",\"reason\":");
         if (ok == 0) mcp_puts(r, "null");
-        else mcp_put_json_str(r, "lens did not report a distance");
+        else mcp_put_json_str(r, strcmp(id, "focal_length_mm") == 0 ? "lens did not report a focal length" : "lens did not report a distance");
         mcp_putc(r, '}');
         return;
     }
@@ -135,25 +135,59 @@ static void emit_sample(mcp_out *r, const char *id, int first)
 int mcp_svc_sensors(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
 {
     if (strcmp(name, "sensors_list") == 0) {
+        static const char *ids[] = {
+            "battery_bars", "battery_percent", "efic_temp_raw", "efic_temp_c", "camera_temp_c",
+            "heap_free", "focal_length_mm", "focus_distance_cm", "shutter_count",
+            "shutter_count_lv", "remaining_shots", "shooting_card_free_bytes", "clock_unix"
+        };
+        static const char *units[] = {
+            "bars", "percent", "raw", "C", "C", "bytes", "mm", "cm", "count",
+            "count", "count", "bytes", "seconds"
+        };
+        static const char *sources[] = {
+            "ml", "ml", "ml", "ml", "ml", "ml", "lens", "lens", "ml",
+            "ml", "canon", "canon", "rtc"
+        };
+        int n = 13, start = 0, emitted = 0, limit = 32, i;
+        int32_t want = 32;
+        char cursor[32];
+        if (json_get_str(args, "cursor", cursor, sizeof(cursor), 0, err) < 0) return -1;
+        if (json_get_i32(args, "limit", &want, 0, err) < 0) return -1;
+        {
+            uint32_t start_u = 0;
+            if (mcp_cursor_u32(cursor, (uint32_t)n, &start_u, err) < 0) return -1;
+            start = (int)start_u;
+        }
+        if (want > 0 && want <= 32) limit = want;
         mcp_write_ok_prefix(r);
         mcp_puts(r, "{\"sensors\":[");
-        mcp_puts(r, "{\"id\":\"battery_bars\",\"unit\":\"bars\",\"source\":\"ml\",\"available\":true},");
-        mcp_puts(r, "{\"id\":\"battery_percent\",\"unit\":\"percent\",\"source\":\"ml\",\"available\":");
-        mcp_puts(r, plat_is_fake() ? "true" : "false");
-        mcp_puts(r, "},{\"id\":\"efic_temp_raw\",\"unit\":\"raw\",\"source\":\"ml\",\"available\":true},");
-        mcp_puts(r, "{\"id\":\"efic_temp_c\",\"unit\":\"C\",\"source\":\"ml\",\"available\":");
-        mcp_puts(r, plat_is_fake() ? "true" : "false");
-        mcp_puts(r, "},{\"id\":\"camera_temp_c\",\"unit\":\"C\",\"source\":\"ml\",\"available\":");
-        mcp_puts(r, plat_is_fake() ? "true" : "false");
-        mcp_puts(r, "},{\"id\":\"heap_free\",\"unit\":\"bytes\",\"source\":\"ml\",\"available\":true},");
-        mcp_puts(r, "{\"id\":\"focal_length_mm\",\"unit\":\"mm\",\"source\":\"lens\",\"available\":true},");
-        mcp_puts(r, "{\"id\":\"focus_distance_cm\",\"unit\":\"cm\",\"source\":\"lens\",\"available\":true},");
-        mcp_puts(r, "{\"id\":\"shutter_count\",\"unit\":\"count\",\"source\":\"ml\",\"available\":true},");
-        mcp_puts(r, "{\"id\":\"shutter_count_lv\",\"unit\":\"count\",\"source\":\"ml\",\"available\":true},");
-        mcp_puts(r, "{\"id\":\"remaining_shots\",\"unit\":\"count\",\"source\":\"canon\",\"available\":true},");
-        mcp_puts(r, "{\"id\":\"shooting_card_free_bytes\",\"unit\":\"bytes\",\"source\":\"canon\",\"available\":true},");
-        mcp_puts(r, "{\"id\":\"clock_unix\",\"unit\":\"seconds\",\"source\":\"rtc\",\"available\":true}");
-        mcp_puts(r, "],\"next_cursor\":null}");
+        for (i = start; i < n && emitted < limit; i++) {
+            int avail = 1;
+            if (!plat_is_fake() && (strcmp(ids[i], "battery_percent") == 0 ||
+                                    strcmp(ids[i], "efic_temp_c") == 0 ||
+                                    strcmp(ids[i], "camera_temp_c") == 0))
+                avail = 0;
+            if (emitted) mcp_putc(r, ',');
+            mcp_puts(r, "{\"id\":");
+            mcp_put_json_str(r, ids[i]);
+            mcp_puts(r, ",\"unit\":");
+            mcp_put_json_str(r, units[i]);
+            mcp_puts(r, ",\"source\":");
+            mcp_put_json_str(r, sources[i]);
+            mcp_puts(r, ",\"available\":");
+            mcp_puts(r, avail ? "true" : "false");
+            mcp_putc(r, '}');
+            emitted++;
+        }
+        mcp_puts(r, "],\"next_cursor\":");
+        if (start + emitted < n) {
+            char cbuf[16];
+            mcp_out co;
+            mcp_out_init(&co, cbuf, sizeof(cbuf));
+            mcp_put_i32(&co, start + emitted);
+            mcp_put_json_str(r, cbuf);
+        } else mcp_puts(r, "null");
+        mcp_putc(r, '}');
         mcp_write_ok_suffix(r);
         return 0;
     }

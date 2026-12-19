@@ -77,6 +77,8 @@ typedef struct {
     char path[160];
     char stage_path[160];
     char expected_etag[129];
+    uint32_t mtime;
+    int etag_checked;
     uint32_t range_off[16];
     uint32_t range_len[16];
     int range_n;
@@ -91,7 +93,6 @@ typedef struct {
     uint8_t *blob;       /* optional heap payload for LV/raw frames */
     uint32_t blob_cap;
     int closed;
-    int etag_checked;      /* expected_etag verified at etag_seq */
     uint32_t etag_seq;
 } mcp_handle;
 
@@ -190,6 +191,7 @@ void mcp_liveview_reset_owned(void);
 #ifdef MCP_HOST
 extern int mcp_host_failpoint;
 extern int mcp_host_fail_skip;
+void plat_host_publish_clip(const char *logical);
 #endif
 extern int mcp_expired_lock;
 /* Lease idle-expired while an MCP recording (or pending clip) still needs video_stop. */
@@ -219,6 +221,10 @@ mcp_handle *mcp_handle_alloc(int kind);
 mcp_handle *mcp_handle_find_id(uint32_t id);
 mcp_handle *mcp_handle_find_str(const char *id);
 void mcp_handle_release(mcp_handle *h);
+void mcp_stage_gc(void);
+void mcp_bulk_service(void);
+void mcp_bulk_reset(void);
+extern int mcp_stage_defer;
 void mcp_id_from_u32(char *dst, const char *prefix, uint32_t id, uint32_t gen);
 int mcp_id_parse(const char *s, const char *prefix, uint32_t *id, uint32_t *gen);
 int mcp_cursor_u32(const char *cursor, uint32_t max_ok, uint32_t *out, mcp_err *err);
@@ -285,6 +291,7 @@ int plat_fs_present(const char *volume);
 int plat_fs_space(const char *volume, uint64_t *free_bytes, uint64_t *total_bytes, int *writable, uint32_t *generation);
 void plat_test_set_free(uint64_t bytes);
 int plat_fs_stat(const char *native, int *is_dir, uint32_t *size, uint32_t *mtime, uint32_t *attr);
+int plat_fs_probe(const char *native, int *is_dir, uint32_t *size);
 int plat_fs_list(const char *native, int index, char *name, int ncap, int *is_dir, uint32_t *size, uint32_t *mtime);
 /* One directory walk: fill up to `limit` entries starting at 0-based `start`.
  * `names` holds `limit` consecutive buffers of `ncap` bytes each.
@@ -385,6 +392,7 @@ extern int mcp_log_count;
 extern int mcp_log_dropped;
 
 void mcp_log(const char *msg);
+void mcp_audit(const char *tool, const char *outcome, int profile);
 void mcp_bump_revision(void);
 uint32_t mcp_alloc_id(void);
 

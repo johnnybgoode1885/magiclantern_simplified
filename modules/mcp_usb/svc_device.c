@@ -39,8 +39,8 @@ int mcp_svc_device(const char *name, const jobject *args, mcp_out *r, mcp_err *e
         char cursor[32];
         int32_t limit = 32;
         int start = 0, i, emitted = 0;
-        json_get_str(args, "cursor", cursor, sizeof(cursor), 0, err);
-        json_get_i32(args, "limit", &limit, 0, err);
+        if (json_get_str(args, "cursor", cursor, sizeof(cursor), 0, err) < 0) return -1;
+        if (json_get_i32(args, "limit", &limit, 0, err) < 0) return -1;
         {
             uint32_t start_u = 0;
             if (mcp_cursor_u32(cursor, (uint32_t)mcp_tool_count, &start_u, err) < 0) return -1;
@@ -153,10 +153,10 @@ int mcp_svc_device(const char *name, const jobject *args, mcp_out *r, mcp_err *e
         int i, first = 1, emitted = 0;
         uint32_t skip = 0, seen = 0;
         int32_t limit = 32;
-        char state[20], cursor[32];
-        json_get_str(args, "state", state, sizeof(state), 0, err);
-        json_get_str(args, "cursor", cursor, sizeof(cursor), 0, err);
-        json_get_i32(args, "limit", &limit, 0, err);
+        char state[32], cursor[32];
+        if (json_get_str(args, "state", state, sizeof(state), 0, err) < 0) return -1;
+        if (json_get_str(args, "cursor", cursor, sizeof(cursor), 0, err) < 0) return -1;
+        if (json_get_i32(args, "limit", &limit, 0, err) < 0) return -1;
         {
             uint32_t start_u = 0;
             if (mcp_cursor_u32(cursor, 0xffffffffu, &start_u, err) < 0) return -1;
@@ -200,7 +200,10 @@ int mcp_svc_device(const char *name, const jobject *args, mcp_out *r, mcp_err *e
             mcp_err_set(err, "NOT_FOUND", "job not found", 0, "not_applied");
             return -1;
         }
-        if (strcmp(j->state, "succeeded") == 0 || strcmp(j->state, "failed") == 0) {
+        /* Only in-flight jobs can be cancelled. Finished partial/unconfirmed
+         * captures already wrote files; rewriting them as cancelled invites a
+         * duplicate shoot. */
+        if (strcmp(j->state, "queued") != 0 && strcmp(j->state, "running") != 0) {
             mcp_write_ok_prefix(r);
             mcp_puts(r, "{\"accepted\":false,\"state\":");
             mcp_put_json_str(r, j->state);
@@ -220,8 +223,8 @@ int mcp_svc_device(const char *name, const jobject *args, mcp_out *r, mcp_err *e
         int32_t limit = 32;
         int i, emitted = 0;
         uint32_t seq = 0;
-        json_get_str(args, "cursor", cursor, sizeof(cursor), 0, err);
-        json_get_i32(args, "limit", &limit, 0, err);
+        if (json_get_str(args, "cursor", cursor, sizeof(cursor), 0, err) < 0) return -1;
+        if (json_get_i32(args, "limit", &limit, 0, err) < 0) return -1;
         if (mcp_cursor_u32(cursor, 0xffffffffu, &seq, err) < 0) return -1;
         if (limit <= 0 || limit > 32) limit = 32;
         {

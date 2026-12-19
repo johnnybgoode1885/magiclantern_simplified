@@ -20,6 +20,31 @@ def digest_args(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def camera_now(hello: dict | None, hello_mono: float | None = None) -> int | None:
+    """Estimate current camera wall clock from HELLO ``camera_unix_time``.
+
+    Adds host monotonic elapsed since HELLO so grants stay valid for a long
+    session. Returns None when the camera did not report a usable clock.
+    """
+    if not hello:
+        return None
+    base = hello.get("camera_unix_time", hello.get("unix_time"))
+    if base is None:
+        return None
+    try:
+        value = int(base)
+    except (TypeError, ValueError):
+        return None
+    if value <= 0:
+        return None
+    if hello_mono is None:
+        return value
+    elapsed = int(time.monotonic() - float(hello_mono))
+    if elapsed < 0:
+        elapsed = 0
+    return value + elapsed
+
+
 def make_grant(
     boot_id: str,
     lease_id: str,
@@ -31,10 +56,13 @@ def make_grant(
     key: bytes | None = None,
     now: int | None = None,
 ) -> str:
-    """`now` is the camera's clock (see HELLO unix_time); the camera RTC is
-    usually local time, so host UTC would put the expiry outside its window."""
+    """Build a grant. ``now`` must track the camera wall clock (HELLO
+    ``camera_unix_time`` plus elapsed). Host UTC is only a fallback when the
+    camera did not report a clock.
+    """
     global _grant_counter
-    expiry = int(now if now is not None else time.time()) + 60
+    base = int(now) if now and int(now) > 0 else int(time.time())
+    expiry = base + 60
     counter = _grant_counter
     _grant_counter += 1
     msg = (

@@ -77,6 +77,20 @@ class McpTests(unittest.TestCase):
         for line in proc.stdout.splitlines():
             json.loads(line)
 
+    def test_negotiates_2025_06_18(self):
+        proc, lines = run_mcp([
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}},
+        ])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(lines[0]["result"]["protocolVersion"], "2025-06-18")
+
+    def test_unknown_version_falls_back(self):
+        proc, lines = run_mcp([
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2099-01-01", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}},
+        ])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(lines[0]["result"]["protocolVersion"], "2025-11-25")
+
     def test_schema_count(self):
         schema = json.loads((ROOT / "protocol" / "tools.schema.json").read_text())
         self.assertGreaterEqual(len(schema["tools"]), 100)
@@ -84,6 +98,9 @@ class McpTests(unittest.TestCase):
         self.assertEqual(len(names), len(set(names)))
         for t in schema["tools"]:
             self.assertEqual(t["inputSchema"]["additionalProperties"], False)
+        by_name = {t["name"]: t for t in schema["tools"]}
+        self.assertEqual(by_name["artifact_info"]["inputSchema"]["properties"]["artifact_id"]["maxLength"], 64)
+        self.assertEqual(by_name["fs_read"]["inputSchema"]["properties"]["length"]["maximum"], 256)
 
 
 if __name__ == "__main__":

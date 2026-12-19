@@ -36,3 +36,23 @@ HELLO returns bounded JSON in a single IN data phase.
 
 SUBMIT success means the request was queued, not that the camera operation succeeded.
 The host retrieves the JSON-RPC result with FETCH, then ACK.
+
+## Resource limits (initial)
+
+| Limit | Value |
+|---|---|
+| JSON request / response page | 16 KiB; assembled response 64 KiB |
+| JSON nesting / tokens | 16 / 1024 |
+| Active request slots / jobs | 4 / 8 |
+| Active bulk handles | 8 |
+| Bulk chunk | 64 KiB |
+| Event ring | 64 records; overflow flag |
+| Directory / registry page | 32 entries |
+| Owned RAM | 64 KiB individual, 256 KiB aggregate |
+| Lease idle timeout | 60 s |
+
+## Retry and idempotency
+
+Mutations require host `op_id`. Identical retry with the same canonical digest returns the cached result; a reused nonce with different input is a conflict. Transport retry is allowed only when the outcome is known or the operation is safely replayable. After reboot or detach, handles expire. Ambiguous capture, delete, restart or commit must be reconciled from status, never blindly repeated (`OUTCOME_UNKNOWN`).
+
+File etags are opaque and weak: size, mtime, path, and the first and last 256 bytes. Directory etags mix one paged listing of immediate children. High-integrity replacement uses `sha256`, not a full-file etag read. USB connect retries once after clearing halted bulk endpoints.

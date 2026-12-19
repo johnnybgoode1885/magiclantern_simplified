@@ -8,8 +8,7 @@ static int parse_value_text(const jobject *args, const char *key, char *out, int
         return -1;
     }
     if (f->type == JV_STR) {
-        strncpy(out, f->s, (size_t)cap - 1);
-        out[cap - 1] = 0;
+        if (json_get_str(args, key, out, cap, 1, err) < 0) return -1;
         return 0;
     }
     if (f->type == JV_INT) {
@@ -44,10 +43,10 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
         int i, n = plat_setting_count();
         int32_t limit = 32;
         char cursor[32], group[32];
-        int start = 0, emitted = 0;
-        json_get_i32(args, "limit", &limit, 0, err);
-        json_get_str(args, "cursor", cursor, sizeof(cursor), 0, err);
-        json_get_str(args, "group", group, sizeof(group), 0, err);
+        int start = 0, emitted = 0, next = -1;
+        if (json_get_i32(args, "limit", &limit, 0, err) < 0) return -1;
+        if (json_get_str(args, "cursor", cursor, sizeof(cursor), 0, err) < 0) return -1;
+        if (json_get_str(args, "group", group, sizeof(group), 0, err) < 0) return -1;
         {
             uint32_t start_u = 0;
             if (mcp_cursor_u32(cursor, (uint32_t)n, &start_u, err) < 0) return -1;
@@ -62,7 +61,7 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
             plat_setting_desc(i, key, sizeof(key), g, sizeof(g), type, sizeof(type), &writable);
             if (group[0] && strcmp(group, g) != 0) continue;
             if (i < start) continue;
-            if (emitted >= limit) break;
+            if (emitted >= limit) { next = i; break; }
             if (emitted) mcp_putc(r, ',');
             mcp_puts(r, "{\"key\":");
             mcp_put_json_str(r, key);
@@ -90,11 +89,11 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
             emitted++;
         }
         mcp_puts(r, "],\"next_cursor\":");
-        if (emitted >= limit && i + 1 < n) {
+        if (next >= 0) {
             char cbuf[16];
             mcp_out co;
             mcp_out_init(&co, cbuf, sizeof(cbuf));
-            mcp_put_i32(&co, i + 1);
+            mcp_put_i32(&co, next);
             mcp_put_json_str(r, cbuf);
         } else mcp_puts(r, "null");
         mcp_putc(r, '}');
@@ -184,41 +183,58 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
         int dry = 0;
         char policy[24];
         const jfield *changes = json_get(args, "changes");
-        json_get_bool(args, "dry_run", &dry, 0, 0, err);
-        json_get_str(args, "policy", policy, sizeof(policy), 0, err);
+        if (json_get_bool(args, "dry_run", &dry, 0, 0, err) < 0) return -1;
+        if (json_get_str(args, "policy", policy, sizeof(policy), 0, err) < 0) return -1;
         if (changes && changes->type == JV_ARR) {
             const char *p = changes->raw;
             int n = changes->rawlen, i = 0;
             while (i < n) {
                 if (p[i] == '{') {
                     char key[32] = {0};
-                    int j = i, depth = 0, start = i, fit = 1;
-                    do {
-                        if (p[j] == '{') depth++;
-                        else if (p[j] == '}') depth--;
-                        j++;
-                    } while (j < n && depth > 0);
-                    {
-                        const char *k = strstr(p + start, "\"key\"");
-                        if (k && k < p + j) {
-                            k = strchr(k + 5, '"');
-                            if (k) {
-                                int c = 0;
-                                k++;
-                                while (*k && *k != '"' && c + 1 < (int)sizeof(key)) key[c++] = *k++;
-                                if (*k && *k != '"') fit = 0;
-                                key[c] = 0;
-                            }
+                    int j = i, depth = 0, start = i, in_str = 0, fi;
+                    jobject change;
+                    mcp_err perr;
+                    for (; j < n; j++) {
+                        char c = p[j];
+                        if (in_str) {
+                            if (c == '\\' && j + 1 < n) { j++; continue; }
+                            if (c == '"') in_str = 0;
+                            continue;
+                        }
+                        if (c == '"') { in_str = 1; continue; }
+                        if (c == '{') depth++;
+                        else if (c == '}') {
+                            depth--;
+                            if (depth == 0) { j++; break; }
                         }
                     }
-                    if (!fit) {
-                        mcp_err_set(err, "INVALID_ARGUMENT", "setting key does not fit", 0, "not_applied");
+                    if (depth != 0) {
+                        mcp_err_set(err, "INVALID_ARGUMENT", "batch change object is truncated", 0, "not_applied");
                         return -1;
                     }
-                    if (!key[0]) {
-                        mcp_err_set(err, "INVALID_ARGUMENT", "batch change is missing key", 0, "not_applied");
+                    memset(&perr, 0, sizeof(perr));
+                    if (json_parse_object(p + start, j - start, &change, &perr) < 0) {
+                        mcp_err_set(err, "INVALID_ARGUMENT", "batch change is not a valid object", 0, "not_applied");
                         return -1;
                     }
+                    for (fi = 0; fi < change.n; fi++) {
+                        if (strcmp(change.f[fi].key, "key") != 0 && strcmp(change.f[fi].key, "value") != 0) {
+                            mcp_err_set(err, "INVALID_ARGUMENT", "unknown batch change field", 0, "not_applied");
+                            return -1;
+                        }
+                    }
+                    {
+                        const jfield *kf = json_get(&change, "key");
+                        if (!kf || kf->type != JV_STR) {
+                            mcp_err_set(err, "INVALID_ARGUMENT", "batch key is required", 0, "not_applied");
+                            return -1;
+                        }
+                        if (kf->slen >= (int)sizeof(key)) {
+                            mcp_err_set(err, "INVALID_ARGUMENT", "setting key does not fit", 0, "not_applied");
+                            return -1;
+                        }
+                    }
+                    if (json_get_str(&change, "key", key, sizeof(key), 1, err) < 0) return -1;
                     {
                         char scratch[48];
                         if (setting_writable(key) != 1 || plat_setting_get(key, scratch, (int)sizeof(scratch)) < 0) {
@@ -257,45 +273,74 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
                     char key[32] = {0};
                     char value[48] = {0};
                     char observed[48];
-                    int j = i, depth = 0;
+                    int j = i, depth = 0, in_str = 0, fi;
                     int start = i;
-                    int fit = 1;
-                    do {
-                        if (p[j] == '{') depth++;
-                        else if (p[j] == '}') depth--;
-                        j++;
-                    } while (j < n && depth > 0);
-                    {
-                        const char *k = strstr(p + start, "\"key\"");
-                        const char *v = strstr(p + start, "\"value\"");
-                        if (k && k < p + j) {
-                            k = strchr(k + 5, '"');
-                            if (k) {
-                                int c = 0;
-                                k++;
-                                while (*k && *k != '"' && c + 1 < (int)sizeof(key)) key[c++] = *k++;
-                                if (*k && *k != '"') fit = 0;
-                                key[c] = 0;
-                            }
+                    jobject change;
+                    mcp_err perr;
+                    for (; j < n; j++) {
+                        char c = p[j];
+                        if (in_str) {
+                            if (c == '\\' && j + 1 < n) { j++; continue; }
+                            if (c == '"') in_str = 0;
+                            continue;
                         }
-                        if (!v || v >= p + j) {
+                        if (c == '"') { in_str = 1; continue; }
+                        if (c == '{') depth++;
+                        else if (c == '}') {
+                            depth--;
+                            if (depth == 0) { j++; break; }
+                        }
+                    }
+                    if (depth != 0) {
+                        mcp_err_set(err, "INVALID_ARGUMENT", "batch change object is truncated", 0, "not_applied");
+                        return -1;
+                    }
+                    memset(&perr, 0, sizeof(perr));
+                    if (json_parse_object(p + start, j - start, &change, &perr) < 0) {
+                        mcp_err_set(err, "INVALID_ARGUMENT", "batch change is not a valid object", 0, "not_applied");
+                        return -1;
+                    }
+                    for (fi = 0; fi < change.n; fi++) {
+                        if (strcmp(change.f[fi].key, "key") != 0 && strcmp(change.f[fi].key, "value") != 0) {
+                            mcp_err_set(err, "INVALID_ARGUMENT", "unknown batch change field", 0, "not_applied");
+                            return -1;
+                        }
+                    }
+                    {
+                        const jfield *kf = json_get(&change, "key");
+                        if (!kf || kf->type != JV_STR) {
+                            mcp_err_set(err, "INVALID_ARGUMENT", "batch key is required", 0, "not_applied");
+                            return -1;
+                        }
+                        if (kf->slen >= (int)sizeof(key)) {
+                            mcp_err_set(err, "INVALID_ARGUMENT", "setting key does not fit", 0, "not_applied");
+                            return -1;
+                        }
+                    }
+                    if (json_get_str(&change, "key", key, sizeof(key), 1, err) < 0) return -1;
+                    {
+                        const jfield *vf = json_get(&change, "value");
+                        if (!vf) {
                             mcp_err_set(err, "INVALID_ARGUMENT", "batch value is required", 0, "not_applied");
                             return -1;
                         }
-                        v += 7;
-                        while (*v && (*v == ':' || *v == ' ')) v++;
-                        if (*v == '"') {
-                            int c = 0;
-                            v++;
-                            while (*v && *v != '"' && c + 1 < (int)sizeof(value)) value[c++] = *v++;
-                            if (*v && *v != '"') fit = 0;
-                            value[c] = 0;
+                        if (vf->type == JV_STR) {
+                            if (json_get_str(&change, "value", value, sizeof(value), 1, err) < 0) return -1;
+                        } else if (vf->type == JV_INT) {
+                            mcp_out vo;
+                            if (vf->i < -2147483648LL || vf->i > 2147483647LL) {
+                                mcp_err_set(err, "OUT_OF_RANGE", "setting value does not fit in 32 bits", 0, "not_applied");
+                                return -1;
+                            }
+                            mcp_out_init(&vo, value, (int)sizeof(value));
+                            mcp_put_i32(&vo, (int32_t)vf->i);
+                            if (vo.err) {
+                                mcp_err_set(err, "INVALID_ARGUMENT", "batch value does not fit", 0, "not_applied");
+                                return -1;
+                            }
                         } else {
-                            int c = 0;
-                            if (*v == '-') value[c++] = *v++;
-                            while (*v >= '0' && *v <= '9' && c + 1 < (int)sizeof(value)) value[c++] = *v++;
-                            if (*v >= '0' && *v <= '9') fit = 0;
-                            value[c] = 0;
+                            mcp_err_set(err, "INVALID_ARGUMENT", "batch value must be string or integer", 0, "not_applied");
+                            return -1;
                         }
                     }
                     if (!first) mcp_putc(&oc, ',');
@@ -304,7 +349,7 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
                     mcp_put_json_str(&oc, key);
                     if (dry || stop) {
                         mcp_puts(&oc, stop ? ",\"status\":\"skipped\"}" : ",\"status\":\"planned\"}");
-                    } else if (!fit || !key[0] || plat_setting_get(key, observed, (int)sizeof(observed)) < 0) {
+                    } else if (!key[0] || plat_setting_get(key, observed, (int)sizeof(observed)) < 0) {
                         failed = 1;
                         strncpy(failed_key, key, sizeof(failed_key) - 1);
                         mcp_puts(&oc, ",\"status\":\"unsupported\"}");

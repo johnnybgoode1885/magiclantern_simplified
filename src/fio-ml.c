@@ -424,6 +424,21 @@ int FIO_GetFileSize(const char * filename, uint32_t * size)
     return _FIO_GetFileSize(new_filename, size);
 }
 
+#ifdef CONFIG_5D4
+int _FIO_GetFileSize64(const char * filename, uint64_t * size);
+int FIO_GetFileSize64(const char * filename, uint64_t * size)
+{
+    char new_filename[FIO_MAX_PATH_LENGTH];
+    if (filename == NULL || size == NULL)
+    {
+        return -1;
+    }
+
+    fixup_filename(new_filename, filename, sizeof(new_filename));
+    return _FIO_GetFileSize64(new_filename, size);
+}
+#endif
+
 int _FIO_RemoveFile(const char * filename);
 int FIO_RemoveFile(const char * filename)
 {

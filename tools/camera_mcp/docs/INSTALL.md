@@ -9,7 +9,7 @@ make -C modules/mcp_usb build/module_complete
 
 Outputs: `modules/mcphello/build/mcphello.mo`, `modules/mcp_usb/build/mcpusb.mo`.
 
-Bring-up uses `mcphello.mo` first for H01/H02 HELLO, then `mcpusb.mo`.
+Bring-up uses `mcphello.mo` first for H01/H02 HELLO, then `mcpusb.mo`. Both register PTP `0xA1EC`. Enabled modules load alphabetically, so `mcphello` must be OFF before `mcpusb` can register.
 
 `mcpusb` / `mcphello` stay **opt-in**: they are not in `platform/5D4.133` `ENABLED_MODULES` / the standard zip until a named milestone (host CI green + agreed H01–H02 HELLO on a body, or an explicit operator waive). Until then, build and copy the `.mo` files by hand.
 

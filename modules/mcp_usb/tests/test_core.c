@@ -5,6 +5,7 @@
 #include <stdlib.h>
 
 extern void plat_host_reset_fs(void);
+extern void plat_host_mark_oversize(const char *native);
 
 static int fails;
 
@@ -63,6 +64,44 @@ static void test_json(void)
     }
 }
 
+static void test_schema_prop_exact(void)
+{
+    /* size_bytes listed before size: a prefix match would type-check size as integer. */
+    struct mcp_tool_desc tool;
+    jobject args;
+    mcp_err err;
+    const char *schema =
+        "{\"type\":\"object\",\"properties\":{"
+        "\"size_bytes\":{\"type\":\"integer\",\"minimum\":0},"
+        "\"size\":{\"type\":\"string\",\"maxLength\":20}"
+        "},\"additionalProperties\":false,\"required\":[\"size\"]}";
+    const char *raw = "{\"size\":\"4\"}";
+    memset(&tool, 0, sizeof(tool));
+    tool.name = "schema_prefix_probe";
+    tool.schema = schema;
+    memset(&err, 0, sizeof(err));
+    expect(json_parse_object(raw, (int)strlen(raw), &args, &err) == 0, "prefix probe args parse");
+    expect(mcp_reject_unknown_schema(&tool, &args, &err) == 0,
+           "schema property lookup must match exact keys, not prefixes");
+}
+
+static void test_schema_pattern_and_item_len(void)
+{
+    char json[1024];
+    char key[160];
+    char req[320];
+    int i;
+    mcp_init();
+    plat_host_reset_fs();
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":40,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_read\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM/README.TXT\",\"offset\":\"1x\"}}}", json, sizeof(json));
+    expect(strstr(json, "does not match pattern") != NULL, "u64s offset must match the digit pattern");
+    for (i = 0; i < 129; i++) key[i] = 'a';
+    key[129] = 0;
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":41,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_get\",\"arguments\":{\"keys\":[\"%s\"]}}}", key);
+    rpc(req, json, sizeof(json));
+    expect(strstr(json, "string exceeds maxLength") != NULL, "array item strings enforce maxLength");
+}
+
 static void test_path(void)
 {
     char out[128];
@@ -71,6 +110,7 @@ static void test_path(void)
     expect(mcp_path_normalize("sd", "/../etc", out, sizeof(out), &err) < 0, "traversal");
     expect(mcp_path_normalize("sd", "A:/DCIM", out, sizeof(out), &err) < 0, "drive prefix");
     expect(mcp_path_protected("/AUTOEXEC.BIN") == 1, "protected boot file");
+    expect(mcp_path_protected("/ML") == 1 && mcp_path_protected("/ML/MODULES") == 1, "the ML tree is protected");
     expect(mcp_path_protected("/MCPJRN") == 1 && mcp_path_protected("/MCPJRN/J1") == 1, "journal records are protected");
     /* A trailing slash must not hide a trailing dot or space (FAT drops them). */
     expect(mcp_path_normalize("sd", "/ML/MODULES./", out, sizeof(out), &err) < 0, "trailing dot behind slash");
@@ -81,6 +121,17 @@ static void test_path(void)
     expect(mcp_path_normalize("sd", "/dcim//100canon/", out, sizeof(out), &err) == 0 &&
            strcmp(out, "/DCIM/100CANON") == 0, "slashes collapse and case folds");
     expect(mcp_path_normalize("sd", "/", out, sizeof(out), &err) == 0 && strcmp(out, "/") == 0, "root stays root");
+    {
+        char longp[140];
+        int i;
+        longp[0] = '/';
+        for (i = 1; i < 127; i++) longp[i] = 'A';
+        longp[127] = 0;
+        expect(mcp_path_normalize("sd", longp, out, sizeof(out), &err) == 0, "a 127-character path is accepted");
+        longp[127] = 'A';
+        longp[128] = 0;
+        expect(mcp_path_normalize("sd", longp, out, sizeof(out), &err) < 0, "a 128-character path is rejected");
+    }
 }
 
 static void test_hello_and_info(void)
@@ -93,12 +144,17 @@ static void test_hello_and_info(void)
     plat_host_reset_fs();
     expect(mcp_wire(MCP_SUB_HELLO, 1, 0, 0, 0, NULL, 0, out, sizeof(out), &out_len, &rc) == 0, "hello");
     expect(out_len > 10 && memcmp(out, "{\"magic\":\"MLMP\"", 14) == 0, "hello magic");
+    expect(strstr((const char *)out, "\"camera_unix_time\":") != NULL, "hello reports camera wall clock for grants");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}", json, sizeof(json));
     expect(strstr(json, "\"result\"") != NULL, "ping");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}", json, sizeof(json));
     expect(strstr(json, "camera_info") != NULL, "tools/list camera_info");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"tools/list\",\"params\":{\"cursor\":\"999999999999\"}}", json, sizeof(json));
     expect(strstr(json, "cursor is too large") != NULL, "a huge tools list cursor is rejected");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"tools/list\",\"params\":{\"limit\":0}}", json, sizeof(json));
+    expect(strstr(json, "limit must be 1..32") != NULL, "tools/list rejects a zero limit");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":23,\"method\":\"tools/list\",\"params\":{\"limit\":\"8\"}}", json, sizeof(json));
+    expect(strstr(json, "field must be int32") != NULL, "tools/list rejects a string limit");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"camera_info\",\"arguments\":{}}}", json, sizeof(json));
     expect(strstr(json, "5D4") != NULL, "camera_info model");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"nope\"}", json, sizeof(json));
@@ -235,6 +291,9 @@ static void test_ram(void)
     expect(strstr(json, "ram-") != NULL, "ram_alloc");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"ram_list\",\"arguments\":{}}}", json, sizeof(json));
     expect(strstr(json, "objects") != NULL, "ram_list");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\",\"params\":{\"name\":\"diag_logs\",\"arguments\":{\"limit\":32}}}", json, sizeof(json));
+    expect(strstr(json, "ram_alloc ok") != NULL, "audit log records mutation outcome and tool");
+    expect(strstr(json, " p=") != NULL, "audit log records approved profile scope");
 }
 
 static void test_unavailable(void)
@@ -375,10 +434,10 @@ static void test_ml_batch_rollback(void)
     expect(strstr(json, "\"status\":\"applied\"") != NULL, "ML batch applies a known setting");
     expect(plat_ml_setting_get("module.console", &value) == 0 && value == 1, "module.console keeps the applied value");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":442,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_settings_set_many\",\"arguments\":{\"changes\":[{\"key\":\"module.console\",\"value\":0},{\"key\":\"module.console.with.a.name.that.exceeds.the.buffer\",\"value\":1}]},\"_mcp\":{\"op_id\":\"mlb3\"}}}", json, sizeof(json));
-    expect(strstr(json, "setting key does not fit") != NULL, "a too-long ML setting key is rejected");
+    expect(strstr(json, "setting key does not fit") != NULL || strstr(json, "string exceeds maxLength") != NULL, "a too-long ML setting key is rejected");
     expect(plat_ml_setting_get("module.console", &value) == 0 && value == 1, "a too-long ML key does not leave the earlier change");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":443,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_settings_get\",\"arguments\":{\"keys\":[\"module.console.with.a.name.that.exceeds.the.buffer\"]}}}", json, sizeof(json));
-    expect(strstr(json, "setting key does not fit") != NULL && strstr(json, "\"value\"") == NULL, "a too-long ML get key is not looked up");
+    expect((strstr(json, "setting key does not fit") != NULL || strstr(json, "string exceeds maxLength") != NULL) && strstr(json, "\"value\"") == NULL, "a too-long ML get key is not looked up");
 }
 
 static void test_batch_rollback(void)
@@ -407,11 +466,15 @@ static void test_batch_rollback(void)
     for (tick = 0; tick < 1001; tick++) plat_now_ms();
     for (tick = 0; tick < MCP_NONCE; tick++) mcp_nonces[tick].used = 0;
     rpc("{\"jsonrpc\":\"2.0\",\"id\":437,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set_many\",\"arguments\":{\"policy\":\"rollback_on_failure\",\"changes\":[{\"key\":\"iso\",\"value\":\"250\"},{\"key\":\"this-key-is-longer-than-the-setting-name-buffer\",\"value\":\"1\"}]},\"_mcp\":{\"op_id\":\"batch3\"}}}", json, sizeof(json));
-    expect(strstr(json, "setting key does not fit") != NULL, "a too-long setting key is rejected");
+    expect(strstr(json, "setting key does not fit") != NULL || strstr(json, "string exceeds maxLength") != NULL, "a too-long setting key is rejected");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":438,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_get\",\"arguments\":{\"keys\":[\"iso\"]}}}", json, sizeof(json));
     expect(strstr(json, "\"value\":\"180\"") != NULL, "a too-long setting key does not leave the earlier change");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":439,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_get\",\"arguments\":{\"keys\":[\"this-key-is-longer-than-the-setting-name-buffer\"]}}}", json, sizeof(json));
-    expect(strstr(json, "setting key does not fit") != NULL && strstr(json, "\"value\"") == NULL, "a too-long get key is not looked up");
+    expect((strstr(json, "setting key does not fit") != NULL || strstr(json, "string exceeds maxLength") != NULL) && strstr(json, "\"value\"") == NULL, "a too-long get key is not looked up");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":440,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"iso\",\"value\":\"123456789012345678901234567890123456789012345678\"},\"_mcp\":{\"op_id\":\"isolong\"}}}", json, sizeof(json));
+    expect(strstr(json, "string field too long") != NULL || strstr(json, "INVALID_ARGUMENT") != NULL, "a truncated setting value is rejected");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":441,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_get\",\"arguments\":{\"keys\":[\"iso\"]}}}", json, sizeof(json));
+    expect(strstr(json, "\"value\":\"180\"") != NULL, "a too-long setting value leaves the previous iso");
 }
 
 static void test_observed(void)
@@ -744,6 +807,32 @@ static void test_delete_space(void)
             }
         }
         for (tick = 0; tick < 1001; tick++) plat_now_ms();
+        for (tick = 0; tick < MCP_NONCE; tick++) mcp_nonces[tick].used = 0;
+        expect(grab_etag("/DCIM/NEW.BIN", etag, sizeof(etag)) == 0, "patch missing-length etag");
+        snprintf(args, sizeof(args), "{\"volume\":\"sd\",\"path\":\"/DCIM/NEW.BIN\",\"mode\":\"patch\",\"size\":\"4\",\"expected_etag\":\"%s\",\"ranges\":[{\"offset\":\"0\"},{\"offset\":\"50\",\"length\":\"2\"}]}", etag);
+        snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":529,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_write_begin\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"ptbad\"}}}", args);
+        rpc(req, json, sizeof(json));
+        expect(strstr(json, "patch range requires offset and length") != NULL || strstr(json, "INVALID_ARGUMENT") != NULL, "a patch range cannot borrow the next length");
+        for (tick = 0; tick < 1001; tick++) plat_now_ms();
+        for (tick = 0; tick < MCP_NONCE; tick++) mcp_nonces[tick].used = 0;
+        expect(grab_etag("/DCIM/NEW.BIN", etag, sizeof(etag)) == 0, "patch junk-length etag");
+        snprintf(args, sizeof(args), "{\"volume\":\"sd\",\"path\":\"/DCIM/NEW.BIN\",\"mode\":\"patch\",\"size\":\"3\",\"expected_etag\":\"%s\",\"ranges\":[{\"offset\":\"0\",\"length\":\"3abc\"}]}", etag);
+        snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":528,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_write_begin\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"ptjunk\"}}}", args);
+        rpc(req, json, sizeof(json));
+        expect(strstr(json, "all digits") != NULL || strstr(json, "INVALID_ARGUMENT") != NULL, "patch length rejects a digit prefix");
+        for (tick = 0; tick < 1001; tick++) plat_now_ms();
+        for (tick = 0; tick < MCP_NONCE; tick++) mcp_nonces[tick].used = 0;
+        expect(grab_etag("/DCIM/NEW.BIN", etag, sizeof(etag)) == 0, "patch decoy-field etag");
+        snprintf(args, sizeof(args),
+                 "{\"volume\":\"sd\",\"path\":\"/DCIM/NEW.BIN\",\"mode\":\"patch\",\"size\":\"1\",\"expected_etag\":\"%s\","
+                 "\"ranges\":[{\"note\":\"\\\"offset\\\":\\\"99\\\"\",\"offset\":\"0\",\"length\":\"1\"}]}",
+                 etag);
+        snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":531,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_write_begin\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"ptspoof\"}}}", args);
+        rpc(req, json, sizeof(json));
+        expect(strstr(json, "unknown input field") != NULL,
+               "patch ranges reject decoy fields and ignore offset text inside strings");
+        for (tick = 0; tick < 1001; tick++) plat_now_ms();
+        for (tick = 0; tick < MCP_NONCE; tick++) mcp_nonces[tick].used = 0;
         expect(grab_etag("/DCIM/NEW.BIN", etag, sizeof(etag)) == 0, "replace etag");
         snprintf(args, sizeof(args), "{\"volume\":\"sd\",\"path\":\"/DCIM/NEW.BIN\",\"mode\":\"replace\",\"size\":\"2\",\"expected_etag\":\"%s\"}", etag);
         snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":530,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_write_begin\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"rpa\"}}}", args);
@@ -907,7 +996,7 @@ static void test_delete_space(void)
     rpc("{\"jsonrpc\":\"2.0\",\"id\":551,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_list\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM\",\"limit\":1}}}", json, sizeof(json));
     {
         const char *cp = strstr(json, "\"next_cursor\":\"");
-        char cur[32];
+        char cur[40];
         int n = 0;
         expect(cp != NULL, "a partial directory list returns a cursor");
         if (cp) {
@@ -917,7 +1006,7 @@ static void test_delete_space(void)
                 n++;
             }
             cur[n] = 0;
-            expect(strchr(cur, ':') != NULL, "the directory cursor includes the media generation");
+            expect(strchr(cur, ':') != NULL && strrchr(cur, ':') != strchr(cur, ':'), "the directory cursor includes generation and path tag");
             plat_fs_write_all("B:/DCIM/GEN.BIN", (const uint8_t *)"G", 1);
             snprintf(args, sizeof(args), "{\"volume\":\"sd\",\"path\":\"/DCIM\",\"cursor\":\"%s\"}", cur);
             snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":552,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_list\",\"arguments\":%s}}", args);
@@ -1120,6 +1209,7 @@ static void test_bracket_partial(void)
         mcp_host_failpoint = 11;
         rpc("{\"jsonrpc\":\"2.0\",\"id\":512,\"method\":\"tools/call\",\"params\":{\"name\":\"photo_bracket\",\"arguments\":{\"ev_offsets\":[1,2],\"restore\":true},\"_mcp\":{\"op_id\":\"brks\"}}}", json, sizeof(json));
         expect(strstr(json, "\"exposures_confirmed\":1") != NULL, "a bracket confirms only shutter advances");
+        expect(strstr(json, "\"state\":\"partial\"") != NULL, "under-confirmed bracket is partial not succeeded");
         expect(strstr(json, "\"restored\":true") != NULL, "a partial shutter bracket still restores exposure");
         mcp_host_failpoint = 0;
     }
@@ -1213,8 +1303,36 @@ static void test_burst_partial(void)
             plat_shutter_count(&shut1);
             plat_remaining_shots(&left1);
             expect(strstr(json, "\"exposures_confirmed\":1") != NULL, "a burst confirms only the shots that advanced the shutter");
+            expect(strstr(json, "\"state\":\"partial\"") != NULL, "under-confirmed burst is partial not succeeded");
             expect(shut1 == shut0 + 1, "the skipped shutter advance is not counted twice");
             expect(left1 == left0 - 1, "a skipped shutter does not reduce remaining shots");
+            {
+                const char *jp = strstr(json, "\"job_id\":\"");
+                char jid[64];
+                char req[320];
+                char out[1024];
+                int ji = 0;
+                expect(jp != NULL, "partial burst returns a job id");
+                if (jp) {
+                    jp += 10;
+                    while (jp[ji] && jp[ji] != '"' && ji + 1 < (int)sizeof(jid)) {
+                        jid[ji] = jp[ji];
+                        ji++;
+                    }
+                    jid[ji] = 0;
+                    snprintf(req, sizeof(req),
+                             "{\"jsonrpc\":\"2.0\",\"id\":513,\"method\":\"tools/call\",\"params\":{\"name\":\"job_cancel\",\"arguments\":{\"job_id\":\"%s\"},\"_mcp\":{\"op_id\":\"jcx1\"}}}",
+                             jid);
+                    rpc(req, out, sizeof(out));
+                    expect(strstr(out, "\"accepted\":false") != NULL, "job_cancel refuses a finished partial burst");
+                    expect(strstr(out, "\"state\":\"partial\"") != NULL, "job_cancel leaves partial state alone");
+                    snprintf(req, sizeof(req),
+                             "{\"jsonrpc\":\"2.0\",\"id\":514,\"method\":\"tools/call\",\"params\":{\"name\":\"job_get\",\"arguments\":{\"job_id\":\"%s\"}}}",
+                             jid);
+                    rpc(req, out, sizeof(out));
+                    expect(strstr(out, "\"state\":\"partial\"") != NULL, "job_get still reports partial after refused cancel");
+                }
+            }
             mcp_host_failpoint = 0;
         }
         rpc("{\"jsonrpc\":\"2.0\",\"id\":507,\"method\":\"tools/call\",\"params\":{\"name\":\"photo_burst\",\"arguments\":{\"count\":2,\"interval_ms\":10001},\"_mcp\":{\"op_id\":\"burst3\"}}}", json, sizeof(json));
@@ -1519,6 +1637,25 @@ static void test_journal_restore(void)
     got = 0;
     expect(plat_fs_read("B:/DCIM/LATE", 0, gotb, 4, &got) == 0 && got == 4 && memcmp(gotb, "LATE", 4) == 0, "later journal is applied after stuck records");
     expect(plat_fs_exists("B:/MCPJRN/S1") && plat_fs_exists("B:/MCPJRN/S2"), "stuck journals remain");
+    plat_fs_mkdir("B:/MCPSTG");
+    plat_fs_mkdir("B:/MCPJRN");
+    plat_fs_write_all("B:/DCIM/BOTH", (const uint8_t *)"NEW", 3);
+    plat_fs_write_all("B:/MCPSTG/BX", (const uint8_t *)"OLD", 3);
+    memset(rec, 0, sizeof(rec));
+    memcpy(rec, "B:/DCIM/BOTH", 12);
+    memcpy(rec + 13, "B:/MCPSTG/BX", 12);
+    plat_fs_write_all("B:/MCPJRN/JB", (const uint8_t *)rec, 26);
+    mcp_fs_recover();
+    got = 0;
+    expect(plat_fs_read("B:/DCIM/BOTH", 0, gotb, 3, &got) == 0 && got == 3 && memcmp(gotb, "NEW", 3) == 0, "both-present keep the target");
+    expect(plat_fs_exists("B:/MCPSTG/BX"), "both-present keep the backup");
+    expect(plat_fs_exists("B:/MCPJRN/JB"), "both-present keep the journal");
+    memset(rec, 0, sizeof(rec));
+    memcpy(rec, "B:/DCIM/PROT", 12);
+    memcpy(rec + 13, "B:/ML/MODULES/x", 15);
+    plat_fs_write_all("B:/MCPJRN/JP", (const uint8_t *)rec, 29);
+    mcp_fs_recover();
+    expect(plat_fs_exists("B:/MCPJRN/JP"), "a non-staging backup path is not applied");
 }
 
 static void test_review_fixes(void)
@@ -1685,10 +1822,13 @@ static void test_review_fixes(void)
         mcp_wire(MCP_SUB_HELLO, 1, 0, 0, 0, NULL, 0, hello, sizeof(hello), &out_len, &rc);
         expect(mcp_video_stop_unknown == 1, "HELLO keeps unfinished max-duration state for video_stop");
         expect(mcp_lease_finalize_only == 1, "HELLO with an unfinished clip stays finalize-only");
-        mcp_video_stop_unknown = 0;
-        mcp_video_pending_clip[0] = 0;
+        plat_host_publish_clip("/DCIM/VID_LATE.MOV");
+        rpc("{\"jsonrpc\":\"2.0\",\"id\":315,\"method\":\"tools/call\",\"params\":{\"name\":\"video_stop\",\"arguments\":{\"recording_id\":\"rec-1\"},\"_mcp\":{\"op_id\":\"vstop4\"}}}", json, sizeof(json));
+        expect(strstr(json, "\"finalized\":true") != NULL, "video_stop retries last_clip after an unfinished stop");
+        expect(strstr(json, "/DCIM/VID_LATE.MOV") != NULL, "the recovered stop reports the late clip");
+        expect(mcp_video_stop_unknown == 0, "a recovered clip clears the unfinished-stop flag");
         mcp_apply_deferred_expired_lock();
-        expect(mcp_lease_finalize_only == 0, "clearing the unfinished clip ends finalize-only");
+        expect(mcp_lease_finalize_only == 0, "finalizing the late clip ends finalize-only");
     }
     {
         uint8_t hello[256];
@@ -1797,7 +1937,7 @@ static void test_sensor_watch(void)
     for (tick = 0; tick < 1001; tick++) plat_now_ms();
     for (tick = 0; tick < MCP_NONCE; tick++) mcp_nonces[tick].used = 0;
     rpc("{\"jsonrpc\":\"2.0\",\"id\":559,\"method\":\"tools/call\",\"params\":{\"name\":\"sensors_read\",\"arguments\":{\"ids\":[\"battery_bars_but_this_name_is_far_too_long\"]}}}", json, sizeof(json));
-    expect(strstr(json, "sensor id is too long") != NULL && strstr(json, "\"value\"") == NULL, "a long sensor id is not truncated into a sample");
+    expect((strstr(json, "sensor id is too long") != NULL || strstr(json, "string exceeds maxLength") != NULL) && strstr(json, "\"value\"") == NULL, "a long sensor id is not truncated into a sample");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":560,\"method\":\"tools/call\",\"params\":{\"name\":\"sensors_watch_open\",\"arguments\":{\"ids\":[\"battery_bars\"],\"interval_ms\":100,\"duration_s\":3601},\"_mcp\":{\"op_id\":\"wat1\"}}}", json, sizeof(json));
     expect(strstr(json, "3600") != NULL, "a long sensor watch is rejected");
     expect(mcp_watch_active == 0, "a rejected watch is not armed");
@@ -1826,11 +1966,34 @@ static void test_update_digest(void)
     char digest[65];
     const char *big_args = "{\"kind\":\"module\",\"manifest\":{\"total_bytes\":\"999999999999\"}}";
     const char *begin_args = "{\"kind\":\"module\",\"manifest\":{\"total_bytes\":\"4\"}}";
+    const char *empty_man = "{\"kind\":\"module\",\"manifest\":{}}";
+    const char *junk_man = "{\"kind\":\"module\",\"manifest\":{\"total_bytes\":\"4abc\"}}";
     const char *p;
     int i, tick;
     for (tick = 0; tick < 1001; tick++) plat_now_ms();
     for (tick = 0; tick < MCP_NONCE; tick++) mcp_nonces[tick].used = 0;
     plat_set_profile(4);
+    make_grant("upd0a", "ml_update_begin", empty_man, grant);
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":568,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_begin\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"upd0a\",\"grant\":\"%s\"}}}", empty_man, grant);
+    rpc(req, json, sizeof(json));
+    expect(strstr(json, "total_bytes") != NULL, "update begin requires manifest.total_bytes");
+    make_grant("upd0b", "ml_update_begin", junk_man, grant);
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":569,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_begin\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"upd0b\",\"grant\":\"%s\"}}}", junk_man, grant);
+    rpc(req, json, sizeof(json));
+    expect(strstr(json, "all digits") != NULL || strstr(json, "INVALID_ARGUMENT") != NULL, "update begin rejects a non-digit total_bytes");
+    {
+        const char *spoof = "{\"kind\":\"module\",\"manifest\":{\"label\":\"total_bytes64\",\"total_bytes\":\"4\"}}";
+        make_grant("upd0c", "ml_update_begin", spoof, grant);
+        snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":567,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_begin\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"upd0c\",\"grant\":\"%s\"}}}", spoof, grant);
+        rpc(req, json, sizeof(json));
+        expect(strstr(json, "unknown manifest field") != NULL, "update begin rejects non-total_bytes manifest keys");
+    }
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":566,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set_many\",\"arguments\":{\"policy\":\"best_effort\",\"changes\":[{\"a\":\"key\",\"b\":\"iso\",\"value\":\"3200\"}]},\"_mcp\":{\"op_id\":\"batchspoof\"}}}", json, sizeof(json));
+    expect(strstr(json, "unknown batch change field") != NULL, "batch rejects decoy keys that are not key/value");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":565,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_get\",\"arguments\":{\"keys\":[\"iso\",\"iso\",\"iso\",\"iso\",\"iso\",\"iso\",\"iso\",\"iso\",\"iso\",\"iso\",\"iso\",\"iso\",\"iso\",\"iso\",\"iso\",\"iso\",\"iso\"]}}}", json, sizeof(json));
+    expect(strstr(json, "array exceeds maxItems") != NULL, "string key arrays still enforce maxItems");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":564,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_get\",\"arguments\":{\"keys\":[\"iso{\",\"aperture\"]}}}", json, sizeof(json));
+    expect(strstr(json, "\"iso{\"") != NULL || strstr(json, "iso") != NULL, "braces inside string keys do not break array scans");
     make_grant("upd0", "ml_update_begin", big_args, grant);
     snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":570,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_begin\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"upd0\",\"grant\":\"%s\"}}}", big_args, grant);
     rpc(req, json, sizeof(json));
@@ -1930,11 +2093,10 @@ static void test_bulk_read_etag(void)
     handle = (uint32_t)strtoul(p + 14, NULL, 10);
     expect(mcp_wire(MCP_SUB_BULK_READ, handle, 0, 0, 4096, NULL, 0, out, sizeof(out), &out_len, &rc) == 0 &&
            out_len == 4096 && memcmp(out, data, 4096) == 0, "first chunk");
-    /* Same-size change behind the service's back: caught at the latest on the
-     * chunk that reaches the end of the file. */
+    /* A content change with a new mtime invalidates the transfer immediately. */
     plat_fs_write_chunk("B:/DCIM/DL.BIN", 100, (const uint8_t *)"XY", 2);
-    expect(mcp_wire(MCP_SUB_BULK_READ, handle, 4096, 0, 4096, NULL, 0, out, sizeof(out), &out_len, &rc) == 0,
-           "middle chunk without a service mutation");
+    expect(mcp_wire(MCP_SUB_BULK_READ, handle, 4096, 0, 4096, NULL, 0, out, sizeof(out), &out_len, &rc) < 0,
+           "middle chunk rejects changed mtime");
     expect(mcp_wire(MCP_SUB_BULK_READ, handle, 36000, 0, 4096, NULL, 0, out, sizeof(out), &out_len, &rc) < 0,
            "end-of-file chunk re-checks the etag");
     /* After a mutation through the service the next chunk re-checks too. */
@@ -2041,7 +2203,272 @@ static void test_module_guard(void)
     make_grant("mg4", "ml_module_remove", args, grant);
     snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":493,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_module_remove\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"mg4\",\"grant\":\"%s\"}}}", args, grant);
     rpc(req, json, sizeof(json));
-    expect(strstr(json, "string field too long") != NULL && strstr(json, "\"plan\"") == NULL, "an overlong module_id is rejected, not planned");
+    expect(strstr(json, "OUT_OF_RANGE") != NULL && strstr(json, "\"plan\"") == NULL, "an overlong module_id is rejected, not planned");
+}
+
+static void test_review12_adversarial(void)
+{
+    char json[4096];
+    char args[360];
+    char grant[96];
+    char req[800];
+    char id[80];
+    int tick, i, used = 0;
+    const char *p;
+
+    for (tick = 0; tick < 1001; tick++) plat_now_ms();
+    for (tick = 0; tick < MCP_NONCE; tick++) mcp_nonces[tick].used = 0;
+    plat_set_writes_unlocked(1);
+    plat_set_profile(4);
+
+    plat_fs_write_all("B:/DCIM/ETAG0.BIN", (const uint8_t *)"E0", 2);
+    snprintf(args, sizeof(args), "{\"volume\":\"sd\",\"path\":\"/DCIM/ETAG0.BIN\",\"expected_etag\":\"\"}");
+    make_grant("etag0", "fs_delete", args, grant);
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":580,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_delete\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"etag0\",\"grant\":\"%s\"}}}", args, grant);
+    rpc(req, json, sizeof(json));
+    expect(strstr(json, "expected_etag is required") != NULL, "delete rejects an empty etag");
+    expect(plat_fs_exists("B:/DCIM/ETAG0.BIN"), "an empty etag does not delete the file");
+    snprintf(args, sizeof(args), "{\"volume\":\"sd\",\"path\":\"/DCIM/ETAG0.BIN\",\"new_path\":\"/DCIM/ETAG1.BIN\",\"expected_etag\":\"\"}");
+    make_grant("etag1", "fs_rename", args, grant);
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":581,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_rename\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"etag1\",\"grant\":\"%s\"}}}", args, grant);
+    rpc(req, json, sizeof(json));
+    expect(strstr(json, "expected_etag is required") != NULL, "rename rejects an empty etag");
+    expect(plat_fs_exists("B:/DCIM/ETAG0.BIN"), "an empty rename etag leaves the source");
+    snprintf(args, sizeof(args), "{\"src_volume\":\"sd\",\"src_path\":\"/DCIM/ETAG0.BIN\",\"dst_volume\":\"sd\",\"dst_path\":\"/DCIM/ETAG1.BIN\",\"expected_etag\":\"\"}");
+    make_grant("etag2", "fs_move", args, grant);
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":582,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_move\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"etag2\",\"grant\":\"%s\"}}}", args, grant);
+    rpc(req, json, sizeof(json));
+    expect(strstr(json, "expected_etag is required") != NULL, "move rejects an empty etag");
+    snprintf(args, sizeof(args), "{\"volume\":\"sd\",\"path\":\"/DCIM/ETAG0.BIN\",\"size\":\"1\",\"expected_etag\":\"\"}");
+    make_grant("etag3", "fs_truncate", args, grant);
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":583,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_truncate\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"etag3\",\"grant\":\"%s\"}}}", args, grant);
+    rpc(req, json, sizeof(json));
+    expect(strstr(json, "expected_etag is required") != NULL, "truncate rejects an empty etag");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":584,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_read\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM/README.TXT\",\"length\":8}}}", json, sizeof(json));
+    expect(strstr(json, "\"hex\"") != NULL, "fs_read still allows an omitted etag");
+
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":585,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_get\",\"arguments\":{\"keys\":[[\"iso\"]]}}}", json, sizeof(json));
+    expect(strstr(json, "array item must be string") != NULL, "nested arrays are not string items");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":586,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set_many\",\"arguments\":{\"policy\":\"best_effort\",\"changes\":[{\"key\":\"iso\",\"value\":2147483648}]},\"_mcp\":{\"op_id\":\"batchov\"}}}", json, sizeof(json));
+    expect(strstr(json, "does not fit in 32 bits") != NULL, "a batch integer above int32 is rejected");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":587,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"iso\",\"value\":\"100\",\"expected_revision\":2147483648},\"_mcp\":{\"op_id\":\"revov\"}}}", json, sizeof(json));
+    expect(strstr(json, "OUT_OF_RANGE") != NULL || strstr(json, "expected_revision") != NULL, "expected_revision above int32 is rejected");
+
+    for (i = 0; i < 12; i++) {
+        const char *idp;
+        char oid[64];
+        int n = 0;
+        rpc("{\"jsonrpc\":\"2.0\",\"id\":588,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_read\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM/README.TXT\",\"length\":8}}}", json, sizeof(json));
+        expect(strstr(json, "no free handles") == NULL, "small reads keep a live handle until close");
+        idp = strstr(json, "obj-");
+        if (idp) {
+            while (idp[n] && idp[n] != '"' && idp[n] != '\\' && n + 1 < (int)sizeof(oid)) {
+                oid[n] = idp[n];
+                n++;
+            }
+            oid[n] = 0;
+            snprintf(args, sizeof(args), "{\"object_id\":\"%s\"}", oid);
+            snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":5881,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_transfer_close\",\"arguments\":%s}}", args);
+            rpc(req, json, sizeof(json));
+        }
+    }
+    used = 0;
+    for (i = 0; i < MCP_HANDLES; i++) if (mcp_handles[i].used) used++;
+    expect(used < MCP_HANDLES, "closed read handles are reclaimed");
+
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":589,\"method\":\"tools/call\",\"params\":{\"name\":\"sensors_list\",\"arguments\":{\"limit\":1}}}", json, sizeof(json));
+    expect(strstr(json, "\"next_cursor\":\"1\"") != NULL, "sensors_list honors limit");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":590,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_settings_list\",\"arguments\":{\"limit\":1,\"scope\":\"module\"}}}", json, sizeof(json));
+    expect(strstr(json, "module.") != NULL && strstr(json, "\"next_cursor\"") != NULL, "ml_settings_list honors scope and limit");
+    for (tick = 0; tick < 1001; tick++) plat_now_ms();
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":5901,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_settings_list\",\"arguments\":{\"module_id\":\"lua\",\"limit\":32}}}", json, sizeof(json));
+    expect(strstr(json, "\"settings\":[]") != NULL && strstr(json, "not namespaced by module_id") != NULL, "ml_settings_list does not pretend module_id namespaces settings");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":5902,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_list\",\"arguments\":{\"limit\":1}}}", json, sizeof(json));
+    expect(strstr(json, "\"next_cursor\":\"1\"") != NULL, "canon_settings_list next cursor is the following index");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":5903,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_list\",\"arguments\":{\"limit\":1,\"cursor\":\"1\"}}}", json, sizeof(json));
+    expect(strstr(json, "\"key\":\"") != NULL && strstr(json, "\"next_cursor\":\"2\"") != NULL, "canon_settings_list page 2 is not skipped");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":591,\"method\":\"tools/call\",\"params\":{\"name\":\"diag_logs\",\"arguments\":{\"level\":\"error\"}}}", json, sizeof(json));
+    expect(strstr(json, "\"records\":[]") != NULL, "diag_logs honors a non-info level");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":592,\"method\":\"tools/call\",\"params\":{\"name\":\"video_status\",\"arguments\":{\"recording_id\":\"rec-9\"}}}", json, sizeof(json));
+    expect(strstr(json, "recording_id does not match") != NULL, "video_status honors recording_id");
+
+    {
+        const char *begin_args = "{\"kind\":\"module\",\"manifest\":{\"total_bytes\":\"4\"}}";
+        make_grant("ab0", "ml_update_begin", begin_args, grant);
+        snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":593,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_begin\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"ab0\",\"grant\":\"%s\"}}}", begin_args, grant);
+        rpc(req, json, sizeof(json));
+        p = strstr(json, "\"update_id\":\"");
+        expect(p != NULL, "abort test stages an update");
+        if (p) {
+            p += 13;
+            for (i = 0; p[i] && p[i] != '"' && i + 1 < (int)sizeof(id); i++) id[i] = p[i];
+            id[i] = 0;
+            snprintf(args, sizeof(args), "{\"update_id\":\"up-0-0\"}");
+            make_grant("ab2", "ml_update_abort", args, grant);
+            snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":595,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_abort\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"ab2\",\"grant\":\"%s\"}}}", args, grant);
+            rpc(req, json, sizeof(json));
+            expect(strstr(json, "no staged update") != NULL, "abort rejects a mismatched update_id");
+            expect(mcp_update_used == 1, "a mismatched abort leaves the staged update");
+            snprintf(args, sizeof(args), "{\"update_id\":\"%s\"}", id);
+            make_grant("ab3", "ml_update_abort", args, grant);
+            snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":596,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_abort\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"ab3\",\"grant\":\"%s\"}}}", args, grant);
+            rpc(req, json, sizeof(json));
+            expect(strstr(json, "ABORTED") != NULL || mcp_update_used == 0, "abort with the matching id discards staging");
+        }
+    }
+
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":597,\"method\":\"tools/call\",\"params\":{\"name\":\"camera_info\",\"arguments\":{},\"_mcp\":\"nope\"}}", json, sizeof(json));
+    expect(strstr(json, "_mcp must be an object") != NULL, "a non-object _mcp envelope is rejected");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":598,\"method\":\"tools/call\",\"params\":{\"name\":\"ram_alloc\",\"arguments\":{\"size\":16,\"label\":\"badg\"},\"_mcp\":{\"op_id\":\"badenv\",\"grant\":1}}}", json, sizeof(json));
+    expect(strstr(json, "field must be string") != NULL, "a malformed _mcp grant type is rejected");
+    plat_set_profile(4);
+    mcp_host_profile = 0;
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":599,\"method\":\"tools/call\",\"params\":{\"name\":\"camera_info\",\"arguments\":{}}}", json, sizeof(json));
+    expect(mcp_host_profile < 0, "omitted profile does not keep a prior host profile");
+
+    {
+        char root_etag[48];
+        for (tick = 0; tick < 1001; tick++) plat_now_ms();
+        for (tick = 0; tick < MCP_NONCE; tick++) mcp_nonces[tick].used = 0;
+        plat_fs_mkdir("B:/ML");
+        plat_fs_mkdir("B:/ML/MODULES");
+        plat_fs_mkdir("B:/TMPDEL");
+        plat_fs_write_all("B:/TMPDEL/BOOT.FIR", (const uint8_t *)"FW", 2);
+        expect(grab_etag("/TMPDEL", root_etag, sizeof(root_etag)) == 0, "directory etag before a recursive delete");
+        snprintf(args, sizeof(args), "{\"volume\":\"sd\",\"path\":\"/TMPDEL\",\"recursive\":true,\"confirm_plan\":true,\"expected_etag\":\"%s\"}", root_etag);
+        make_grant("rmroot", "fs_delete", args, grant);
+        snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":600,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_delete\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"rmroot\",\"grant\":\"%s\"}}}", args, grant);
+        rpc(req, json, sizeof(json));
+        expect(strstr(json, "protected path") != NULL, "recursive delete refuses a protected descendant");
+        expect(plat_fs_exists("B:/TMPDEL/BOOT.FIR") && plat_fs_exists("B:/ML/MODULES"), "protected descendants survive a recursive delete");
+        snprintf(args, sizeof(args), "{\"volume\":\"sd\",\"path\":\"/ML\",\"expected_etag\":\"0\"}");
+        make_grant("rmml", "fs_delete", args, grant);
+        snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":601,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_delete\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"rmml\",\"grant\":\"%s\"}}}", args, grant);
+        rpc(req, json, sizeof(json));
+        expect(strstr(json, "protected path") != NULL, "direct delete of /ML is refused");
+        expect(plat_fs_exists("B:/ML"), "the ML directory remains");
+    }
+
+    {
+        char root_etag[48];
+        char cur[40];
+        const char *cp;
+        int n = 0;
+        for (tick = 0; tick < 1001; tick++) plat_now_ms();
+        for (tick = 0; tick < MCP_NONCE; tick++) mcp_nonces[tick].used = 0;
+        plat_host_reset_fs();
+        plat_set_writes_unlocked(1);
+        plat_set_profile(4);
+        plat_fs_mkdir("B:/PAGE");
+        expect(grab_etag("/", root_etag, sizeof(root_etag)) == 0, "fresh root etag");
+        snprintf(args, sizeof(args), "{\"volume\":\"sd\",\"path\":\"/\",\"recursive\":true,\"expected_etag\":\"%s\"}", root_etag);
+        make_grant("rmslash", "fs_delete", args, grant);
+        snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":602,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_delete\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"rmslash\",\"grant\":\"%s\"}}}", args, grant);
+        rpc(req, json, sizeof(json));
+        expect(strstr(json, "PERMISSION_DENIED") && strstr(json, "protected path"),
+               "volume root is protected before recursive delete planning");
+        expect(plat_fs_exists("B:/PAGE"), "root children survive rejected deletion");
+        rpc("{\"jsonrpc\":\"2.0\",\"id\":603,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_list\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/\",\"limit\":1}}}", json, sizeof(json));
+        cp = strstr(json, "\"next_cursor\":\"");
+        expect(cp != NULL, "root list pages");
+        if (cp) {
+            cp += 15;
+            while (cp[n] && cp[n] != '"' && n + 1 < (int)sizeof(cur)) {
+                cur[n] = cp[n];
+                n++;
+            }
+            cur[n] = 0;
+            snprintf(args, sizeof(args), "{\"volume\":\"sd\",\"path\":\"/DCIM\",\"cursor\":\"%s\"}", cur);
+            snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":604,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_list\",\"arguments\":%s}}", args);
+            rpc(req, json, sizeof(json));
+            expect(strstr(json, "does not match this path") != NULL, "a directory cursor cannot be reused on another path");
+        }
+        rpc("{\"jsonrpc\":\"2.0\",\"id\":605,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_read\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM/README.TXT\",\"length\":300}}}", json, sizeof(json));
+        expect(strstr(json, "integer above maximum") != NULL, "fs_read length above the inline cap is rejected");
+        rpc("{\"jsonrpc\":\"2.0\",\"id\":606,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_list\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM\",\"cursor\":\"1:1\"}}}", json, sizeof(json));
+        expect(strstr(json, "path tag") != NULL, "a directory cursor without a path tag is rejected");
+        rpc("{\"jsonrpc\":\"2.0\",\"id\":607,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_settings_import\",\"arguments\":{\"artifact_id\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"dry_run\":true}}}", json, sizeof(json));
+        expect(strstr(json, "string exceeds maxLength") == NULL, "a 64-character artifact id is accepted by schema");
+        expect(strstr(json, "APPROVAL_REQUIRED") != NULL || strstr(json, "\"dry_run\":true") != NULL || strstr(json, "UNSUPPORTED") != NULL, "a 64-character artifact id reaches import validation");
+    }
+}
+
+static void test_review15_followup(void)
+{
+    mcp_handle *h;
+    char json[1024];
+    uint8_t payload[200];
+    uint8_t out[64];
+    uint32_t out_len = 0, rc = 0;
+    const char *p;
+    uint32_t hid = 0;
+    int i;
+    plat_fs_mkdir("B:/MCPSTG");
+    plat_fs_write_all("B:/MCPSTG/DEF1", (const uint8_t *)"OLD", 3);
+    h = mcp_handle_alloc(2);
+    expect(h != NULL, "defer test allocates a handle");
+    if (h) {
+        strncpy(h->stage_path, "B:/MCPSTG/DEF1", sizeof(h->stage_path) - 1);
+        mcp_stage_defer = 1;
+        mcp_handle_release(h);
+        mcp_stage_defer = 0;
+        expect(plat_fs_exists("B:/MCPSTG/DEF1"), "HELLO-style release defers the staging delete");
+        mcp_stage_gc();
+        expect(!plat_fs_exists("B:/MCPSTG/DEF1"), "worker housekeeping removes deferred staging");
+    }
+    for (i = 0; i < 200; i++) payload[i] = (uint8_t)i;
+    plat_fs_write_all("B:/DCIM/BULK.BIN", payload, 200);
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":881,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_read\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM/BULK.BIN\",\"length\":16}}}", json, sizeof(json));
+    p = strstr(json, "\"bulk_handle\":");
+    expect(p != NULL, "a long fs_read returns a bulk handle");
+    if (p) hid = (uint32_t)atoi(p + 14);
+    expect(mcp_wire(MCP_SUB_BULK_READ, hid, 0, 0, 16, NULL, 0, out, sizeof(out), &out_len, &rc) == 0 && rc == PTP_RC_OK, "first bulk chunk checks the etag");
+    expect(mcp_wire(MCP_SUB_BULK_READ, hid, 16, 0, 16, NULL, 0, out, sizeof(out), &out_len, &rc) == 0 && rc == PTP_RC_OK, "later bulk chunks reuse the checked etag");
+    plat_fs_write_all("B:/DCIM/BULK.BIN", payload, 180);
+    expect(mcp_wire(MCP_SUB_BULK_READ, hid, 32, 0, 16, NULL, 0, out, sizeof(out), &out_len, &rc) < 0 || rc != PTP_RC_OK, "a size change fails a later bulk chunk");
+}
+
+static void test_review16_followup(void)
+{
+    char json[1024];
+    char args[320];
+    char grant[96];
+    char req[640];
+    const char *p;
+    uint32_t hid = 0;
+    mcp_handle *h;
+    int tick;
+    for (tick = 0; tick < 1001; tick++) plat_now_ms();
+    for (tick = 0; tick < MCP_NONCE; tick++) mcp_nonces[tick].used = 0;
+    plat_set_writes_unlocked(1);
+    plat_set_profile(4);
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":901,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_read\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM/README.TXT\",\"length\":8}}}", json, sizeof(json));
+    p = strstr(json, "\"bulk_handle\":");
+    expect(p != NULL, "a small fs_read still returns a bulk handle");
+    if (p) hid = (uint32_t)atoi(p + 14);
+    h = mcp_handle_find_id(hid);
+    expect(h != NULL && !h->closed, "a small fs_read keeps the handle open");
+    expect(h != NULL && h->etag_checked == 1, "fs_read checks the etag on the worker");
+    if (h) {
+        const char *idp = strstr(json, "obj-");
+        char oid[64];
+        int n = 0;
+        if (idp) {
+            while (idp[n] && idp[n] != '"' && idp[n] != '\\' && n + 1 < (int)sizeof(oid)) {
+                oid[n] = idp[n];
+                n++;
+            }
+            oid[n] = 0;
+            snprintf(args, sizeof(args), "{\"object_id\":\"%s\"}", oid);
+            snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":902,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_transfer_close\",\"arguments\":%s}}", args);
+            rpc(req, json, sizeof(json));
+        }
+    }
+    snprintf(args, sizeof(args), "{\"mode\":\"C1\"}");
+    make_grant("expc1", "camera_exposure_mode_set", args, grant);
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":903,\"method\":\"tools/call\",\"params\":{\"name\":\"camera_exposure_mode_set\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"expc1\",\"grant\":\"%s\"}}}", args, grant);
+    rpc(req, json, sizeof(json));
+    expect(strstr(json, "C1") != NULL || strstr(json, "enum") != NULL || strstr(json, "INVALID") != NULL, "exposure mode C1 is rejected by schema");
 }
 
 static void test_every_tool_dispatches(void)
@@ -2068,9 +2495,81 @@ static void test_every_tool_dispatches(void)
     }
 }
 
+static void test_review17_followup(void)
+{
+    mcp_handle *h;
+    uint8_t payload[32];
+    uint32_t rc = 0, out_len = 0;
+    uint8_t out[8];
+    int i;
+    char path[32];
+    plat_set_writes_unlocked(1);
+    plat_set_profile(4);
+    plat_fs_mkdir("B:/MCPSTG");
+    memset(payload, 0x11, 16);
+    plat_fs_write_all("B:/MCPSTG/WRAP", payload, 16);
+    h = mcp_handle_alloc(2);
+    expect(h != NULL, "wrap test allocates an upload handle");
+    if (h) {
+        strncpy(h->stage_path, "B:/MCPSTG/WRAP", sizeof(h->stage_path) - 1);
+        strncpy(h->mode, "create", sizeof(h->mode) - 1);
+        h->size = 64;
+        h->received = 16;
+        memset(payload, 0x5a, sizeof(payload));
+        expect(mcp_wire(MCP_SUB_BULK_WRITE, h->id, 0xfffffff0u, 0, 32, payload, 32, out, sizeof(out), &out_len, &rc) < 0,
+               "a wrapping bulk replay offset is rejected");
+        mcp_handle_release(h);
+    }
+    mcp_stage_gc();
+    mcp_stage_defer = 1;
+    for (i = 0; i < 16; i++) {
+        snprintf(path, sizeof(path), "B:/MCPSTG/Q%02d", i);
+        plat_fs_write_all(path, (const uint8_t *)"Q", 1);
+        h = mcp_handle_alloc(2);
+        expect(h != NULL, "defer overflow allocates a handle");
+        if (!h) break;
+        strncpy(h->stage_path, path, sizeof(h->stage_path) - 1);
+        mcp_handle_release(h);
+        expect(plat_fs_exists(path), "deferred release does not delete on the PTP path");
+    }
+    plat_fs_write_all("B:/MCPSTG/QXX", (const uint8_t *)"Z", 1);
+    h = mcp_handle_alloc(2);
+    if (h) {
+        strncpy(h->stage_path, "B:/MCPSTG/QXX", sizeof(h->stage_path) - 1);
+        mcp_handle_release(h);
+        expect(plat_fs_exists("B:/MCPSTG/QXX"), "a full defer queue does not delete on the PTP path");
+    }
+    mcp_stage_defer = 0;
+    mcp_stage_gc();
+    expect(!plat_fs_exists("B:/MCPSTG/Q00"), "worker gc removes queued staging files");
+    if (plat_fs_exists("B:/MCPSTG/QXX")) plat_fs_remove("B:/MCPSTG/QXX");
+}
+
+static void test_oversize_minus2(void)
+{
+    static char json[MCP_JSON_MAX + 1];
+    plat_set_writes_unlocked(1);
+    plat_set_profile(4);
+    plat_fs_write_all("B:/DCIM/HUGE.BIN", (const uint8_t *)"H", 1);
+    plat_host_mark_oversize("B:/DCIM/HUGE.BIN");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":920,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_stat\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM/HUGE.BIN\"}}}", json, sizeof(json));
+    expect(strstr(json, "OUT_OF_RANGE") != NULL, "fs_stat reports an oversized file as OUT_OF_RANGE");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":921,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_list\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM\",\"limit\":32}}}", json, sizeof(json));
+    expect(strstr(json, "HUGE.BIN") != NULL && strstr(json, "file exceeds 32-bit size") != NULL,
+           "fs_list reports an oversized child without inventing a size");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":922,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_copy\",\"arguments\":{\"src_volume\":\"sd\",\"src_path\":\"/DCIM/HUGE.BIN\",\"dst_volume\":\"sd\",\"dst_path\":\"/DCIM/HUGE2.BIN\"},\"_mcp\":{\"op_id\":\"ov1\"}}}", json, sizeof(json));
+    expect(strstr(json, "OUT_OF_RANGE") != NULL, "fs_copy refuses an oversized source");
+    expect(!plat_fs_exists("B:/DCIM/HUGE2.BIN"), "an oversized copy does not create a destination");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":923,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_hash\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM/HUGE.BIN\",\"algorithm\":\"sha256\"}}}", json, sizeof(json));
+    expect(strstr(json, "OUT_OF_RANGE") != NULL, "fs_hash refuses an oversized file");
+    plat_fs_remove("B:/DCIM/HUGE.BIN");
+}
+
 int main(void)
 {
     test_json();
+    test_schema_prop_exact();
+    test_schema_pattern_and_item_len();
     test_path();
     test_hello_and_info();
     test_event_seq_cursor();
@@ -2107,6 +2606,11 @@ int main(void)
     test_bulk_read_etag();
     test_patch_ranges();
     test_module_guard();
+    test_review12_adversarial();
+    test_review15_followup();
+    test_review16_followup();
+    test_review17_followup();
+    test_oversize_minus2();
     test_every_tool_dispatches();
     if (fails) {
         fprintf(stderr, "%d failures\n", fails);

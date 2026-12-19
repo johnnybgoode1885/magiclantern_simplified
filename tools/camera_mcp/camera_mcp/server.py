@@ -5,6 +5,7 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 import queue
 import sys
 import threading
@@ -13,7 +14,8 @@ from pathlib import Path
 
 from .approval import PROFILES, approve, effective_risk
 from .artifacts import ArtifactStore
-from .hmacgrant import digest_args, make_grant
+from .hmacgrant import camera_now, digest_args, make_grant
+from .schema import check_arguments
 from .transport import SimTransport, UsbTransport
 
 PROTOCOL = "2025-11-25"
@@ -55,17 +57,12 @@ class Server:
         else:
             self.tx = SimTransport()
         self.hello = self.tx.connect()
+        self.hello_mono = time.monotonic()
         self.op = 1
+        self.audit: list[dict] = []
 
     def close(self) -> None:
         self.tx.close()
-
-    def _camera_now(self) -> int | None:
-        cam = self.hello.get("unix_time")
-        sent = self.hello.get("_host_time")
-        if not isinstance(cam, int) or cam <= 0 or not isinstance(sent, (int, float)):
-            return None
-        return int(cam + (time.time() - sent))
 
     def _write(self, obj: dict) -> None:
         sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
@@ -76,6 +73,30 @@ class Server:
 
     def _result(self, mid, result) -> None:
         self._write({"jsonrpc": "2.0", "id": mid, "result": result})
+
+    def _audit(self, tool: str, outcome: str, scope: str) -> None:
+        rec = {
+            "t": int(time.time()),
+            "op": tool,
+            "outcome": outcome,
+            "scope": scope,
+        }
+        self.audit.append(rec)
+        if len(self.audit) > 256:
+            self.audit = self.audit[-256:]
+        path = os.environ.get("CAMERA_MCP_AUDIT")
+        if not path:
+            return
+        try:
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, separators=(",", ":")) + "\n")
+            if os.path.getsize(path) > 256 * 1024:
+                with open(path, "r", encoding="utf-8") as fh:
+                    lines = fh.readlines()[-128:]
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.writelines(lines)
+        except OSError:
+            pass
 
     def handle(self, msg) -> None:
         if not isinstance(msg, dict):
@@ -167,6 +188,24 @@ class Server:
                 self._error(mid, -32602, "unknown tool")
                 return
             spec = self.by_name[name]
+            schema_err = check_arguments(spec.get("inputSchema") or {}, arguments)
+            if schema_err:
+                payload = {
+                    "ok": False,
+                    "error": {
+                        "code": "INVALID_ARGUMENT",
+                        "message": schema_err,
+                        "retryable": False,
+                        "outcome": "not_applied",
+                    },
+                }
+                self._audit(name, "invalid_argument", self.profile)
+                self._result(mid, {
+                    "content": [{"type": "text", "text": json.dumps(payload)}],
+                    "structuredContent": payload,
+                    "isError": True,
+                })
+                return
             risk = effective_risk(name, arguments, spec.get("profile", 0))
             if name == "artifact_download":
                 risk = max(risk, 0)
@@ -187,6 +226,7 @@ class Server:
                         "outcome": "not_applied",
                     },
                 }
+                self._audit(name, code.lower(), self.profile)
                 self._result(mid, {
                     "content": [{"type": "text", "text": json.dumps(payload)}],
                     "structuredContent": payload,
@@ -218,7 +258,10 @@ class Server:
                 try:
                     if mid in self.cancel_ids:
                         raise RuntimeError("cancelled")
-                    self._result(mid, self._host_tool(name, arguments))
+                    host_result = self._host_tool(name, arguments)
+                    outcome = "error" if isinstance(host_result, dict) and host_result.get("isError") else "ok"
+                    self._audit(name, outcome, self.profile)
+                    self._result(mid, host_result)
                 finally:
                     self.inflight.pop(mid, None)
                     self.cancel_ids.discard(mid)
@@ -242,7 +285,7 @@ class Server:
                     digest_args(raw_args),
                     int(self.hello.get("challenge", 0)),
                     PROFILES.get(self.profile, 0),
-                    now=self._camera_now(),
+                    now=camera_now(self.hello, self.hello_mono),
                 )
             try:
                 self.inflight[mid] = getattr(self.tx, "req", 0)
@@ -299,6 +342,7 @@ class Server:
                     return
                 try:
                     self.hello = self.tx.reconnect()
+                    self.hello_mono = time.monotonic()
                     self.issued.clear()
                     self.uploads.clear()
                 except Exception:
@@ -339,6 +383,8 @@ class Server:
                             self.uploads[body["upload_id"]]["size"] = int(declared)
                         except (TypeError, ValueError):
                             pass
+            outcome = "error" if isinstance(result, dict) and result.get("isError") else "ok"
+            self._audit(name, outcome, self.profile)
             self._result(mid, result)
             return
         if method == "resources/list":
@@ -467,6 +513,7 @@ class Server:
                 })
             except Exception:
                 self.hello = self.tx.reconnect()
+                self.hello_mono = time.monotonic()
                 self.issued.clear()
                 self.uploads.clear()
                 reply = self.tx.rpc({
@@ -661,6 +708,7 @@ class Server:
             if "session" in text or "PTP" in text or "broken" in text:
                 try:
                     self.hello = self.tx.reconnect()
+                    self.hello_mono = time.monotonic()
                     self.issued.clear()
                     self.uploads.clear()
                 except Exception:
@@ -707,7 +755,8 @@ class Server:
                     params = msg.get("params")
                     if isinstance(params, dict):
                         req = params.get("requestId")
-                        if req is not None:
+                        # Ignore late cancels: a finished id must not poison the next call.
+                        if req is not None and req in self.inflight:
                             self.cancel_ids.add(req)
                     continue
                 self.inbox.put(("msg", msg))

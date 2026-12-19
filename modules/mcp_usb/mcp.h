@@ -20,7 +20,7 @@
 #define MCP_RAM_ONE 65536
 #define MCP_RAM_ALL 262144
 #define MCP_RAM_OBJS 8
-#define MCP_PATH_MAX 120
+#define MCP_PATH_MAX 128
 #define MCP_NAME_MAX 64
 #define MCP_ID_MAX 40
 #define MCP_UPLOADS 4

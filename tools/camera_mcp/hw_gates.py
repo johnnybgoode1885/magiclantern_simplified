@@ -51,18 +51,71 @@ def find_canon() -> list[str]:
     return [ln.strip() for ln in out.splitlines() if ln.strip()]
 
 
+def canon_usb_paths(lines: list[str] | None = None) -> list[str]:
+    """Parse lsusb lines into bus:address. 5D4 USB serial descriptors are empty."""
+    paths = []
+    for ln in lines if lines is not None else find_canon():
+        parts = ln.split()
+        if len(parts) < 4 or parts[0] != "Bus":
+            continue
+        try:
+            bus = str(int(parts[1]))
+            addr = str(int(parts[3].rstrip(":")))
+        except ValueError:
+            continue
+        paths.append(f"{bus}:{addr}")
+    return paths
+
+
+def hello_stdio_ok(stdout: str) -> bool:
+    """True when initialize and camera_info succeed. MCP stdout never carries MLMP."""
+    lines = []
+    for raw in stdout.splitlines():
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            lines.append(json.loads(raw))
+        except json.JSONDecodeError:
+            return False
+    init = next((x for x in lines if x.get("id") == 1), None)
+    info = next((x for x in lines if x.get("id") == 3), None)
+    if not init or "result" not in init:
+        return False
+    if init["result"].get("protocolVersion") not in ("2025-11-25", "2025-06-18"):
+        return False
+    if not info or "result" not in info or info["result"].get("isError"):
+        return False
+    payload = info["result"].get("structuredContent") or {}
+    if payload.get("ok") is False:
+        return False
+    body = payload.get("result") if isinstance(payload.get("result"), dict) else payload
+    model = str(body.get("model") or body.get("camera") or "")
+    return "5D4" in model or "5D Mark IV" in model
+
+
 def run_hello_usb(device: str | None) -> dict:
     """Attempt one HELLO via camera-mcp USB transport. Raises on failure."""
     root = Path(__file__).resolve().parent
     cmd = [sys.executable, str(root / "camera-mcp"), "--backend", "usb", "--profile", "read-only"]
     if device:
         cmd.extend(["--device", device])
-    # One-shot JSON-RPC over stdio: initialize then tools/list then exit.
+    else:
+        paths = canon_usb_paths()
+        if len(paths) == 1:
+            cmd.extend(["--path", paths[0]])
+        elif not paths:
+            raise RuntimeError("Canon USB path unavailable")
+        else:
+            raise RuntimeError("multiple Canon cameras; pass --device")
+    # MCP stdout is JSON-RPC only. HELLO is internal to the USB transport.
     payload = (
         '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{'
-        '"protocolVersion":"2024-11-05","capabilities":{},'
+        '"protocolVersion":"2025-11-25","capabilities":{},'
         '"clientInfo":{"name":"hw_gates","version":"0"}}}\n'
+        '{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
         '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n'
+        '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"camera_info","arguments":{}}}\n'
     )
     proc = subprocess.run(
         cmd,
@@ -76,6 +129,7 @@ def run_hello_usb(device: str | None) -> dict:
         "returncode": proc.returncode,
         "stdout_tail": proc.stdout[-2000:],
         "stderr_tail": proc.stderr[-1000:],
+        "stdio_ok": hello_stdio_ok(proc.stdout),
     }
 
 
@@ -110,6 +164,14 @@ def main() -> int:
             "notes": "no Canon USB device" if not present else "camera present; operator must execute procedure",
         }
 
+    # Software-blocked even with a body: commit/rollback are honest UNSUPPORTED.
+    report["gates"]["H12"]["notes"] = (
+        "ml_update_commit/rollback unimplemented (UNSUPPORTED); not only absent camera"
+        if not present
+        else "ml_update_commit/rollback still UNSUPPORTED on this build; staging/verify only"
+    )
+    report["gates"]["H12"]["result"] = "blocked"
+
     # H14 has host/sim coverage but is still not a hardware pass.
     if not present:
         report["gates"]["H14"]["notes"] = "host/sim grant tests exist; hardware body not attached"
@@ -118,9 +180,13 @@ def main() -> int:
     if present and args.try_hello:
         try:
             hello = run_hello_usb(args.device)
-            ok = hello["returncode"] == 0 and "MLMP" in hello.get("stdout_tail", "")
-            report["gates"]["H02"]["result"] = "pass" if ok else "fail"
-            report["gates"]["H02"]["notes"] = hello
+            ok = hello["returncode"] == 0 and hello.get("stdio_ok")
+            # One camera_info is not the H02 100-reconnect gate.
+            report["gates"]["H02"]["result"] = "pending" if ok else "fail"
+            report["gates"]["H02"]["notes"] = hello if not ok else {
+                "hello": "camera_info ok; 100 reconnect cycles still required",
+                "probe": hello,
+            }
             report["gates"]["H01"]["result"] = "pending"
             report["gates"]["H01"]["notes"] = "enumeration ok; stock PTP baseline still operator-confirmed"
         except Exception as exc:  # noqa: BLE001 — report path

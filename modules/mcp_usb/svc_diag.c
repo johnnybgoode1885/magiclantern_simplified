@@ -51,8 +51,20 @@ int mcp_svc_diag(const char *name, const jobject *args, mcp_out *r, mcp_err *err
         int i, n = mcp_log_count, start = 0, emitted = 0;
         int32_t limit = 32;
         char cursor[32];
-        json_get_str(args, "cursor", cursor, sizeof(cursor), 0, err);
-        json_get_i32(args, "limit", &limit, 0, err);
+        if (json_get_str(args, "cursor", cursor, sizeof(cursor), 0, err) < 0) return -1;
+        if (json_get_i32(args, "limit", &limit, 0, err) < 0) return -1;
+        {
+            char level[16];
+            if (json_get_str(args, "level", level, sizeof(level), 0, err) < 0) return -1;
+            if (level[0] && strcmp(level, "info") != 0) {
+                mcp_write_ok_prefix(r);
+                mcp_puts(r, "{\"records\":[],\"dropped\":");
+                mcp_put_i32(r, mcp_log_dropped);
+                mcp_puts(r, ",\"next_cursor\":null}");
+                mcp_write_ok_suffix(r);
+                return 0;
+            }
+        }
         {
             uint32_t start_u = 0;
             if (mcp_cursor_u32(cursor, (uint32_t)n, &start_u, err) < 0) return -1;
@@ -84,9 +96,9 @@ int mcp_svc_diag(const char *name, const jobject *args, mcp_out *r, mcp_err *err
     if (strcmp(name, "diag_tasks") == 0) {
         int32_t limit = 32;
         int start = 1, id, emitted = 0, examined = 0, max;
-        char cursor[16];
-        json_get_str(args, "cursor", cursor, sizeof(cursor), 0, err);
-        json_get_i32(args, "limit", &limit, 0, err);
+        char cursor[32];
+        if (json_get_str(args, "cursor", cursor, sizeof(cursor), 0, err) < 0) return -1;
+        if (json_get_i32(args, "limit", &limit, 0, err) < 0) return -1;
         {
             uint32_t start_u = 0;
             if (mcp_cursor_u32(cursor, 512, &start_u, err) < 0) return -1;

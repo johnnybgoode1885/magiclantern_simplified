@@ -169,6 +169,7 @@ extern void FIO_CloseFile( FILE* stream ); // does not invalidate stream after c
 
 /* Returns 0 for success */
 extern int FIO_GetFileSize( const char * filename, uint32_t * size );
+extern int FIO_GetFileSize64( const char * filename, uint64_t * size );
 
 extern struct fio_dirent * FIO_FindFirstEx( const char * dirname, struct fio_file * file );
 extern int FIO_FindNextEx( struct fio_dirent * dirent, struct fio_file * file );

@@ -1,6 +1,6 @@
 # Capability report
 
-Grade: host/simulator unless marked otherwise. Hardware gates H01–H15 are blocked (no Canon USB device on 2026-12-18).
+Grade: host and simulator tests unless a hardware gate identifies a separate body test.
 ISO/AE Canon units are `raw_iso` / `raw_ae` until a verified conversion exists. `power_standby` / `power_wake` stay `UNSUPPORTED` (PauseLiveView is not standby).
 
 ## Available on host (fake) and implemented for camera where noted
@@ -11,9 +11,9 @@ ISO/AE Canon units are `raw_iso` / `raw_ae` until a verified conversion exists. 
 | Host MCP stdio bridge | implemented | `camera-mcp --backend fake\|usb` |
 | Wire HELLO/SUBMIT/FETCH/ACK/bulk/POLL/CANCEL/GOODBYE | implemented | versioned in `protocol/wire.md` |
 | Tool schemas | implemented | 120 tools; generated `protocol/tools.schema.json` |
-| Filesystem CRUD (ordinary files) | host tested | journaled overwrite; protected paths refused |
+| Filesystem CRUD (ordinary files) | host tested | journaled overwrite; protected paths refused; full-file conflict checks |
 | Canon setting get/set (allowlisted) | host tested | picture style read-only; clock read-only |
-| Photo / burst / bracket | host tested | finalized only when file exists |
+| Photo / burst / bracket / focus stack | host tested | under-confirmed shutter → `partial`; `job_cancel` cannot rewrite finished jobs |
 | Video start/stop / max duration | host tested | clip path kept after auto-stop |
 | Live View enable/disable/frame/stream | host tested | full-frame heap blob up to 2 MiB when geometry exceeds 64 KiB stage |
 | Owned RAM CRUD | host tested | |
@@ -56,7 +56,7 @@ See [FEATURES.md](FEATURES.md) for the full operator request map and [SIDECHANNE
 | Video clip path on hardware | best-effort `/DCIM/.../MVI_|IMG_####.{MOV,MP4}` | recorded around stop via `file_number` + `get_dcim_dir()`; empty if missing | H07 |
 | Battery percent | null on hardware | getter not exported | export or alternate source + H10 |
 | Audio meters as dB | not claimed | unvalidated on 5D4 | calibration + H10 |
-| >=4 GiB files | refused | 32-bit seek advertised | 64-bit FIO proof + H03 |
+| >=4 GiB files | refused | `FIO_GetFileSize64` then 32-bit seek/bulk offsets | matching autoexec export + H03 |
 | Enrolled device keys | development HMAC only | no verified key store | pairing + H14 |
 
 ## Hardware validation

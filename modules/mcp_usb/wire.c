@@ -1,5 +1,147 @@
 #include "mcp_priv.h"
 
+static volatile int bulk_state; /* 0 idle, 1 queued, 2 ready, 3 error */
+static int bulk_op; /* 1 read, 2 write */
+static uint32_t bulk_hid, bulk_off, bulk_len, bulk_got, bulk_rc;
+static uint8_t bulk_buf[MCP_BULK_CHUNK];
+
+void mcp_bulk_reset(void)
+{
+    bulk_state = 0;
+    bulk_op = 0;
+    bulk_hid = bulk_off = bulk_len = bulk_got = bulk_rc = 0;
+}
+
+#ifndef MCP_HOST
+static int bulk_match(int op, uint32_t hid, uint32_t off, uint32_t len)
+{
+    return bulk_op == op && bulk_hid == hid && bulk_off == off && bulk_len == len;
+}
+#endif
+
+static int bulk_file_read_now(mcp_handle *h, uint32_t offset, uint32_t length,
+                             uint8_t *out, uint32_t *got, uint32_t *rc)
+{
+    uint32_t remain;
+    int is_dir = 0;
+    uint32_t now_size = 0, now_mtime = 0, now_attr = 0;
+    char now_etag[48];
+    h->closed = 0;
+    if (h->offset > h->size) {
+        *rc = PTP_RC_PARAM;
+        return -1;
+    }
+    remain = h->size - h->offset;
+    if (offset > remain) {
+        *rc = PTP_RC_PARAM;
+        return -1;
+    }
+    if (length > remain - offset) length = remain - offset;
+    if (h->offset + offset < h->offset) {
+        *rc = PTP_RC_PARAM;
+        return -1;
+    }
+    {
+        int src = plat_fs_stat(h->path, &is_dir, &now_size, &now_mtime, &now_attr);
+        if (src == -2 || src < 0 || now_size != h->size) {
+            *rc = PTP_RC_ERROR;
+            return -1;
+        }
+    }
+    if (h->mtime && now_mtime != h->mtime) {
+        *rc = PTP_RC_ERROR;
+        return -1;
+    }
+    if (h->expected_etag[0] && (!h->etag_checked ||
+        h->etag_seq != mcp_mutation_seq || length >= remain - offset)) {
+        mcp_etag_of_path(h->path, now_etag, (int)sizeof(now_etag));
+        if (!now_etag[0] || strcmp(now_etag, h->expected_etag) != 0) {
+            h->etag_checked = 0;
+            *rc = PTP_RC_ERROR;
+            return -1;
+        }
+        h->etag_checked = 1;
+        h->etag_seq = mcp_mutation_seq;
+    }
+    if (plat_fs_read(h->path, h->offset + offset, out, length, got) < 0) {
+        *rc = PTP_RC_ERROR;
+        return -1;
+    }
+    return 0;
+}
+
+static int bulk_file_write_now(mcp_handle *h, uint32_t offset, uint32_t length,
+                              const uint8_t *in, uint32_t *rc)
+{
+    if (offset != h->received) {
+        uint8_t prev[256];
+        uint32_t got = 0, done = 0;
+        if (offset > h->received || length > h->received - offset) {
+            *rc = PTP_RC_PARAM;
+            return -1;
+        }
+        while (done < length) {
+            uint32_t chunk = length - done;
+            if (chunk > sizeof(prev)) chunk = sizeof(prev);
+            if (plat_fs_read(h->stage_path, offset + done, prev, chunk, &got) < 0 || got != chunk ||
+                memcmp(prev, in + done, chunk) != 0) {
+                *rc = PTP_RC_PARAM;
+                return -1;
+            }
+            done += chunk;
+        }
+        return 0;
+    }
+    if (offset > h->size || length > h->size - offset) {
+        *rc = PTP_RC_PARAM;
+        return -1;
+    }
+    if (plat_fs_write_chunk(h->stage_path, offset, in, length) < 0) {
+        *rc = PTP_RC_ERROR;
+        return -1;
+    }
+    h->received = offset + length;
+    return 0;
+}
+
+void mcp_bulk_service(void)
+{
+    mcp_handle *h;
+    uint32_t rc = PTP_RC_OK;
+    if (bulk_state != 1) return;
+    h = mcp_handle_find_id(bulk_hid);
+    if (!h) {
+        bulk_rc = PTP_RC_ERROR;
+        bulk_state = 3;
+        return;
+    }
+    if (bulk_op == 1) {
+        if (bulk_file_read_now(h, bulk_off, bulk_len, bulk_buf, &bulk_got, &rc) < 0) {
+            bulk_rc = rc ? rc : PTP_RC_ERROR;
+            asm volatile("" ::: "memory");
+            bulk_state = 3;
+            return;
+        }
+        asm volatile("" ::: "memory");
+        bulk_state = 2;
+        return;
+    }
+    if (bulk_op == 2) {
+        if (bulk_file_write_now(h, bulk_off, bulk_len, bulk_buf, &rc) < 0) {
+            bulk_rc = rc ? rc : PTP_RC_ERROR;
+            asm volatile("" ::: "memory");
+            bulk_state = 3;
+            return;
+        }
+        asm volatile("" ::: "memory");
+        bulk_state = 2;
+        return;
+    }
+    bulk_rc = PTP_RC_ERROR;
+    asm volatile("" ::: "memory");
+    bulk_state = 3;
+}
+
 static void put_u16(uint8_t *p, uint16_t v)
 {
     p[0] = (uint8_t)v;
@@ -68,7 +210,10 @@ void mcp_init(void)
 void mcp_reset(void)
 {
     int i;
+    mcp_stage_defer = 0;
+    mcp_bulk_reset();
     mcp_release_owned();
+    mcp_stage_gc();
     memset(mcp_rams, 0, sizeof(mcp_rams));
     memset(mcp_handles, 0, sizeof(mcp_handles));
     memset(mcp_jobs, 0, sizeof(mcp_jobs));
@@ -99,7 +244,9 @@ void mcp_reset(void)
 void mcp_shutdown(void)
 {
     int i;
+    mcp_stage_defer = 0;
     mcp_release_owned();
+    mcp_stage_gc();
     for (i = 0; i < MCP_RAM_OBJS; i++) {
         if (mcp_rams[i].used && mcp_rams[i].data) {
             plat_free(mcp_rams[i].raw ? mcp_rams[i].raw : mcp_rams[i].data);
@@ -129,6 +276,7 @@ void mcp_expire_keepawake(void)
 
 void mcp_worker_housekeeping(void)
 {
+    mcp_bulk_service();
     mcp_expire_lease();
     if (mcp_video_max_s && mcp_recording_owned && plat_is_recording() &&
         (int64_t)plat_now_ms() - (int64_t)mcp_video_start_ms > (int64_t)mcp_video_max_s * 1000) {
@@ -160,6 +308,7 @@ void mcp_worker_housekeeping(void)
         }
     }
     mcp_expire_keepawake();
+    mcp_stage_gc();
     if (mcp_watch_active && mcp_watch_until_ms && plat_now_ms() > mcp_watch_until_ms) {
         mcp_watch_active = 0;
         mcp_watch_until_ms = 0;
@@ -249,7 +398,10 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
         }
         plat_identity(model, sizeof(model), serial, sizeof(serial), fw, sizeof(fw),
                       mlver, sizeof(mlver), build, sizeof(build), boot, sizeof(boot));
+        mcp_stage_defer = 1;
+        mcp_bulk_reset();
         mcp_release_owned();
+        mcp_stage_defer = 0;
         /* Keep finalize-only when a recording/pending/unknown clip survives release. */
         mcp_lease_finalize_only =
             ((mcp_recording_owned && plat_is_recording()) ||
@@ -288,9 +440,12 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
         mcp_put_json_str(&o, mcp_lease_id);
         mcp_puts(&o, ",\"challenge\":");
         mcp_put_u32(&o, mcp_lease_challenge);
-        /* Grant expiry is checked against this clock (RTC, usually local time). */
+        /* Sample once so both protocol spellings agree across a tick. */
+        uint32_t camera_time = plat_unix_time();
+        mcp_puts(&o, ",\"camera_unix_time\":");
+        mcp_put_u32(&o, camera_time);
         mcp_puts(&o, ",\"unix_time\":");
-        mcp_put_u32(&o, plat_unix_time());
+        mcp_put_u32(&o, camera_time);
         mcp_puts(&o, ",\"limits\":{\"json\":16384,\"slots\":4,\"jobs\":8,\"handles\":8,\"bulk\":65536}");
         mcp_puts(&o, ",\"features\":{\"bulk\":true,\"events\":true,\"cancel\":true}");
         mcp_puts(&o, ",\"writes_unlocked\":");
@@ -439,26 +594,38 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
             *rc = PTP_RC_PARAM;
             return -1;
         }
-        if (offset != h->received) {
-            if (h->kind == 2 && h->stage_path[0] && strcmp(h->mode, "update") != 0) {
-                uint8_t prev[256];
-                uint32_t got = 0, done = 0;
-                if (offset + length > h->received) {
-                    *rc = PTP_RC_PARAM;
-                    return -1;
-                }
-                while (done < length) {
-                    uint32_t chunk = length - done;
-                    if (chunk > sizeof(prev)) chunk = sizeof(prev);
-                    if (plat_fs_read(h->stage_path, offset + done, prev, chunk, &got) < 0 || got != chunk ||
-                        memcmp(prev, in + done, chunk) != 0) {
-                        *rc = PTP_RC_PARAM;
-                        return -1;
-                    }
-                    done += chunk;
-                }
+        if (h->kind == 2 && h->stage_path[0] && strcmp(h->mode, "update") != 0) {
+#ifdef MCP_HOST
+            if (bulk_file_write_now(h, offset, length, in, rc) < 0) return -1;
+            return 0;
+#else
+            if (bulk_state == 2 && bulk_match(2, h->id, offset, length)) {
+                asm volatile("" ::: "memory");
+                bulk_state = 0;
                 return 0;
             }
+            if (bulk_state == 3 && bulk_match(2, h->id, offset, length)) {
+                *rc = bulk_rc ? bulk_rc : PTP_RC_ERROR;
+                bulk_state = 0;
+                return -1;
+            }
+            if (bulk_state == 1) {
+                *rc = PTP_RC_BUSY;
+                return -1;
+            }
+            memcpy(bulk_buf, in, length);
+            bulk_op = 2;
+            bulk_hid = h->id;
+            bulk_off = offset;
+            bulk_len = length;
+            bulk_got = 0;
+            bulk_rc = PTP_RC_OK;
+            bulk_state = 1;
+            *rc = PTP_RC_BUSY;
+            return -1;
+#endif
+        }
+        if (offset != h->received) {
             if (length <= MCP_STAGE_MAX && offset <= MCP_STAGE_MAX - length &&
                 offset + length <= h->received &&
                 memcmp(h->stage + offset, in, length) == 0) {
@@ -470,14 +637,6 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
         if (offset > h->size || length > h->size - offset) {
             *rc = PTP_RC_PARAM;
             return -1;
-        }
-        if (h->kind == 2 && h->stage_path[0] && strcmp(h->mode, "update") != 0) {
-            if (plat_fs_write_chunk(h->stage_path, offset, in, length) < 0) {
-                *rc = PTP_RC_ERROR;
-                return -1;
-            }
-            h->received = offset + length;
-            return 0;
         }
         if (offset + length > MCP_STAGE_MAX) {
             *rc = PTP_RC_PARAM;
@@ -492,7 +651,9 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
         mcp_handle *h = mcp_handle_find_id(p2);
         uint32_t offset = p3;
         uint32_t length = p5;
+#ifdef MCP_HOST
         uint32_t got = 0;
+#endif
         if (p4 != 0) {
             *rc = PTP_RC_PARAM;
             return -1;
@@ -537,55 +698,37 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
             return -1;
         }
         if (h->kind == 1) {
-            uint32_t remain;
-            h->closed = 0;
-            if (h->offset > h->size) {
-                *rc = PTP_RC_PARAM;
-                return -1;
-            }
-            remain = h->size - h->offset;
-            if (offset > remain) {
-                *rc = PTP_RC_PARAM;
-                return -1;
-            }
-            if (length > remain - offset) length = remain - offset;
-            if (h->offset + offset < h->offset) {
-                *rc = PTP_RC_PARAM;
-                return -1;
-            }
-            {
-                int is_dir = 0;
-                uint32_t now_size = 0, now_mtime = 0, now_attr = 0;
-                char now_etag[48];
-                if (plat_fs_stat(h->path, &is_dir, &now_size, &now_mtime, &now_attr) < 0 || now_size != h->size) {
-                    *rc = PTP_RC_ERROR;
-                    return -1;
-                }
-                /* The etag reads the whole file. Recomputing it for every chunk
-                 * made a download O(size^2) (a 30 MB CR2 fetched in 4 KiB
-                 * pieces re-read the card ~7,700 times). Check it when this
-                 * service may have changed the card since the last check, and
-                 * always on the chunk that reaches the end of the file, so a
-                 * complete download is still verified end to end; the size is
-                 * compared on every chunk above. */
-                if (h->expected_etag[0] &&
-                    (!h->etag_checked || h->etag_seq != mcp_mutation_seq || length >= remain - offset)) {
-                    mcp_etag_of_path(h->path, now_etag, (int)sizeof(now_etag));
-                    if (!now_etag[0] || strcmp(now_etag, h->expected_etag) != 0) {
-                        h->etag_checked = 0;
-                        *rc = PTP_RC_ERROR;
-                        return -1;
-                    }
-                    h->etag_checked = 1;
-                    h->etag_seq = mcp_mutation_seq;
-                }
-            }
-            if (plat_fs_read(h->path, h->offset + offset, out, length, &got) < 0) {
-                *rc = PTP_RC_ERROR;
-                return -1;
-            }
+#ifdef MCP_HOST
+            if (bulk_file_read_now(h, offset, length, out, &got, rc) < 0) return -1;
             *out_len = got;
             return 0;
+#else
+            if (bulk_state == 2 && bulk_match(1, h->id, offset, length)) {
+                asm volatile("" ::: "memory");
+                memcpy(out, bulk_buf, bulk_got);
+                *out_len = bulk_got;
+                bulk_state = 0;
+                return 0;
+            }
+            if (bulk_state == 3 && bulk_match(1, h->id, offset, length)) {
+                *rc = bulk_rc ? bulk_rc : PTP_RC_ERROR;
+                bulk_state = 0;
+                return -1;
+            }
+            if (bulk_state == 1) {
+                *rc = PTP_RC_BUSY;
+                return -1;
+            }
+            bulk_op = 1;
+            bulk_hid = h->id;
+            bulk_off = offset;
+            bulk_len = length;
+            bulk_got = 0;
+            bulk_rc = PTP_RC_OK;
+            bulk_state = 1;
+            *rc = PTP_RC_BUSY;
+            return -1;
+#endif
         }
         *rc = PTP_RC_ERROR;
         return -1;
@@ -644,7 +787,10 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
     if (sub == MCP_SUB_GOODBYE) {
         int needs_finalize;
         mcp_grant_reset();
+        mcp_stage_defer = 1;
+        mcp_bulk_reset();
         mcp_release_owned();
+        mcp_stage_defer = 0;
         needs_finalize = (mcp_recording_owned && plat_is_recording()) ||
                          mcp_video_pending_clip[0] || mcp_video_stop_unknown;
         memset(mcp_nonces, 0, sizeof(mcp_nonces));
