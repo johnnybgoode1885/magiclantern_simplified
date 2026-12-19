@@ -171,7 +171,7 @@ static void snapshot(const char *why)
 #define MAX_SHIFT     120                       /* groups searched each way */
 
 static uint32_t prof_before[GROUPS], prof_after[GROUPS];
-static uint8_t rowbuf[RAW_ROW_BYTES];
+static uint8_t rowbuf[RAW_ROW_BYTES] __attribute__((aligned(4)));
 static int have_before;
 
 static uint32_t raw_buffer(void)
@@ -190,8 +190,11 @@ static int grab_profile(uint32_t *prof, const char *fname)
     memset(prof, 0, GROUPS * sizeof(uint32_t));
     for (int r = 0; r < BAND_ROWS; r++)
     {
-        volatile uint8_t *src = (volatile uint8_t *)(a + (BAND_ROW0 + r) * RAW_ROW_BYTES);
-        for (int i = 0; i < RAW_ROW_BYTES; i++) rowbuf[i] = src[i];
+        /* Uncached buffer: one bus read per word, not per byte (a and the
+         * 6156-byte row pitch are both word aligned). */
+        volatile uint32_t *src = (volatile uint32_t *)(a + (BAND_ROW0 + r) * RAW_ROW_BYTES);
+        uint32_t *dst = (uint32_t *)rowbuf;
+        for (int i = 0; i < RAW_ROW_BYTES / 4; i++) dst[i] = src[i];
         for (int g = 0; g < GROUPS; g++)
         {
             uint8_t *q = rowbuf + 6 * g;
