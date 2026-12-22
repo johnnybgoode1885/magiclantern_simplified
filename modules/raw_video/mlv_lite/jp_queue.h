@@ -4,6 +4,8 @@ extern int canon_bayer_raw_update(void *);
 enum { JP_FULL=2214*JP_PITCH };
 static unsigned jp_diag[2][3],jp_seq[6][3],jp_out[6][4],jp_wait[6];
 static volatile unsigned jp_ready_count,jp_sent;
+/* Separate from encoder pinning: engine shutdown cannot retire USB DMA. */
+static volatile unsigned jp_send_uncertain;
 static unsigned jp_slot(unsigned i){
     return ((unsigned)(uintptr_t)jp_grants[i]+127)&~63u;
 }
@@ -108,6 +110,7 @@ static int jp_acquire(void){
 static int jp_wait_slot(unsigned i){
     unsigned start=get_us_clock();
     while(i>=jp_sent/2+2){
+        if(jp_send_uncertain)return 0;
         if((unsigned)get_us_clock()-start>750000u || !parked())return 0;
 #ifdef JP_ROLL
         jp_pump();
@@ -118,7 +121,7 @@ static int jp_wait_slot(unsigned i){
 #endif
     }
     jp_wait[i%6]=get_us_clock()-start;
-    return 1;
+    return !jp_send_uncertain;
 }
 static void jp_publish(unsigned i,unsigned top,unsigned lower,unsigned len){
     unsigned irq=cli();

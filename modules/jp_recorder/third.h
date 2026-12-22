@@ -35,6 +35,20 @@ static int parked(void){
       (READ(0xd0026408)|0x40000000)==0x46201988u+7434u*2213;
 }
 #endif
+#ifdef JP_QUEUE
+static int jp_send_buffer(struct ptp_context *ctx, unsigned address, unsigned size)
+{
+    if (jp_send_uncertain) return 0;
+    if (ctx->send_data(ctx->handle, (void *)(uintptr_t)address, size, size, 0, 0, 0)) {
+        jp_send_uncertain = 1;
+#ifdef JP_ROLL
+        jr.io_error = JP_RELEASE;
+#endif
+        return 0;
+    }
+    return 1;
+}
+#endif
 static int stream(void *unused,struct ptp_context *ctx,uint32_t op,
  uint32_t session,uint32_t trans,uint32_t key,uint32_t a,uint32_t b,uint32_t c,uint32_t d){
  if(!ctx||!ctx->send_resp)return 1;
@@ -54,10 +68,10 @@ static int stream(void *unused,struct ptp_context *ctx,uint32_t op,
             jr.io_error=JP_GUARD;
         }else{
             unsigned start=get_us_clock();
-            int rc=ctx->send_data(ctx->handle,(void*)(uintptr_t)ptr,JP_BYTES,JP_BYTES,0,0,0);
+            int sent=jp_send_buffer(ctx,ptr,JP_BYTES);
             unsigned elapsed=get_us_clock()-start;
-            if(rc || !jp_safe(slot) || jp_stride_hash(ptr)!=hash){
-                jr.io_error=rc?JP_RELEASE:JP_CHANGED;
+            if(!sent || !jp_safe(slot) || jp_stride_hash(ptr)!=hash){
+                jr.io_error=sent?JP_CHANGED:JP_RELEASE;
             }else{
                 r.param[0]=JP_BYTES;r.param[1]=a;r.param[2]=jp_seq[slot][0];
                 r.param[3]=hash;r.param[4]=elapsed;
@@ -77,7 +91,7 @@ static int stream(void *unused,struct ptp_context *ctx,uint32_t op,
     unsigned n=jp_out[i%6][2+part],address=jp_out[i%6][part];
     if(!a)jp_goal=b;
     if(!b)jp_stop=1;
-    if(n && !ctx->send_data(ctx->handle,(void*)address,n,n,0,0,0)){
+    if(n && jp_send_buffer(ctx,address,n)){
         r.param[0]=n;r.param[1]=a;
         for(unsigned j=0;j<3;j++)r.param[2+j]=jr.metadata[i%2][part*3+j];
         r.param_count=5;r.id=PTP_RC_OK;
@@ -88,7 +102,7 @@ static int stream(void *unused,struct ptp_context *ctx,uint32_t op,
           a<jr.tail && jr.tail-a<=6 && jp_sent==2*jr.tail &&
           !raw_lv_is_enabled() && jp_safe(a%6) &&
           jp_stride_hash(jp_input[a%6])==jp_seq[a%6][2]){
-    if(!ctx->send_data(ctx->handle,(void*)(uintptr_t)jp_input[a%6],JP_BYTES,JP_BYTES,0,0,0)){
+    if(jp_send_buffer(ctx,jp_input[a%6],JP_BYTES)){
         r.param[0]=JP_BYTES;r.param[1]=a;r.param_count=2;r.id=PTP_RC_OK;
     }
  }
@@ -102,7 +116,7 @@ static int stream(void *unused,struct ptp_context *ctx,uint32_t op,
     address=jp_input[k-12];n=JP_BYTES;
  }
  if(session && n && ctx->send_data &&
-    !ctx->send_data(ctx->handle,(void*)address,n,n,0,0,0)){
+    jp_send_buffer(ctx,address,n)){
     if(k<12)jp_sent=k+1;
     r.param[0]=n;r.param_count=1;r.id=PTP_RC_OK;
  }
