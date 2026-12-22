@@ -647,7 +647,7 @@ class Server:
                 while offset < len(data):
                     if getattr(self, "current_mid", None) in self.cancel_ids:
                         raise RuntimeError("cancelled")
-                    chunk = data[offset:offset + 4096]
+                    chunk = data[offset:offset + self._bulk_chunk()]
                     self.tx.bulk_write(handle, offset, chunk)
                     offset += len(chunk)
                 status = self.tx.rpc({
