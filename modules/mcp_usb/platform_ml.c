@@ -373,7 +373,9 @@ int plat_fs_list_page(const char *native, int start, int limit,
         char *slot;
         int di;
         uint32_t sz, mt;
-        if (info.name[0] == '.' && (info.name[1] == 0 || (info.name[1] == '.' && info.name[2] == 0)))
+        /* An empty directory yields one entry with an empty name. */
+        if (!info.name[0] ||
+            (info.name[0] == '.' && (info.name[1] == 0 || (info.name[1] == '.' && info.name[2] == 0))))
             continue;
         if (seen < start) {
             seen++;
