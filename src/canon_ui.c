@@ -44,7 +44,13 @@ struct cud_size {
 static stbtt_fontinfo cud_font;
 static int cud_ready;
 static struct cud_size cud_sizes[CUD_MAX_SIZES];
-static int cud_size_count;
+static volatile int cud_size_count;     /* entries below this are complete */
+
+/* Text is drawn from many DryOS tasks (menu, GUI, module tasks), so two can
+ * miss the cache for the same entry. Entries are built outside the lock and
+ * published under cli(), complete fields first, so a reader that sees a
+ * published entry sees all of it. cli() carries no memory clobber. */
+#define CUD_BARRIER() __asm__ __volatile__("" ::: "memory")
 static uint8_t *text_cov;
 static uint8_t *text_fg;
 
@@ -93,15 +99,29 @@ static struct cud_size *size_slot(int pixel_height)
     for (int i = 0; i < cud_size_count; i++)
         if (cud_sizes[i].pixel_height == pixel_height)
             return &cud_sizes[i];
-    if (cud_size_count >= CUD_MAX_SIZES)
-        return &cud_sizes[0];
-    struct cud_size *slot = &cud_sizes[cud_size_count++];
-    memset(slot, 0, sizeof(*slot));
-    slot->pixel_height = pixel_height;
     float scale = stbtt_ScaleForPixelHeight(&cud_font, (float)pixel_height);
     int ascent = 0;
     stbtt_GetFontVMetrics(&cud_font, &ascent, 0, 0);
-    slot->ascent = (int)(ascent * scale + 0.5f);
+    struct cud_size *slot = &cud_sizes[0];  /* table full: reuse the first size */
+    uint32_t old = cli();
+    CUD_BARRIER();
+    int n = cud_size_count, i;
+    for (i = 0; i < n; i++)
+        if (cud_sizes[i].pixel_height == pixel_height)
+            break;
+    if (i < n)
+        slot = &cud_sizes[i];
+    else if (n < CUD_MAX_SIZES)
+    {
+        /* Static, never reused: the glyph table is still zero. */
+        slot = &cud_sizes[n];
+        slot->pixel_height = pixel_height;
+        slot->ascent = (int)(ascent * scale + 0.5f);
+        CUD_BARRIER();
+        cud_size_count = n + 1;
+    }
+    CUD_BARRIER();
+    sei(old);
     return slot;
 }
 
@@ -110,30 +130,46 @@ static struct cud_glyph *glyph_for(struct cud_size *slot, int ch)
     if (ch < CUD_FIRST_CH || ch > CUD_LAST_CH)
         ch = '?';
     struct cud_glyph *g = &slot->glyphs[ch - CUD_FIRST_CH];
-    if (g->bmp || g->adv)
+    /* adv is at least 1 once published, and is written last. */
+    if (*(volatile int16_t *)&g->adv)
         return g;
     float scale = stbtt_ScaleForPixelHeight(&cud_font, (float)slot->pixel_height);
     int adv = 0, lsb = 0;
     stbtt_GetCodepointHMetrics(&cud_font, ch, &adv, &lsb);
-    g->adv = (int16_t)(adv * scale + 0.5f);
-    if (g->adv < 1)
-        g->adv = 1;
+    struct cud_glyph built = { 0 };
+    built.adv = (int16_t)(adv * scale + 0.5f);
+    if (built.adv < 1)
+        built.adv = 1;
     int x0, y0, x1, y1;
     stbtt_GetCodepointBitmapBox(&cud_font, ch, scale, scale, &x0, &y0, &x1, &y1);
-    g->w = (int16_t)(x1 - x0);
-    g->h = (int16_t)(y1 - y0);
-    g->xoff = (int16_t)x0;
-    g->yoff = (int16_t)y0;
-    if (g->w > 0 && g->h > 0)
+    built.w = (int16_t)(x1 - x0);
+    built.h = (int16_t)(y1 - y0);
+    built.xoff = (int16_t)x0;
+    built.yoff = (int16_t)y0;
+    if (built.w > 0 && built.h > 0)
     {
-        g->bmp = malloc((size_t)g->w * (size_t)g->h);
-        if (!g->bmp)
-        {
-            g->w = g->h = 0;
-            return g;
-        }
-        stbtt_MakeCodepointBitmap(&cud_font, g->bmp, g->w, g->h, g->w, scale, scale, ch);
+        built.bmp = malloc((size_t)built.w * (size_t)built.h);
+        if (built.bmp)
+            stbtt_MakeCodepointBitmap(&cud_font, built.bmp, built.w, built.h, built.w, scale, scale, ch);
+        else
+            built.w = built.h = 0;
     }
+    uint32_t old = cli();
+    CUD_BARRIER();
+    if (!g->adv)
+    {
+        g->bmp = built.bmp;
+        g->w = built.w;
+        g->h = built.h;
+        g->xoff = built.xoff;
+        g->yoff = built.yoff;
+        CUD_BARRIER();
+        g->adv = built.adv;
+        built.bmp = NULL;
+    }
+    CUD_BARRIER();
+    sei(old);
+    free(built.bmp);    /* another task published this glyph first */
     return g;
 }
 
