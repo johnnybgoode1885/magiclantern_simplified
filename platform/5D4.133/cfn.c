@@ -1,12 +1,74 @@
 #include <dryos.h>
 #include <property.h>
 #include <cfn-generic.h>
+#include "menu.h"
 
 // on 5D4 these are not CFn, but in main menus
-GENERIC_GET_ALO
 GENERIC_GET_HTP
 GENERIC_GET_MLU
 //GENERIC_SET_MLU
+
+static volatile int alo_level = -1;
+
+PROP_HANDLER(PROP_ALO)
+{
+    const uint8_t *payload = (const uint8_t *)buf;
+    alo_level = payload && len == 3 && payload[0] <= ALO_OFF ? payload[0] : -1;
+}
+
+int get_alo(void)
+{
+    int level = alo_level;
+    return level >= 0 ? level : ALO_OFF;
+}
+
+static void alo_select(void *unused, int delta)
+{
+    if (RECORDING || alo_level < 0)
+        return;
+
+    /* Canon's Quick Control ALO handler applies its shooting-mode checks
+     * and cycles Off, Low, Standard, Strong. It keeps the M/B policy byte
+     * and runs Canon's normal property-change follow-up. */
+    void (*const canon_alo_dial)(unsigned event) = (void (*)(unsigned))0xFE673D3F;
+    canon_alo_dial(delta < 0 ? 0x809 : 0x807);
+}
+
+static MENU_UPDATE_FUNC(alo_update)
+{
+    static const char *const levels[] = {
+        [ALO_STD] = "Standard",
+        [ALO_LOW] = "Low",
+        [ALO_HIGH] = "Strong",
+        [ALO_OFF] = "Off",
+    };
+    int level = alo_level;
+    if (level < 0)
+    {
+        MENU_SET_VALUE("N/A");
+        return;
+    }
+
+    MENU_SET_VALUE("%s", levels[level]);
+    MENU_SET_ICON(level == ALO_OFF ? MNI_OFF : MNI_ON, 0);
+}
+
+static struct menu_entry alo_menu[] = {
+    {
+        .name = "Auto Lighting Optimizer",
+        .select = alo_select,
+        .update = alo_update,
+        .help = "Adjust Canon's brightness and contrast correction.",
+        .help2 = "Canon's shooting-mode restrictions apply.",
+    },
+};
+
+static void alo_init(void *unused)
+{
+    menu_add("Expo", alo_menu, COUNT(alo_menu));
+}
+
+INIT_FUNC("alo", alo_init);
 
 #include "platform/live_buffers.h"
 #include "platform/port_helpers.h"
