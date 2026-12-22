@@ -607,7 +607,7 @@ int mcp_policy_check(const struct mcp_tool_desc *tool, const jobject *args, cons
         int overwrite = 0;
         if (json_get_bool(args, "persist", &persist, 0, 0, err) < 0) return -1;
         if (json_get_bool(args, "overwrite", &overwrite, 0, 0, err) < 0) return -1;
-        if (!plat_is_fake() && (tool->profile >= 2 || overwrite)) {
+        if (!plat_is_fake() && mcp_confirm_each && (tool->profile >= 2 || overwrite)) {
             if (!mcp_priv_confirm) {
                 mcp_err_set(err, "APPROVAL_REQUIRED", "local confirmation required", 0, "not_applied");
                 return -1;
