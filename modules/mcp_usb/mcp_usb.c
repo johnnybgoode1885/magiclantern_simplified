@@ -162,6 +162,7 @@ static void mcp_worker(void *arg)
 static MENU_SELECT_FUNC(mcp_toggle_writes)
 {
     (void)priv;
+    if (mcp_expired_lock) mcp_menu_writes = 0;
     mcp_menu_writes = (mcp_menu_writes + 1) % 5;
     mcp_expired_lock = 0;
     plat_set_writes_unlocked(mcp_menu_writes > 0);
@@ -170,6 +171,11 @@ static MENU_SELECT_FUNC(mcp_toggle_writes)
 
 static MENU_UPDATE_FUNC(mcp_update_writes)
 {
+    if (mcp_expired_lock && mcp_menu_writes) {
+        MENU_SET_VALUE("OFF");
+        MENU_SET_HELP("Relocked after an idle MCP session. Select to unlock again.");
+        return;
+    }
     MENU_SET_VALUE(mcp_menu_writes == 0 ? "OFF" : mcp_menu_writes == 1 ? "WRITE" : mcp_menu_writes == 2 ? "DELETE" : mcp_menu_writes == 3 ? "MAINT" : "RAM");
     MENU_SET_HELP("Local MCP profile. Default OFF. WRITE, DELETE, MAINT and RAM are separate.");
 }
