@@ -366,6 +366,9 @@ int plat_fs_read(const char *native, uint32_t offset, uint8_t *buf, uint32_t len
     if (offset > f->size) return -1;
     n = f->size - offset;
     if (n > len) n = len;
+    /* plat_host_set_size() can claim more than is stored: read short past it. */
+    if (offset >= MCP_FS_DATA) n = 0;
+    else if (n > MCP_FS_DATA - offset) n = MCP_FS_DATA - offset;
     memcpy(buf, f->data + offset, n);
     *got = n;
     return 0;
@@ -475,6 +478,15 @@ void plat_host_mark_oversize(const char *native)
     ensure_seed();
     f = find_file(native);
     if (f && !f->is_dir) f->oversize = 1;
+}
+/* Host only: give a file a reported size past what the simulator stores,
+ * such as a clip near 4 GiB. Reads beyond the stored bytes come back short. */
+void plat_host_set_size(const char *native, uint32_t size)
+{
+    fake_file *f;
+    ensure_seed();
+    f = find_file(native);
+    if (f && !f->is_dir) f->size = size;
 }
 int plat_fs_exists(const char *native) { return find_file(native) != NULL; }
 
