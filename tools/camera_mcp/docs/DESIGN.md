@@ -30,6 +30,6 @@ JSON 16 KiB, assembled 64 KiB, nest 16, tokens 1024, slots 2, jobs 8, handles 8,
 
 ## Unavailable capabilities
 
-Tools without a validated 5D4 primitive return `UNSUPPORTED` or `PHYSICAL_ACTION_REQUIRED`. Hardware gates H01–H15 remain unrun until camera sessions are executed.
+Tools without a validated 5D4 primitive return `UNSUPPORTED` or `PHYSICAL_ACTION_REQUIRED`. Body gate results are in [HARDWARE.md](HARDWARE.md).
 
 See `PORTING.md` for open engineering questions.

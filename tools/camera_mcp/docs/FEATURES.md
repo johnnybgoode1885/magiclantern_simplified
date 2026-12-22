@@ -1,6 +1,6 @@
 # MCP feature map (operator request)
 
-Grade: host/simulator unless marked. Hardware gates H01–H15 remain unpassed on the body.
+Grade: host/simulator unless marked. Body gate results are in [HARDWARE.md](HARDWARE.md).
 
 | Request | MCP status | Path / notes |
 |---|---|---|
