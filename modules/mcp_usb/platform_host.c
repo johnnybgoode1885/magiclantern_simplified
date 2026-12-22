@@ -847,8 +847,6 @@ int plat_powersave(int prohibit)
     return 0;
 }
 /* Handlers reject standby/wake as UNSUPPORTED; do not pretend success here. */
-int plat_standby(void) { return -1; }
-int plat_wake(void) { return -1; }
 int fake_playback;
 int plat_raw_frame_size(void) { return 8; }
 int plat_playback_active(void) { return fake_playback; }
