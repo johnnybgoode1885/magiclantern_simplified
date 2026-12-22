@@ -7,10 +7,11 @@
  * lock (FE32F8EE, wait <= 300 ms for the grant callback), 100 ms pause, LV sync, Set/Start/done/Stop,
  * unlock (FE32F9CC). Rows as jobsync, plus row 1 col 2 = {lock grants << 16 | entry ok}. */
 #include "dryos.h"
+#include "../rawusb/srm_grant_5d4.h"
 #include "propvalues.h"
 #include "fio-ml.h"
 #include "../rawusb/rawprobe.h"
-const uint32_t rawprobe_abi = RAWUSB_PROBE_ABI;
+const uint32_t rawprobe_abi = RAWUSB_PROBE_POLL_ABI;
 extern void dcache_clean(uint32_t addr, uint32_t size);
 extern void icache_invalidate(uint32_t addr, uint32_t size);
 #define ROW_TAG 0x4a520000
@@ -173,13 +174,7 @@ static void capture(void)
     if (!(lv && video_mode_resolution == 0 && RECORDING_STATE == 0 && W(0xa050 + 4) == 0 &&
           free_nodes() >= 3 && W(sb + 0x3724c) == 0x120))
         { page[0][0] = 0xe1; return; }
-    void (*request)(void (*)(void), volatile uint32_t *) = (void *)0xfe485e13;
-    void (*release)(uint32_t, void (*)(void), volatile uint32_t *) = (void *)0xfe488703;
-    slots[0] = slots[1] = EMPTY;
-    request(stub_srm(), &slots[0]);
-    uint32_t ms = get_ms_clock();
-    while (slots[0] == EMPTY && (uint32_t)get_ms_clock() - ms < 1500) msleep(1);
-    if (slots[0] == EMPTY || slots[1] != 0x03458000) { page[0][0] = 0xe2; return; }
+    if (!probe_acquire_srm(slots, stub_srm())) { page[0][0] = 0xe2; return; }
     uint32_t B = (slots[0] + 0xfff) & ~0xfffu;          /* uncached */
     uint32_t frame = B + 0x01200000, out1 = B + 0x01500000, outk = B + 0x01d00000;
     make_frame(frame);
@@ -216,10 +211,7 @@ static void capture(void)
     uint32_t files = save("B:/DCIM/100EOS5D/JR_R.MLV", frame, RAWSZ);
     if (e1) files |= save("B:/DCIM/100EOS5D/JR_1.MLV", out1, e1) << 1;
     if (el) files |= save("B:/DCIM/100EOS5D/JR_L.MLV", outk, el) << 2;
-    slots[2] = slots[3] = EMPTY;
-    release(slots[0], stub_srm(), &slots[2]);
-    ms = get_ms_clock();
-    while (slots[2] == EMPTY && (uint32_t)get_ms_clock() - ms < 1500) msleep(1);
+    probe_release_srm();
     page[0][0] = 1; page[0][1] = done; page[0][2] = equal;
     page[1][0] = e1; page[1][1] = files | (get_ms_clock() - t0) << 8; page[1][2] = grants << 16 | (hres != 0);
 }

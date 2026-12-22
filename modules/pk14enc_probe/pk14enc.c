@@ -8,10 +8,11 @@
  *       2 {min size, max size, sum KB}, 3 {max encode us, avg capture us, files written},
  *       4.. per frame {capture end offset, encode us, compressed size}. */
 #include "dryos.h"
+#include "../rawusb/srm_grant_5d4.h"
 #include "propvalues.h"
 #include "fio-ml.h"
 #include "../rawusb/rawprobe.h"
-const uint32_t rawprobe_abi = RAWUSB_PROBE_ABI;
+const uint32_t rawprobe_abi = RAWUSB_PROBE_POLL_ABI;
 extern void dcache_clean(uint32_t addr, uint32_t size);
 extern void icache_invalidate(uint32_t addr, uint32_t size);
 #define ROW_TAG 0x50450000
@@ -104,11 +105,7 @@ static void capture(void)
         W(0xa050 + 4) != 0 || free_nodes() < 3)
         { page[0][0] = 0xe2; if (*sel == 7) *sel = 0xffffffff; return; }
     /* SRM block for encoder structs + output */
-    void (*request)(void (*)(void), volatile uint32_t *) = (void *)0xfe485e13;
-    void (*release)(uint32_t, void (*)(void), volatile uint32_t *) = (void *)0xfe488703;
-    slots[0] = slots[1] = EMPTY;
-    request(stub_srm(), &slots[0]);
-    if (!wait_slot(&slots[0], 1500) || slots[1] != 0x03458000)
+    if (!probe_acquire_srm(slots, stub_srm()))
         { page[0][0] = 0xe3; if (*sel == 7) *sel = 0xffffffff; return; }
     uint32_t B = (slots[0] + 0xfff) & ~0xfffu;           /* uncached */
     page[1][1] = B;
@@ -122,8 +119,10 @@ static void capture(void)
     volatile uint32_t *unpack_shadow = (volatile uint32_t *)(sb + 0x371fc);
 
     W(0xd0026400) = 0;
+#ifdef PACKEDBACK
     uint32_t packedv[12];
     for (int i = 0; i < 12; i++) packedv[i] = W(sb + regs[i]);          /* Canon's packed-mode values */
+#endif
     for (int i = 0; i < 12; i++) { W(0xd0000000 + regs[i]) = saved[i]; W(sb + regs[i]) = saved[i]; }
     /* single frame: capture into Canon buffer A, stop capture, then encode it alone */
     memset((void *)out, 0, 0x01000000);
@@ -217,9 +216,7 @@ static void capture(void)
     if (cap && lastsize && lastsize < 0x01000000)
         page[3][2] = save("B:/DCIM/100EOS5D/PK14E_R.MLV", lastbuf, FRAME) |
                      save("B:/DCIM/100EOS5D/PK14E_J.MLV", out, lastsize) << 1;
-    slots[2] = slots[3] = EMPTY;
-    release(slots[0], stub_srm(), &slots[2]);
-    wait_slot(&slots[2], 1500);
+    probe_release_srm();
     phase = 2;
 }
 void rawprobe_run(uint32_t result[4])

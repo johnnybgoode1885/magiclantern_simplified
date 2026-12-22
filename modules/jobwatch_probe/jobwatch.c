@@ -8,9 +8,10 @@
  *       4..4+NW/3 initial values, then events {t_us, index, value}. No card writes.
  * Needs a camera restart afterwards (no second job in the same boot). */
 #include "dryos.h"
+#include "../rawusb/srm_grant_5d4.h"
 #include "propvalues.h"
 #include "../rawusb/rawprobe.h"
-const uint32_t rawprobe_abi = RAWUSB_PROBE_ABI;
+const uint32_t rawprobe_abi = RAWUSB_PROBE_POLL_ABI;
 extern void dcache_clean(uint32_t addr, uint32_t size);
 extern void icache_invalidate(uint32_t addr, uint32_t size);
 #define ROW_TAG 0x4a570000
@@ -91,13 +92,7 @@ static void capture(void)
     if (!(lv && video_mode_resolution == 0 && RECORDING_STATE == 0 && W(0xa050 + 4) == 0 &&
           free_nodes() >= 3 && W(sb + 0x3724c) == 0x120))
         { page[0][0] = 0xe1; return; }
-    void (*request)(void (*)(void), volatile uint32_t *) = (void *)0xfe485e13;
-    void (*release)(uint32_t, void (*)(void), volatile uint32_t *) = (void *)0xfe488703;
-    slots[0] = slots[1] = EMPTY;
-    request(stub_srm(), &slots[0]);
-    uint32_t ms = get_ms_clock();
-    while (slots[0] == EMPTY && (uint32_t)get_ms_clock() - ms < 1500) msleep(1);
-    if (slots[0] == EMPTY || slots[1] != 0x03458000) { page[0][0] = 0xe2; return; }
+    if (!probe_acquire_srm(slots, stub_srm())) { page[0][0] = 0xe2; return; }
     uint32_t B = (slots[0] + 0xfff) & ~0xfffu;
     volatile uint32_t *param = (void *)B, *rsc = (void *)(B + 0x100), *args = (void *)(B + 0x200);
     volatile uint32_t *list = (void *)(B + 0xc00);
@@ -143,10 +138,7 @@ static void capture(void)
     const volatile uint8_t *o = (const volatile uint8_t *)(out + 0x100);
     for (int i = 0; i < 2048; i++) if (!seen[o[i]]) { seen[o[i]] = 1; d++; }
     if (d > 16) flags |= 4;
-    slots[2] = slots[3] = EMPTY;
-    release(slots[0], stub_srm(), &slots[2]);
-    ms = get_ms_clock();
-    while (slots[2] == EMPTY && (uint32_t)get_ms_clock() - ms < 1500) msleep(1);
+    probe_release_srm();
     page[0][0] = 1; page[0][1] = flags; page[0][2] = jms;
     page[1][0] = d; page[1][1] = nev; page[1][2] = lost;
 }

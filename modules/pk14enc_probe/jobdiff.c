@@ -15,10 +15,11 @@
  *       2 {min size, max size, sum KB}, 3 {max encode us, avg capture us, files written},
  *       4.. per frame {capture end offset, encode us, compressed size}. */
 #include "dryos.h"
+#include "../rawusb/srm_grant_5d4.h"
 #include "propvalues.h"
 #include "fio-ml.h"
 #include "../rawusb/rawprobe.h"
-const uint32_t rawprobe_abi = RAWUSB_PROBE_ABI;
+const uint32_t rawprobe_abi = RAWUSB_PROBE_POLL_ABI;
 extern void dcache_clean(uint32_t addr, uint32_t size);
 extern void icache_invalidate(uint32_t addr, uint32_t size);
 #define ROW_TAG 0x45440000
@@ -95,18 +96,12 @@ static int save(const char *name, uint32_t addr, uint32_t size)
 static uint32_t *snapA;
 static uint32_t grant_block(void)
 {
-    void (*request)(void (*)(void), volatile uint32_t *) = (void *)0xfe485e13;
-    slots[0] = slots[1] = EMPTY;
-    request(stub_srm(), &slots[0]);
-    if (!wait_slot(&slots[0], 1500) || slots[1] != 0x03458000) return 0;
+    if (!probe_acquire_srm(slots, stub_srm())) return 0;
     return (slots[0] + 0xfff) & ~0xfffu;
 }
 static void release_block(void)
 {
-    void (*release)(uint32_t, void (*)(void), volatile uint32_t *) = (void *)0xfe488703;
-    slots[2] = slots[3] = EMPTY;
-    release(slots[0], stub_srm(), &slots[2]);
-    wait_slot(&slots[2], 1500);
+    probe_release_srm();
 }
 /* one encoder job on Canon buffer A; snapshot the shadow 10 ms after Start into dst (if given) or
  * diff against snapA (rows 4..). Returns flags: 1 ready, 2 done, 4 nonflat output. */
