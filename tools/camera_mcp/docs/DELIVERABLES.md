@@ -13,7 +13,7 @@ Against `~/5d4_133/5d4_magic_lantern_mcp_design.md` required artifacts:
 | Test vectors | `protocol/test_vectors/` | done |
 | CI tests | `tools/camera_mcp/ci.sh` | green |
 | udev/install | `udev/70-5d4-mcp.rules`, `docs/INSTALL.md` | done |
-| Hardware validation | `docs/HARDWARE.md` + `hw_gates.py` H01–H15 | partial: see HARDWARE.md; H02, H04, H06, H09, H10, H13, H14 pass; H03 pass on SD only; H08 and H15 partial; H01, H05, H07, H11 open; H12 host-tested, body unrun |
+| Hardware validation | `docs/HARDWARE.md` + `hw_gates.py` H01–H15 | partial: see HARDWARE.md; H02, H04, H06, H09, H10, H13, H14 pass; H03 pass on SD only; H05, H08, H11 and H15 partial; H07 blocked; H01 open; H12 host-tested, body unrun |
 | Threat model | `docs/SECURITY.md` | done |
 | Recovery | `docs/RECOVERY.md` | done |
 | Operator usage | `docs/USAGE.md` + Qt `camera-gui` (RawUSB default) | done |
