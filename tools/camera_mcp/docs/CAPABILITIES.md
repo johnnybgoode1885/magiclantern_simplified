@@ -11,18 +11,18 @@ ISO/AE Canon units are `raw_iso` / `raw_ae` until a verified conversion exists. 
 | Host MCP stdio bridge | implemented | `camera-mcp --backend fake\|usb` |
 | Wire HELLO/SUBMIT/FETCH/ACK/bulk/POLL/CANCEL/GOODBYE | implemented | versioned in `protocol/wire.md` |
 | Tool schemas | implemented | 120 tools; generated `protocol/tools.schema.json` |
-| Filesystem CRUD (ordinary files) | host tested | journaled overwrite; protected paths refused; weak etag from size/mtime/ends |
-| Canon setting get/set (allowlisted) | host tested | picture style read-only; clock read-only |
+| Filesystem CRUD (ordinary files) | host tested; body H03 pass on SD (CF not present) | journaled overwrite; protected paths refused; weak etag from size/mtime/ends |
+| Canon setting get/set (allowlisted) | host tested; body H04 pass | picture style, clock, `exposure_compensation` and `drive` read-only (`PROP_AE` / `PROP_DRIVE` not allow-listed) |
 | Movie format (`movie_format`) | host tested; QEMU path tested with a modelled MPU reply; hardware: 4K 25 MJPEG ↔ FHD 25 ALL-I set, read back and restored in stills mode with Live View off (other pairs, movie mode and NTSC unrun) | e.g. `fhd-25-all-i`; MOV 4K MJPEG and FHD ALL-I/IPB in the current video system, from a listed format only; 24.00p only from 24.00p; stills mode with Live View off or movie mode with Live View (stills Live View refused); `BUSY` while an earlier change is undelivered; persistent Canon property; H07 unrun |
-| Photo / burst / bracket / focus stack | host tested | under-confirmed shutter → `partial`; `job_cancel` cannot rewrite finished jobs |
-| Video start/stop / max duration | host tested | clip path kept after auto-stop |
-| Live View enable/disable/frame/stream | host tested | full-frame heap blob up to 2 MiB when geometry exceeds 64 KiB stage |
-| Owned RAM CRUD | host tested | |
-| Sensors / watch | host tested | long ids rejected; watch expires |
+| Photo / burst / focus stack | host tested; body H06 pass for single photo and burst | under-confirmed shutter → `partial`; `job_cancel` cannot rewrite finished jobs; `photo_bracket` refused (no validated exposure setter) |
+| Video start/stop / max duration | host tested | clip path kept after auto-stop; H07 unrun |
+| Live View enable/disable/frame/stream | host tested; body H08 steps pass in movie mode at 25 fps | frames are not mapped in other modes; full-frame heap blob up to 2 MiB when geometry exceeds 64 KiB stage |
+| Owned RAM CRUD | host tested; body H09 pass | |
+| Sensors / watch | host tested; body H10 pass | long ids rejected; watch expires; `shutter_count` lags within a session |
 | ML settings allowlist | host tested | save reports `durable:false` |
-| Keep-awake | host tested | expires; restores powersave |
+| Keep-awake | host tested; body H13 pass | expires; restores powersave |
 | Standby / wake | `UNSUPPORTED` | PauseLiveView is not power standby |
-| Camera restart | experimental | `ml_5d4_recovery_request` / `PROP_REBOOT`; host accepted; H13 unrun |
+| Camera restart | experimental; body H13 pass | `ml_5d4_recovery_request` / `PROP_REBOOT` |
 | Focus stack | host tested | `photo_focus_stack` drives focus between shots |
 | Direct shutter SW1/SW2 | host tested | `shutter_control`; no file path claimed |
 | System monitor | host tested | `diag_status` adds battery, EFIC raw/°C (host), task_max; CPU % null |
@@ -53,7 +53,7 @@ See [FEATURES.md](FEATURES.md) for the full operator request map and [SIDECHANNE
 | Video format catalog | partial | `movie_format` refuses HD 100/119.88, MP4, IPB Light, HDR and time-lapse; unlisted blocks read as `raw:` words | body evidence per mode + H07 |
 | Photo `timeout_ms` wait | reported unused | does not fire a second shutter | optional AF/shutter wait + H06 |
 | Stream `timeout_ms` wait | waits for frame interval only | does not invent a later `after_seq`; waits up to timeout for the pull interval | H08 |
-| Photo result path on hardware | best-effort `/DCIM/.../IMG_####.*` | waits for `file_number` then probes CR2/JPG/JPEG/CR3 under `get_dcim_dir()`; still `OUTCOME_UNKNOWN` if missing | H06 |
+| Photo result path on hardware | body H06 | polls up to 10 s for a settled `XXXX####` file in the DCIM folder (this body uses `IMGL`); `OUTCOME_UNKNOWN` if missing | confirmed on H06 |
 | Video clip path on hardware | best-effort `/DCIM/.../MVI_|IMG_####.{MOV,MP4}` | recorded around stop via `file_number` + `get_dcim_dir()`; empty if missing | H07 |
 | Battery percent | null on hardware | getter not exported | export or alternate source + H10 |
 | Audio meters as dB | not claimed | unvalidated on 5D4 | calibration + H10 |
