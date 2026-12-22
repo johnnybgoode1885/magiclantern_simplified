@@ -24,6 +24,7 @@ class BulkIn:
 
     def __init__(self):
         self.packets: list[bytes] = []
+        self.largest_read = 0
 
     def send(self, container: bytes, zlp: bool = False) -> None:
         mps = self.wMaxPacketSize
@@ -33,6 +34,7 @@ class BulkIn:
             self.packets.append(b"")
 
     def read(self, size, timeout=None):
+        self.largest_read = max(self.largest_read, size)
         out = b""
         while self.packets:
             pkt = self.packets[0]
@@ -90,6 +92,24 @@ class FramingTests(unittest.TestCase):
         self.assertEqual(rc, 0x2001)
         self.assertEqual(data, payload)
         self.assertFalse(tx.broken)
+
+    def test_response_with_params_instead_of_data_phase(self):
+        tx, ep = make_tx()
+        ep.send(container(3, 0x2019, 1, struct.pack("<II", 7, 8)))
+        rc, data = tx._command(OP, [2, 1, 0, 16384, 0], expect_in=True)
+        self.assertEqual((rc, data), (0x2019, b""))
+        ep.send(container(3, 0x2001, 2))
+        rc, _ = tx._command(OP, [3, 1, 0, 0, 0])
+        self.assertEqual(rc, 0x2001)
+        self.assertFalse(tx.broken)
+
+    def test_garbled_response_length_is_refused_without_a_huge_read(self):
+        tx, ep = make_tx()
+        ep.send(struct.pack("<IHHI", 0x7FFFFFF0, 3, 0x2001, 1) + bytes(20))
+        with self.assertRaises(RuntimeError):
+            tx._command(OP, [3, 1, 0, 0, 0])
+        self.assertTrue(tx.broken)
+        self.assertLessEqual(ep.largest_read, 65536)
 
     def test_large_data_phase_then_response(self):
         tx, ep = make_tx()

@@ -404,8 +404,12 @@ class UsbTransport:
                     raise RuntimeError("short PTP data header")
                 length, kind, code, rtid = struct.unpack_from("<IHHI", hdr, 0)
                 if kind == 3 and rtid == tid:
-                    if length < 12:
+                    if length < 12 or length > 64:
                         raise RuntimeError("PTP response length invalid")
+                    # Consume any response parameters so they cannot be read
+                    # as the start of the next container.
+                    if length > 12 and len(self._read(length - 12)) != length - 12:
+                        raise RuntimeError("short PTP response")
                     return code, b""
                 if kind != 2 or rtid != tid or code != opcode:
                     raise RuntimeError("unexpected PTP data phase")
@@ -424,7 +428,9 @@ class UsbTransport:
             length, kind, code, rtid = struct.unpack_from("<IHHI", resp, 0)
             if kind != 3 or rtid != tid:
                 raise RuntimeError("out-of-order PTP response")
-            if length < 12:
+            if length < 12 or length > 64:
+                # PTP responses carry at most five parameters (32 bytes); never
+                # size a USB read from a garbled length field.
                 raise RuntimeError("PTP response length invalid")
             if length > len(resp):
                 extra = self._read(length - len(resp))
