@@ -18,7 +18,7 @@ Simulator and host tests are **not** hardware evidence. Do not mark a gate `pass
 | H15 | partial | read-only 600 s soak passed on a body; the capture soak (`--soak-capture N`) and the normal-camera check are open |
 | H07 | blocked | body `video_start` did not begin recording; this port leaves `CONFIG_MOVIE` unset, so ML `movie_start` is a no-op |
 | H05 | partial | automated mode and Live View steps passed; the physical photo/video switch flip is still open |
-| H11 | partial | set phase persisted a setting and flagged reboot; readback after restart is still open |
+| H11 | pass | a persisted ML setting survived reboot and was restored; settings import stays unavailable |
 | H01 | open | needs an LCD check |
 
 Run the gates on a body and keep the JSON with the private record. Prefer writing a JSON snapshot with:
