@@ -383,7 +383,7 @@ int json_parse_object(const char *s, int n, jobject *o, mcp_err *err)
         jfield *f;
         int klen = 0;
         int j;
-        if (o->n >= 48) {
+        if (o->n >= (int)(sizeof(o->f) / sizeof(o->f[0]))) {
             mcp_err_set(err, "INVALID_ARGUMENT", "too many object keys", 0, "not_applied");
             return -1;
         }

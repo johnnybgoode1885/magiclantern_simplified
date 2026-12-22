@@ -161,6 +161,11 @@ class SimTransport:
                 time.sleep(0.02)
                 continue
             if state == 2:
+                # Free the slot: the camera has only two.
+                try:
+                    self.call(ACK, rid, 0, 0, 0, b"")
+                except Exception:
+                    pass
                 raise RuntimeError("slot error")
             if plen == 0 and offset < total_len:
                 raise RuntimeError("empty FETCH page")
@@ -597,6 +602,11 @@ class UsbTransport:
                 time.sleep(0.02)
                 continue
             if state == 2:
+                # Free the slot: the camera has only two.
+                try:
+                    self.call(ACK, rid, 0, 0, 0, b"")
+                except Exception:
+                    pass
                 raise RuntimeError("slot error")
             if plen == 0 and offset < total_len:
                 raise RuntimeError("empty FETCH page")

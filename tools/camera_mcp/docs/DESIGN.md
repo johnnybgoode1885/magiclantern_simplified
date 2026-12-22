@@ -26,7 +26,7 @@ FETCH and POLL_EVENTS return a 24-byte little-endian `MLMP` frame.
 
 ## Limits
 
-JSON 16 KiB, assembled 64 KiB, nest 16, tokens 1024, slots 4, jobs 8, handles 8, events 64, page 32, bulk 64 KiB, owned RAM 64 KiB / 256 KiB.
+JSON 16 KiB, assembled 64 KiB, nest 16, tokens 1024, slots 2, jobs 8, handles 8, events 64, page 32, bulk 64 KiB, owned RAM 64 KiB / 256 KiB.
 
 ## Unavailable capabilities
 
