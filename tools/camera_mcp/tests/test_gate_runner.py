@@ -140,6 +140,22 @@ class GateRunnerFakeTests(unittest.TestCase):
             finally:
                 s.close()
 
+    def test_h03_removes_scratch_files_when_a_step_raises(self):
+        env = dict(os.environ, CAMERA_MCP_APPROVE="1", CAMERA_MCP_TEST="1")
+        with tempfile.TemporaryDirectory() as tmp:
+            env["CAMERA_MCP_ARTIFACTS"] = tmp
+            s = gate_runner.Session("fake", None, "destructive", env)
+            try:
+                with mock.patch.object(gate_runner, "file_digest", side_effect=RuntimeError("lost camera")):
+                    with self.assertRaises(RuntimeError):
+                        gate_runner.gate_h03(s, env, "sd", "GT1")
+                for path in ("/MCPGATE/GT1/A.BIN", "/MCPGATE/GT1", "/MCPGATE"):
+                    ok, _, err = s.tool("fs_stat", {"volume": "sd", "path": path})
+                    self.assertFalse(ok, path)
+                    self.assertEqual(gate_runner.code(err), "NOT_FOUND", path)
+            finally:
+                s.close()
+
     def test_usb_requires_path(self):
         proc = subprocess.run([sys.executable, str(ROOT / "gate_runner.py"), "--backend", "usb"],
                               capture_output=True, text=True, timeout=30)

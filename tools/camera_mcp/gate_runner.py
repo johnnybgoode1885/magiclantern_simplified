@@ -243,6 +243,37 @@ def gate_h03(s: Session, env: dict, volume: str, run: str) -> Gate:
     if not g.check("mkdir scratch", ok, err):
         return g
     path = f"{base}/A.BIN"
+    try:
+        _h03_steps(g, s, env, volume, base, path, payload)
+    finally:
+        # A failed or aborted run must not leave scratch files on the card.
+        left = scrub(s, volume, [f"{base}/SUB/C.BIN", f"{base}/C.BIN", f"{base}/B.BIN", f"{base}/D.BIN", path,
+                                 f"{base}/SUB", base])
+        if left:
+            g.notes.append(f"cleanup removed leftovers: {left}")
+        scrub(s, volume, ["/MCPGATE"])  # only goes when no other run left files in it
+    ok, _, err = s.tool("fs_stat", {"volume": volume, "path": base})
+    g.check("scratch dir gone", not ok and code(err) == "NOT_FOUND", err)
+    return g
+
+
+def scrub(s: Session, volume: str, paths: list) -> list:
+    """Best-effort delete of paths that still exist, deepest first. Returns what it removed."""
+    removed = []
+    for p in paths:
+        try:
+            ok, st, _ = s.tool("fs_stat", {"volume": volume, "path": p})
+            if not ok:
+                continue
+            ok, _, _ = s.tool("fs_delete", {"volume": volume, "path": p, "expected_etag": (st or {}).get("etag", "")})
+            if ok:
+                removed.append(p)
+        except Exception:  # noqa: BLE001 - cleanup must not mask the gate's own error
+            pass
+    return removed
+
+
+def _h03_steps(g: Gate, s: Session, env: dict, volume: str, base: str, path: str, payload: bytes) -> None:
     ok, err, _ = upload(s, env, volume, path, "create", payload)
     g.check("create 70000 bytes", ok, err)
     ok, st, err = s.tool("fs_stat", {"volume": volume, "path": path})
@@ -323,10 +354,6 @@ def gate_h03(s: Session, env: dict, volume: str, run: str) -> Gate:
     for p in (path, moved, f"{base}/SUB", base):
         ok, _, err = s.tool("fs_delete", {"volume": volume, "path": p, "expected_etag": etag(s, volume, p)})
         g.check(f"delete {p.rsplit('/', 1)[-1]}", ok, err)
-    s.tool("fs_delete", {"volume": volume, "path": "/MCPGATE", "expected_etag": etag(s, volume, "/MCPGATE")})
-    ok, _, err = s.tool("fs_stat", {"volume": volume, "path": base})
-    g.check("scratch dir gone", not ok and code(err) == "NOT_FOUND", err)
-    return g
 
 
 def alternates(key: str, cur: str) -> list:
