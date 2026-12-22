@@ -153,17 +153,29 @@ static void wav_set_size(uint8_t* header, int size)
     *main_chunk_size = size + 36;
 }
 
-static int wav_find_chunk(uint8_t* buf, int size, uint32_t chunk_code)
+/* RIFF pads chunks to two bytes, so a 32-bit field can be misaligned. */
+static uint32_t wav_word(const uint8_t *p)
 {
-    int offset = 12; // start after RIFFnnnnWAVE
-    while (offset < size && *(uint32_t*)(buf + offset) != chunk_code)
-        offset += *(uint32_t*)(buf + offset + 4) + 8;
-    if (*(uint32_t*)(buf + offset) != chunk_code) 
-    { 
-        NotifyBox(5000, "WAV: subchunk not found");
-        return 0;
+    uint32_t value;
+    memcpy(&value, p, sizeof(value));
+    return value;
+}
+
+static int wav_find_chunk(const uint8_t *buf, int size, uint32_t chunk_code)
+{
+    int offset = 12;
+    while (size >= 8 && offset <= size - 8)
+    {
+        uint32_t payload = wav_word(buf + offset + 4);
+        if (wav_word(buf + offset) == chunk_code)
+            return offset;
+        uint32_t remaining = size - offset - 8;
+        if (payload > remaining || (payload == remaining && (payload & 1)))
+            break;
+        offset += 8 + payload + (payload & 1);
     }
-    return offset;
+    NotifyBox(5000, "WAV: subchunk not found");
+    return 0;
 }
 
 static void wav_playsmall(char* filename)
@@ -176,16 +188,16 @@ static void wav_playsmall(char* filename)
 
     // find the "fmt " subchunk
     int fmt_offset = wav_find_chunk(buf, size, 0x20746d66);
-    if (!fmt_offset) goto end;
-    int sample_rate = *(uint32_t*)(buf + fmt_offset + 12);
+    if (!fmt_offset || size - fmt_offset < 24 || wav_word(buf + fmt_offset + 4) < 16) goto end;
+    int sample_rate = wav_word(buf + fmt_offset + 12);
     
     // find the "data" subchunk
     int data_offset = wav_find_chunk(buf, size, 0x61746164);
     if (!data_offset) goto end;
     
-    int data_size = *(int*)(buf + data_offset + 4);
+    uint32_t data_size = wav_word(buf + data_offset + 4);
     int16_t* data = (int16_t*)(buf + data_offset + 8);
-    if (data_size > size - data_offset - 8) { NotifyBox(5000, "WAV: data size wrong"); goto end; }
+    if (data_size > (uint32_t)(size - data_offset - 8)) { NotifyBox(5000, "WAV: data size wrong"); goto end; }
     
     info_led_on();
     normalize_audio(data, data_size);
@@ -241,14 +253,14 @@ static void wav_play(char* filename)
 
     // find the "fmt " subchunk
     int fmt_offset = wav_find_chunk(buf1, s1, 0x20746d66);
-    if (MEM(buf1+fmt_offset) != 0x20746d66) goto wav_cleanup;
-    int sample_rate = *(uint32_t*)(buf1 + fmt_offset + 12);
+    if (!fmt_offset || s1 - fmt_offset < 24 || wav_word(buf1 + fmt_offset + 4) < 16) goto wav_cleanup;
+    int sample_rate = wav_word(buf1 + fmt_offset + 12);
     int channels = *(uint16_t*)(buf1 + fmt_offset + 10);
     int bitspersample = *(uint16_t*)(buf1 + fmt_offset + 22);
     
     // find the "data" subchunk
     int data_offset = wav_find_chunk(buf1, s1, 0x61746164);
-    if (MEM(buf1+data_offset) != 0x61746164) goto wav_cleanup;
+    if (!data_offset) goto wav_cleanup;
     
     uint8_t* data = buf1 + data_offset + 8;
     int N1 = s1 - data_offset - 8;
