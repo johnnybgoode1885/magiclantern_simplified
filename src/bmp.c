@@ -331,7 +331,7 @@ void refresh_yuv_from_rgb(void)
 #endif
 
 #ifdef CONFIG_5D4
-    canon_ui_blend_argb(rgb_base, bmp_vram_indexed);
+    canon_ui_blend_argb(rgb_base, bmp_vram_indexed, lut);
 #endif
 
     ReleaseRecursiveLock(bmp_lock);
