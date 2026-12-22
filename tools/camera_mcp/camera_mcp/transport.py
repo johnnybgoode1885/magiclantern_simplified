@@ -362,11 +362,17 @@ class UsbTransport:
             pkt = int(getattr(self.ep_in, "wMaxPacketSize", 0) or 512)
             # SuperSpeed max packet is 1024. Never ask for less than one packet,
             # and never pull a blind 64 KiB that can swallow the next container.
+            zlps = 0
             while len(self._rx) < n:
                 want = max(n - len(self._rx), pkt)
                 chunk = bytes(self.ep_in.read(want, timeout=8000))
                 if not chunk:
-                    break
+                    # A zero-length packet ends a container whose length is a
+                    # multiple of the packet size; the next container follows.
+                    zlps += 1
+                    if zlps > 2:
+                        break
+                    continue
                 self._rx += chunk
                 if len(chunk) < want:
                     break

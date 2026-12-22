@@ -13,6 +13,92 @@ sys.path.insert(0, str(ROOT))
 from camera_mcp import transport  # noqa: E402
 from camera_mcp.transport import UsbTransport  # noqa: E402
 
+OP = UsbTransport.OPCODE
+
+
+class BulkIn:
+    """Device-to-host pipe: a USB read ends at a short packet or a full buffer."""
+
+    wMaxPacketSize = 512
+    bEndpointAddress = 0x81
+
+    def __init__(self):
+        self.packets: list[bytes] = []
+
+    def send(self, container: bytes, zlp: bool = False) -> None:
+        mps = self.wMaxPacketSize
+        for i in range(0, len(container), mps):
+            self.packets.append(container[i:i + mps])
+        if zlp and len(container) % mps == 0:
+            self.packets.append(b"")
+
+    def read(self, size, timeout=None):
+        out = b""
+        while self.packets:
+            pkt = self.packets[0]
+            if len(out) + len(pkt) > size:
+                if out:
+                    break
+                raise OSError("LIBUSB_ERROR_OVERFLOW")
+            self.packets.pop(0)
+            out += pkt
+            if len(pkt) < self.wMaxPacketSize or len(out) == size:
+                return out
+        if not out and not self.packets:
+            raise TimeoutError("LIBUSB_ERROR_TIMEOUT")
+        return out
+
+
+class BulkOut:
+    bEndpointAddress = 0x02
+
+    def __init__(self):
+        self.written: list[bytes] = []
+
+    def write(self, data, timeout=None):
+        self.written.append(bytes(data))
+        return len(data)
+
+
+class Dev:
+    def clear_halt(self, ep):
+        pass
+
+
+def container(kind: int, code: int, tid: int, payload: bytes = b"") -> bytes:
+    return struct.pack("<IHHI", 12 + len(payload), kind, code, tid) + payload
+
+
+def make_tx() -> tuple[UsbTransport, BulkIn]:
+    tx = UsbTransport.__new__(UsbTransport)
+    tx.ep_in, tx.ep_out, tx.ep_int = BulkIn(), BulkOut(), None
+    tx.dev = Dev()
+    tx.tid = 0
+    tx.req = 1
+    tx.broken = False
+    tx._rx = b""
+    return tx, tx.ep_in
+
+
+class FramingTests(unittest.TestCase):
+    def test_zlp_after_packet_multiple_data_phase(self):
+        tx, ep = make_tx()
+        payload = bytes((i * 7) & 0xFF for i in range(1024 - 12))
+        ep.send(container(2, OP, 1, payload), zlp=True)
+        ep.send(container(3, 0x2001, 1))
+        rc, data = tx._command(OP, [5, 0, 0, 0, 0], expect_in=True)
+        self.assertEqual(rc, 0x2001)
+        self.assertEqual(data, payload)
+        self.assertFalse(tx.broken)
+
+    def test_large_data_phase_then_response(self):
+        tx, ep = make_tx()
+        payload = bytes((i * 13) & 0xFF for i in range(65536))
+        ep.send(container(2, OP, 1, payload))
+        ep.send(container(3, 0x2001, 1))
+        rc, data = tx._command(OP, [5, 1, 0, 0, 65536], expect_in=True)
+        self.assertEqual((rc, data), (0x2001, payload))
+
 
 def fetch_frame(state: int, total: int = 0, offset: int = 0, payload: bytes = b"") -> bytes:
     return b"MLMP" + struct.pack("<HHIIII", 1, 0, state, total, offset, len(payload)) + payload
