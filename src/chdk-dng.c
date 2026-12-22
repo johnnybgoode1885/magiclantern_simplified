@@ -698,6 +698,21 @@ static inline int32_t raw_to_8bit(int32_t raw, int32_t wb, struct raw_info * raw
     return COERCE(out, 0, 255);
 }
 
+static int dng_thumbnail_pixel(struct raw_info *info, int x, int y)
+{
+    if (info->bits_per_pixel != 12)
+        return get_raw_pixel(x, y);
+    const uint16_t *row = (const void *)((const uint8_t *)info->buffer + y * info->pitch);
+    const uint16_t *p = row + (x / 4) * 3;
+    switch (x & 3)
+    {
+        case 0: return p[0] >> 4;
+        case 1: return ((p[0] & 15) << 8) | (p[1] >> 8);
+        case 2: return ((p[1] & 255) << 4) | (p[2] >> 12);
+        default: return p[2] & 4095;
+    }
+}
+
 static void create_thumbnail(struct raw_info * raw_info)
 {
     register int32_t i, j, x, y, yadj, xadj;
@@ -725,9 +740,9 @@ static void create_thumbnail(struct raw_info * raw_info)
             x = camera_sensor.active_area.x1 + ((camera_sensor.jpeg.x + (camera_sensor.jpeg.width  * j) / dng_th_width)  & 0xFFFFFFFE) + xadj;
             y = camera_sensor.active_area.y1 + ((camera_sensor.jpeg.y + (camera_sensor.jpeg.height * i) / dng_th_height) & 0xFFFFFFFE) + yadj;
 
-            *buf++ = raw_to_8bit(get_raw_pixel(x,y), 0, raw_info);        // red pixel
-            *buf++ = raw_to_8bit(get_raw_pixel(x+1,y), -1, raw_info);      // green pixel
-            *buf++ = raw_to_8bit(get_raw_pixel(x+1,y+1), 0, raw_info);    // blue pixel
+            *buf++ = raw_to_8bit(dng_thumbnail_pixel(raw_info, x, y), 0, raw_info);
+            *buf++ = raw_to_8bit(dng_thumbnail_pixel(raw_info, x+1, y), -1, raw_info);
+            *buf++ = raw_to_8bit(dng_thumbnail_pixel(raw_info, x+1, y+1), 0, raw_info);
         }
 }
 

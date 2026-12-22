@@ -33,7 +33,9 @@
 #include <powersave.h>
 #include <fio-ml.h>
 #include <raw.h>
+#include <chdk-dng.h>
 #include <lens.h>
+#include <fps.h>
 #include <string.h>
 #include <exmem.h>
 #include <bmp.h>
@@ -41,6 +43,7 @@
 #include "jp_recorder.h"
 #include "fhd_ring.h"
 #include "raw12_crop.h"
+#include "hdrplus_raw12.h"
 #include "../mlv_rec/mlv.h"
 
 static void set_type(void *header, const char *type)
@@ -668,6 +671,122 @@ static int save_frame(struct output *out, const struct frame *frame, uint32_t nu
 extern int display_is_on(void);
 static int raw_meter_menu;
 static struct fhd_meter meter;
+enum hdrplus_mode { HDRPLUS_OFF, HDRPLUS_PHOTO, HDRPLUS_VIDEO };
+static int hdrplus_mode;
+
+/* Manual movie exposure and a manually selected ISO. Poll changes while
+ * capturing and abandon only the derivative if exposure stops matching. */
+static uint32_t hdrplus_exposure(void)
+{
+    if (shooting_mode != SHOOTMODE_M || !lens_info.raw_iso || !lens_info.raw_shutter)
+        return 0;
+    return ((uint32_t)lens_info.raw_iso << 16) |
+           ((uint32_t)lens_info.raw_shutter << 8) | lens_info.raw_aperture;
+}
+
+static int hdrplus_filename(char *path, size_t size, const char *original, int mode)
+{
+    if (snprintf(path, size, "%s", original) >= (int)size)
+        return 0;
+    char *basename = strrchr(path, '/');
+    basename = basename ? basename + 1 : path;
+    char *extension = strrchr(basename, '.');
+    if (*basename != 'R' || !extension || !streq(extension, ".MLV"))
+        return 0;
+    *basename = 'H';
+    if (mode == HDRPLUS_PHOTO)
+        memcpy(extension, ".DNG", sizeof(".DNG"));
+    uint32_t exists;
+    return FIO_GetFileSize(path, &exists) != 0;
+}
+
+static int hdrplus_photo(const char *original)
+{
+    struct hdrplus_input donor[3];
+    unsigned count = 0;
+    uint16_t *base = (void *)held[0].address;
+    for (int i = 1; i < held_count && i <= (int)COUNT(donor); i++)
+    {
+        if (!hdrplus_consecutive(held[i-1].tick, held[i].tick))
+            break;
+        donor[count].pixels = (const void *)held[i].address;
+        if (hdrplus_align(base, &donor[count], out_width, out_height))
+            count++;
+    }
+    char name[64];
+    if (!count || !hdrplus_filename(name, sizeof(name), original, HDRPLUS_PHOTO))
+        return 0;
+    struct raw_info info = raw_info;
+    info.buffer = base;
+    info.width = out_width;
+    info.height = out_height;
+    info.pitch = OUT_PITCH;
+    info.frame_size = OUT_BYTES;
+    info.bits_per_pixel = 12;
+    info.black_level = out_black;
+    info.white_level = out_white;
+    info.cfa_pattern = out_cfa;
+    info.active_area.x1 = info.active_area.y1 = 0;
+    info.active_area.x2 = out_width;
+    info.active_area.y2 = out_height;
+    info.jpeg.x = info.jpeg.y = 0;
+    info.jpeg.width = out_width;
+    info.jpeg.height = out_height;
+    info.exposure_bias[0] = 0;
+    info.exposure_bias[1] = 1;
+    dng_set_iso(lens_info.iso);
+    dng_set_shutter(1000, get_current_shutter_reciprocal_x1000());
+    dng_set_aperture(lens_info.aperture, 10);
+    dng_set_focal(lens_info.focal_len, 1);
+    hdrplus_merge(base, donor, count, out_width, out_height, out_white);
+    uint32_t size;
+    if (save_dng(name, &info) && FIO_GetFileSize(name, &size) == 0 && size > (uint32_t)info.frame_size)
+        return 1;
+    FIO_RemoveFile(name);
+    return 0;
+}
+
+static int hdrplus_video(const char *original, uint32_t first_tick)
+{
+    struct hdrplus_input next[MAX_BUFFERS] = {{0}};
+    int aligned = 0;
+    for (int i = 0; i + 1 < held_count; i++)
+    {
+        if (!hdrplus_consecutive(held[i].tick, held[i+1].tick))
+            continue;
+        next[i].pixels = (const void *)held[i+1].address;
+        if (hdrplus_align((const void *)held[i].address, &next[i], out_width, out_height))
+            aligned++;
+        else
+            next[i].pixels = NULL;
+    }
+    struct output out = {0};
+    if (!aligned || !hdrplus_filename(out.base, sizeof(out.base), original, HDRPLUS_VIDEO))
+        return 0;
+    /* A buffered take fits in one piece. Keep the source clip's settings,
+     * timestamps and indices, and give the derivative its own GUID. */
+    uint64_t guid = session_guid;
+    session_guid ^= 1;
+    if (open_chunk(&out))
+    {
+        for (int i = 0; i < held_count; i++)
+        {
+            if (next[i].pixels)
+                hdrplus_merge((void *)held[i].address, &next[i], 1, out_width, out_height, out_white);
+            if (!write_frame(out.file, &held[i], i, first_tick, &out.written, held_count - i - 1, 0, 0))
+            {
+                out.ok = 0;
+                break;
+            }
+            out.frames++;
+        }
+    }
+    close_chunk(&out);
+    session_guid = guid;
+    if (!out.ok)
+        FIO_RemoveFile(out.base);
+    return out.ok;
+}
 
 static uint32_t meter_time(void)
 {
@@ -827,6 +946,11 @@ static void record_session(void)
     held_count = allocation_count = allocation_failures = 0;
     half_count[0] = half_count[1] = wrong_half_strikes = 0;
     set_geometry();
+    const int requested_hdrplus = hdrplus_mode;
+    const int write_live = raw4k_write_live;
+    const int hdrplus = !write_live && !raw4k_half_rate ? requested_hdrplus : HDRPLUS_OFF;
+    const uint32_t fixed_exposure = hdrplus ? hdrplus_exposure() : 0;
+    int hdrplus_valid = fixed_exposure != 0;
     const int metering = raw_meter_menu;
     const struct meter_raster view = {PITCH,HEIGHT,out_x,out_y,out_width,out_height,12,12};
     meter.valid = 0;
@@ -857,6 +981,8 @@ static void record_session(void)
      * delayed Canon's own recording start in earlier tests. */
     while (RECORDING_H264_STARTED && raw4k_enabled && out.ok)
     {
+        if (hdrplus_valid && hdrplus_exposure() != fixed_exposure)
+            hdrplus_valid = 0;
         clip_poll();
         /* Fill the pool quickly at the start so early frames are not missed. */
         for (int burst = 0; burst < 4; burst++)
@@ -905,7 +1031,7 @@ static void record_session(void)
                 skipped++;
                 raw_5d4_rec_release(frame.index);
             }
-            else if (raw4k_write_live && out.ok)
+            else if (write_live && out.ok)
             {
                 /* Stop before the card fills: Canon still needs room. */
                 int chunk = out.chunk;
@@ -997,6 +1123,20 @@ static void record_session(void)
     take_finish("4K",saved,stats[0]-stats[1],failures,TAKE_NORMAL);
     save_session_log(file_ok ? out.base : "(no file)", card, saved, failures, stats, pinned,
                      skipped, first_tick);
+    uint32_t source_kbps = write_kbps();
+    int hdrplus_saved = 0;
+    if (requested_hdrplus && raw4k_enabled)
+    {
+        uint64_t room = (uint64_t)(hdrplus == HDRPLUS_VIDEO ? held_count : 1) * OUT_BLOCK;
+        if (hdrplus_valid && hdrplus_exposure() == fixed_exposure && !pinned &&
+            out.ok && !failures && saved == (uint32_t)held_count && held_count > 1 &&
+            card_free_bytes(card) > RESERVE_BYTES + room)
+        {
+            snprintf(status, sizeof(status), "HDR+: processing");
+            hdrplus_saved = hdrplus == HDRPLUS_PHOTO ? hdrplus_photo(out.base)
+                                                     : hdrplus_video(out.base, first_tick);
+        }
+    }
     for (int i = 0; i < allocation_count; i++)
         if (!(pinned & ((uint64_t)1 << i)))
             fio_free(allocations[i]);
@@ -1011,8 +1151,12 @@ static void record_session(void)
         snprintf(last_file, sizeof(last_file), "%s%s", base, out.chunk ? " +" : "");
     }
     take_result(status,sizeof(status),&clip,saved,
-                raw4k_half_rate ? (stats[0]+1)/2 : stats[0],write_kbps());
-    NotifyBox(5000, pinned ? "RAM pinned. %s" : "%s", status);
+                raw4k_half_rate ? (stats[0]+1)/2 : stats[0],source_kbps);
+    if (requested_hdrplus && !pinned)
+        NotifyBox(5000, hdrplus_saved ? "HDR+: %s saved (H prefix)" : "HDR+: no merged output",
+                  hdrplus == HDRPLUS_PHOTO ? "photo" : "video");
+    else
+        NotifyBox(5000, pinned ? "RAM pinned. %s" : "%s", status);
 #undef CARD_USED
 }
 
@@ -2199,6 +2343,20 @@ static MENU_UPDATE_FUNC(buffers_update)
                   raw4k_buffers * (FRAME_BYTES >> 20));
 }
 
+static MENU_SELECT_FUNC(hdrplus_select)
+{
+    if (!session_active && !RECORDING && delta)
+        hdrplus_mode = (hdrplus_mode + (delta > 0 ? 1 : 2)) % 3;
+}
+
+static MENU_UPDATE_FUNC(hdrplus_update)
+{
+    if (hdrplus_mode && (!movie_is_4k25() || raw4k_write_live || raw4k_half_rate))
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Use 4K25 and turn Write while recording off.");
+    else if (hdrplus_mode && !hdrplus_exposure())
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Use movie M and set ISO and shutter manually.");
+}
+
 static char area_labels[COUNT(areas)][12];
 static const char *area_choices[COUNT(areas)];
 
@@ -2633,6 +2791,16 @@ static struct menu_entry raw4k_menu[] = {
         .max = 1,
         .help = "Check held RAW samples and discard changed frames.",
         .help2 = "Log launch timing, samples and repeated rows to RAW4K.LOG.",
+    },
+    {
+        .name = "HDR+ output",
+        .priv = &hdrplus_mode,
+        .max = HDRPLUS_VIDEO,
+        .choices = CHOICES("Off", "Photo", "Video"),
+        .select = hdrplus_select,
+        .update = hdrplus_update,
+        .help = "Merge fixed-exposure frames after a buffered 4K25 take.",
+        .help2 = "Photo: a burst DNG. Video: a second MLV at the original cadence.",
     },
     {
         .name = "Extra RAW buffer", .priv = &raw_5d4_shoot_mode, .max = LJ_SHOOT_MAX_MODE,
