@@ -254,20 +254,38 @@ void canon_ui_clear_rect(int x, int y, int w, int h)
         memset(text_cov + BMP_HDMI_OFFSET + BM(x0, py), 0, (size_t)(x1 - x0));
 }
 
-void canon_ui_blend_argb(uint32_t *rgb, const uint8_t *indexed)
+/* Runs after refresh_yuv_from_rgb() has converted the indexed buffer.
+ * Only pixels with coverage below 128 need work: at 128 and above the
+ * glyph colour is already in the indexed buffer, or something drawn later
+ * replaced it. The blend reads the destination colour from the indexed
+ * buffer through the LUT, not from rgb[]: the conversion skips pixels that
+ * are transparent in ML's layer, so rgb[] there still holds the previous
+ * refresh, and blending into it again on every refresh would converge on
+ * the text colour. Pixels that ML leaves transparent are Canon's: they
+ * keep the thresholded glyph and are not written. */
+void canon_ui_blend_argb(uint32_t *rgb, const uint8_t *indexed, const uint32_t *lut)
 {
-    if (!cud_ready || !rgb || !text_cov)
+    if (!cud_ready || !rgb || !indexed || !lut || !text_cov)
         return;
-    for (int i = 0; i < BMP_VRAM_SIZE; i++)
+    for (int base = 0; base < BMP_VRAM_SIZE; base += 4)
     {
-        uint8_t a = text_cov[i];
-        if (!a)
+        uint32_t quad;
+        memcpy(&quad, text_cov + base, sizeof(quad));
+        if (!quad)
             continue;
-        /* Keep module or menu writes that replaced the quantized glyph. */
-        if (indexed && indexed[i] != text_fg[i] && a >= 128)
-            continue;
-        uint32_t fg = indexed2rgb(text_fg[i]);
-        rgb[i] = blend_argb(rgb[i], fg, a);
+        for (int i = base; i < base + 4; i++)
+        {
+            uint8_t a = text_cov[i];
+            if (!a || a >= 128)
+                continue;
+            uint8_t c = indexed[i];
+            if (c == text_fg[i])
+                continue;
+            uint32_t dst = lut[c];
+            if (!(dst >> 24))
+                continue;
+            rgb[i] = blend_argb(dst, lut[text_fg[i]], a);
+        }
     }
 }
 
@@ -283,6 +301,6 @@ int canon_ui_draw_char(int pixel_height, int x, int y, int ch, int fg, int bg, i
 }
 void canon_ui_clear_pixel(int x, int y) { (void)x; (void)y; }
 void canon_ui_clear_rect(int x, int y, int w, int h) { (void)x; (void)y; (void)w; (void)h; }
-void canon_ui_blend_argb(uint32_t *rgb, const uint8_t *indexed) { (void)rgb; (void)indexed; }
+void canon_ui_blend_argb(uint32_t *rgb, const uint8_t *indexed, const uint32_t *lut) { (void)rgb; (void)indexed; (void)lut; }
 
 #endif
