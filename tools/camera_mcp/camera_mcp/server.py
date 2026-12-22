@@ -561,6 +561,13 @@ class Server:
             raise ValueError("invalid object id")
         return int(parts[2])
 
+    def _bulk_chunk(self) -> int:
+        try:
+            limit = int((self.hello or {}).get("limits", {}).get("bulk") or 4096)
+        except (TypeError, ValueError, AttributeError):
+            limit = 4096
+        return max(512, min(limit, 65536))
+
     def _host_tool(self, name: str, arguments: dict) -> dict:
         try:
             if name == "artifact_info":
@@ -590,7 +597,7 @@ class Server:
                 while offset < remaining:
                     if getattr(self, "current_mid", None) in self.cancel_ids:
                         raise RuntimeError("cancelled")
-                    want = min(4096, remaining - offset)
+                    want = min(self._bulk_chunk(), remaining - offset)
                     piece = self.tx.bulk_read(handle, offset, want)
                     if len(piece) < want and offset + len(piece) < remaining:
                         raise RuntimeError("short bulk read")
