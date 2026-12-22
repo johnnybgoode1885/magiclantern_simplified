@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -204,6 +205,22 @@ class RegressionTests(unittest.TestCase):
         self.assertIn("integer above maximum", json.dumps(lines[2]))
         self.assertTrue(lines[3]["result"]["isError"])
         self.assertIn("unknown input field", json.dumps(lines[3]))
+
+    def test_gui_fake_session_signs_with_simulator_key(self):
+        sys.path.insert(0, str(ROOT))
+        from gui.session import CameraSession
+        env = {"CAMERA_MCP_ARTIFACTS": str(ROOT / "tests" / ".artifacts")}
+        with mock.patch.dict(os.environ, env):
+            os.environ.pop("CAMERA_MCP_GRANT_KEY_FILE", None)
+            s = CameraSession(backend="fake", profile="destructive")
+            s.connect()
+            try:
+                self.assertTrue(s.call_tool("camera_info")["ok"])
+                saved = s.call_tool("ml_settings_save")
+                self.assertTrue(saved["ok"], saved)
+                self.assertFalse(s.call_tool("ml_settings_save", grant=False)["ok"])
+            finally:
+                s.close()
 
 
 if __name__ == "__main__":
