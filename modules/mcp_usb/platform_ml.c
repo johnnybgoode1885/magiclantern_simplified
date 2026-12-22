@@ -1495,6 +1495,8 @@ const char *plat_unavailable_reason(const char *tool)
     if (common) return common;
     if (strcmp(tool, "photo_bracket") == 0)
         return "exposure compensation has no validated Canon setter on this port";
+    if (strcmp(tool, "video_start") == 0 || strcmp(tool, "video_stop") == 0)
+        return "Canon movie start is not enabled on this 5D4 port";
     return NULL;
 }
 #endif

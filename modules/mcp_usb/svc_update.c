@@ -14,6 +14,7 @@ typedef struct {
     uint32_t size;
     uint32_t off;
     int had_old;
+    int hash_unknown;
 } upd_file;
 
 static upd_file upd_files[UPD_MAX_FILES];
@@ -23,6 +24,7 @@ static char upd_to_build[48];
 static char upd_stage[160];
 static char upd_vol[4];
 static char upd_boot[32];
+static int upd_journal_bad;
 static uint32_t upd_payload_off;
 static uint32_t upd_payload_len;
 
@@ -533,7 +535,8 @@ static int journal_write(char drive, const char *state)
         mcp_putc(&o, '|');
         mcp_puts(&o, upd_files[i].backup);
         mcp_putc(&o, '|');
-        mcp_puts(&o, upd_files[i].had_old && hex64(upd_files[i].oldsha) ? upd_files[i].oldsha : "-");
+        mcp_puts(&o, upd_files[i].had_old && hex64(upd_files[i].oldsha) ? upd_files[i].oldsha :
+                     upd_files[i].hash_unknown ? "?" : "-");
         mcp_putc(&o, '\n');
     }
     if (o.err) return -1;
@@ -584,13 +587,19 @@ static int journal_load_one(const char *path)
     line = strchr(save, '\n');
     if (!line) return -1;
     *line = 0;
-    strncpy(upd_boot, save, sizeof(upd_boot) - 1);
-    upd_boot[sizeof(upd_boot) - 1] = 0;
-    save = line + 1;
-    line = strchr(save, '\n');
-    if (!line) return -1;
-    *line = 0;
-    if (parse_u32_digits(save, &nfiles) < 0 || nfiles > UPD_MAX_FILES) return -1;
+    /* The previous writer stored nfiles here and no boot id. */
+    if (parse_u32_digits(save, &nfiles) == 0) {
+        upd_boot[0] = 0;
+    } else {
+        strncpy(upd_boot, save, sizeof(upd_boot) - 1);
+        upd_boot[sizeof(upd_boot) - 1] = 0;
+        save = line + 1;
+        line = strchr(save, '\n');
+        if (!line) return -1;
+        *line = 0;
+        if (parse_u32_digits(save, &nfiles) < 0) return -1;
+    }
+    if (nfiles > UPD_MAX_FILES) return -1;
     upd_nfiles = (int)nfiles;
     save = line + 1;
     for (i = 0; i < upd_nfiles; i++) {
@@ -606,16 +615,23 @@ static int journal_load_one(const char *path)
         *bar2 = 0;
         {
             char *bar3 = strchr(bar2 + 1, '|');
-            if (!bar3) return -1;
-            *bar3 = 0;
             memset(&upd_files[i], 0, sizeof(upd_files[i]));
             strncpy(upd_files[i].path, save, sizeof(upd_files[i].path) - 1);
             upd_files[i].had_old = bar1[1] == '1';
-            strncpy(upd_files[i].backup, bar2 + 1, sizeof(upd_files[i].backup) - 1);
-            /* An empty hash is the same as '-': that file was not replaced yet. */
-            if (upd_files[i].had_old && bar3[1] && strcmp(bar3 + 1, "-") != 0) {
-                if (!hex64(bar3 + 1)) return -1;
-                strncpy(upd_files[i].oldsha, bar3 + 1, sizeof(upd_files[i].oldsha) - 1);
+            if (!bar3) {
+                /* Previous journal: path|had_old|backup, with no pre-image hash. */
+                strncpy(upd_files[i].backup, bar2 + 1, sizeof(upd_files[i].backup) - 1);
+                upd_files[i].hash_unknown = upd_files[i].had_old;
+            } else {
+                *bar3 = 0;
+                strncpy(upd_files[i].backup, bar2 + 1, sizeof(upd_files[i].backup) - 1);
+                /* An empty hash is the same as '-': that file was not replaced yet. */
+                if (upd_files[i].had_old && strcmp(bar3 + 1, "?") == 0)
+                    upd_files[i].hash_unknown = 1;
+                else if (upd_files[i].had_old && bar3[1] && strcmp(bar3 + 1, "-") != 0) {
+                    if (!hex64(bar3 + 1)) return -1;
+                    strncpy(upd_files[i].oldsha, bar3 + 1, sizeof(upd_files[i].oldsha) - 1);
+                }
             }
         }
         {
@@ -642,12 +658,16 @@ void mcp_update_load(void)
 {
     char drive = journal_drive();
     char path[32], path2[32];
+    upd_journal_bad = 0;
     if (!drive) return;
     journal_paths(drive, path, (int)sizeof(path), path2, (int)sizeof(path2));
     if (journal_load_one(path) < 0 && journal_load_one(path2) < 0) {
-        mcp_update_used = 0;
-        mcp_update_state[0] = 0;
+        /* A journal that is present and unreadable must not look idle. */
+        mcp_update_used = 1;
+        strncpy(mcp_update_state, "RECOVERY_REQUIRED", sizeof(mcp_update_state) - 1);
+        mcp_update_state[sizeof(mcp_update_state) - 1] = 0;
         upd_nfiles = 0;
+        upd_journal_bad = 1;
         return;
     }
     upd_vol[0] = drive == 'A' ? 'c' : 's';
@@ -671,7 +691,30 @@ static int restore_backups(char drive)
             mcp_puts(&o, ":/MCPSTG/TRST");
             mcp_put_u32(&o, (uint32_t)i);
             /* The hash is journaled before this file is replaced. */
-            if (!hex64(upd_files[i].oldsha)) continue;
+            if (upd_files[i].hash_unknown) {
+                failed = 1;
+                continue;
+            }
+            if (!hex64(upd_files[i].oldsha)) {
+                /* No hash means this file should still be the pre-image. Prove it. */
+                if (!plat_fs_exists(upd_files[i].native)) {
+                    failed = 1;
+                    continue;
+                }
+                if (plat_fs_exists(upd_files[i].backup)) {
+                    char livehex[65];
+                    int live_dir = 0, bak_dir = 0;
+                    uint32_t lsz = 0, bak_sz = 0;
+                    if (plat_fs_probe(upd_files[i].native, &live_dir, &lsz) < 0 || live_dir ||
+                        plat_fs_probe(upd_files[i].backup, &bak_dir, &bak_sz) < 0 || bak_dir ||
+                        lsz != bak_sz ||
+                        hash_range(upd_files[i].native, 0, lsz, livehex) < 0 ||
+                        hash_range(upd_files[i].backup, 0, bak_sz, hex) < 0 ||
+                        strcmp(livehex, hex) != 0)
+                        failed = 1;
+                }
+                continue;
+            }
             if (plat_fs_exists(upd_files[i].native) &&
                 plat_fs_probe(upd_files[i].native, &is_dir, &bsz) == 0 && !is_dir &&
                 hash_range(upd_files[i].native, 0, bsz, hex) == 0 &&
@@ -713,6 +756,7 @@ void mcp_update_boot(void)
     if (!drive) return;
     mcp_update_load();
     if (!mcp_update_used) return;
+    if (upd_journal_bad) return;
     /* PREPARED is written before any target is replaced. */
     if (strcmp(mcp_update_state, "PREPARED") == 0) {
         strncpy(mcp_update_state, "ROLLED_BACK", sizeof(mcp_update_state) - 1);
@@ -1422,6 +1466,10 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
             mcp_puts(r, "{\"dry_run\":true,\"applied\":false,\"reboot_required\":false,\"recovery\":\"restore backup with a card reader if USB rollback is unavailable\"}");
             mcp_write_ok_suffix(r);
             return 0;
+        }
+        if (upd_journal_bad) {
+            mcp_err_set(err, "RECOVERY_REQUIRED", "update journal could not be loaded", 0, "unknown");
+            return -1;
         }
         if (!mcp_update_used || (!durable_state(mcp_update_state) && strcmp(mcp_update_state, "VERIFIED") != 0)) {
             mcp_err_set(err, "NOT_FOUND", "no installed update to roll back", 0, "not_applied");
