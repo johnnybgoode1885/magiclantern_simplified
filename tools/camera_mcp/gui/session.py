@@ -96,6 +96,8 @@ class CameraSession:
                     digest_args(raw),
                     int(self.hello.get("challenge", 0)),
                     profile_n,
+                    # The simulator signs with its own per-process key, not the operator file.
+                    key=getattr(self.tx, "grant_key", None) if self.backend != "usb" else None,
                     now=camera_now(self.hello, self.hello_mono),
                 )
             reply = self.tx.rpc(
