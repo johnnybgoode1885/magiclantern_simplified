@@ -14,9 +14,14 @@ static volatile int worker_in_poll;
 static volatile int worker_executing;
 static volatile int worker_run;
 static volatile int worker_alive;
+static int menu_added;
+static int worker_created;
+static volatile int worker_started;
 static CONFIG_INT("mcp.usb.writes", mcp_menu_writes, 0);
 static CONFIG_INT("mcp.usb.confirm", mcp_menu_confirm, 1);
-static uint8_t rxbuf[MCP_JSON_MAX];
+/* Scratch for discarding a refused OUT data phase; requests are received
+ * straight into their slot. */
+static uint8_t drainbuf[512];
 static uint8_t txbuf[MCP_FRAME_HEADER + MCP_JSON_MAX];
 
 static int mcp_recv(struct ptp_context *ctx, uint8_t *buf, uint32_t len)
@@ -35,8 +40,8 @@ static void mcp_drain(struct ptp_context *ctx)
     if (!ctx || !ctx->get_data_size || !ctx->recv_data) return;
     left = (uint32_t)ctx->get_data_size(ctx->handle);
     while (left) {
-        uint32_t n = left > sizeof(rxbuf) ? (uint32_t)sizeof(rxbuf) : left;
-        if (ctx->recv_data(ctx->handle, rxbuf, n, 0, 0)) return;
+        uint32_t n = left > sizeof(drainbuf) ? (uint32_t)sizeof(drainbuf) : left;
+        if (ctx->recv_data(ctx->handle, drainbuf, n, 0, 0)) return;
         left -= n;
     }
 }
@@ -47,6 +52,14 @@ static int mcp_send(struct ptp_context *ctx, const uint8_t *buf, uint32_t len)
     if (len == 0) return 0;
     if (ctx->send_data(ctx->handle, (void *)buf, (int)len, (int)len, 0, 0, 0)) return -1;
     return 0;
+}
+
+/* Clear busy only after the response: deinit frees this code once busy drops. */
+static int mcp_respond(struct ptp_context *context, struct ptp_msg *response)
+{
+    int r = context->send_resp(context->handle, response);
+    handler_busy = 0;
+    return r;
 }
 
 static int mcp_handler(void *unused, struct ptp_context *context, uint32_t opcode,
@@ -66,39 +79,58 @@ static int mcp_handler(void *unused, struct ptp_context *context, uint32_t opcod
     (void)unused;
     (void)opcode;
     if (!context || !context->send_resp) return 1;
-    if (mcp_unloading || handler_busy) {
+    if (handler_busy) {
         if (p1 == MCP_SUB_SUBMIT || p1 == MCP_SUB_BULK_WRITE) mcp_drain(context);
         response.id = PTP_RC_ERROR;
         return context->send_resp(context->handle, &response);
     }
+    /* Raise busy before reading mcp_unloading: deinit sets unloading and then
+     * reads busy, so one side always sees the other. */
     handler_busy = 1;
+    if (mcp_unloading) {
+        if (p1 == MCP_SUB_SUBMIT || p1 == MCP_SUB_BULK_WRITE) mcp_drain(context);
+        response.id = PTP_RC_ERROR;
+        return mcp_respond(context, &response);
+    }
     if (worker_in_poll || (worker_executing && p1 != MCP_SUB_FETCH && p1 != MCP_SUB_CANCEL)) {
-        handler_busy = 0;
         if (p1 == MCP_SUB_SUBMIT || p1 == MCP_SUB_BULK_WRITE) mcp_drain(context);
         response.id = PTP_RC_BUSY;
-        return context->send_resp(context->handle, &response);
+        return mcp_respond(context, &response);
     }
     mcp_core_lock = 1;
-    /* The menu profile is saved and stays in force; lease expiry only drops grants and owned resources. */
-    mcp_expired_lock = 0;
-    mcp_confirm_each = mcp_menu_confirm ? 1 : 0;
-    plat_set_writes_unlocked(mcp_menu_writes > 0 ? 1 : 0);
-    plat_set_profile(mcp_menu_writes);
-    mcp_menu_profile = plat_profile();
+    /* The menu profile is saved and stays in force; lease expiry only drops grants and owned resources.
+     * A running tool keeps the profile it started with. */
+    if (!worker_executing) {
+        mcp_expired_lock = 0;
+        mcp_confirm_each = mcp_menu_confirm ? 1 : 0;
+        plat_set_writes_unlocked(mcp_menu_writes > 0 ? 1 : 0);
+        plat_set_profile(mcp_menu_writes);
+        mcp_menu_profile = plat_profile();
+    }
 
-    if (p1 == MCP_SUB_SUBMIT || p1 == MCP_SUB_BULK_WRITE) {
-        uint32_t n = p1 == MCP_SUB_SUBMIT ? p3 : p5;
+    if (p1 == MCP_SUB_SUBMIT) {
         uint32_t rx_rc = PTP_RC_ERROR;
-        uint8_t *in = p1 == MCP_SUB_SUBMIT ? (n <= sizeof(rxbuf) ? rxbuf : NULL) : mcp_bulk_rx(n, &rx_rc);
-        if (!in || mcp_recv(context, in, n) < 0) {
+        uint8_t *in = (uint8_t *)mcp_submit_begin(p2, p3, &rx_rc);
+        if (!in || mcp_recv(context, in, p3) < 0) {
             /* Host already queued an OUT data phase; drain leftovers before the response. */
+            mcp_drain(context);
+            if (in) mcp_submit_end(p2, 0, 0);
+            response.id = in ? PTP_RC_ERROR : rx_rc;
+            mcp_core_lock = 0;
+            return mcp_respond(context, &response);
+        }
+        mcp_submit_end(p2, p3, 1);
+        wr = 0;
+    } else if (p1 == MCP_SUB_BULK_WRITE) {
+        uint32_t rx_rc = PTP_RC_ERROR;
+        uint8_t *in = mcp_bulk_rx(p5, &rx_rc);
+        if (!in || mcp_recv(context, in, p5) < 0) {
             mcp_drain(context);
             response.id = in ? PTP_RC_ERROR : rx_rc;
             mcp_core_lock = 0;
-            handler_busy = 0;
-            return context->send_resp(context->handle, &response);
+            return mcp_respond(context, &response);
         }
-        wr = mcp_wire_ex(p1, p2, p3, p4, p5, in, n, txbuf, sizeof(txbuf), &out_len, &reply, &rc);
+        wr = mcp_wire_ex(p1, p2, p3, p4, p5, in, p5, txbuf, sizeof(txbuf), &out_len, &reply, &rc);
     } else {
         wr = mcp_wire_ex(p1, p2, p3, p4, p5, NULL, 0, txbuf, sizeof(txbuf), &out_len, &reply, &rc);
         if (wr == 0 && out_len &&
@@ -112,15 +144,13 @@ static int mcp_handler(void *unused, struct ptp_context *context, uint32_t opcod
     if (wr < 0) response.id = rc ? rc : PTP_RC_ERROR;
     else response.id = rc;
     mcp_core_lock = 0;
-    handler_busy = 0;
-    return context->send_resp(context->handle, &response);
+    return mcp_respond(context, &response);
 }
-
-static char exec_out[MCP_JSON_MAX + 1];
 
 static void mcp_worker(void *arg)
 {
     (void)arg;
+    worker_started = 1;
     worker_alive = 1;
     while (worker_run) {
         const char *req = NULL;
@@ -136,13 +166,14 @@ static void mcp_worker(void *arg)
                      * see both clear while a claimed request is about to run. */
                     worker_executing = 1;
                     worker_in_poll = 0;
-                    mcp_jsonrpc(req, len, exec_out, MCP_JSON_MAX, &out_len);
+                    /* Reply in place: mcp_jsonrpc copies what it needs from the request first. */
+                    mcp_jsonrpc(req, len, (char *)req, MCP_JSON_MAX, &out_len);
                     worker_executing = 0;
                     for (;;) {
                         while (handler_busy) msleep(1);
                         worker_in_poll = 1;
                         if (!handler_busy) {
-                            mcp_worker_complete(slot, exec_out, out_len);
+                            mcp_worker_complete(slot, req, out_len);
                             break;
                         }
                         worker_in_poll = 0;
@@ -154,6 +185,15 @@ static void mcp_worker(void *arg)
         msleep(20);
     }
     worker_alive = 0;
+}
+
+
+static void mcp_unregister(void)
+{
+    canon_ptp_handler handler = NULL;
+    if (registered && ptp_5d4_find_operation(MCP_OPCODE, &handler) == 0 && handler == mcp_handler)
+        ptp_5d4_remove_operation(MCP_OPCODE, 0);
+    registered = 0;
 }
 
 static MENU_SELECT_FUNC(mcp_toggle_writes)
@@ -236,17 +276,42 @@ static unsigned int mcpusb_init(void)
     registered = (result == 0 && handler == mcp_handler) ||
                  (result == 25 && ptp_5d4_add_operation(MCP_OPCODE, mcp_handler, 0) == 0);
     if (!registered) { mcp_clear_grant_key(); return 1; }
-    menu_add("MCP", mcp_menu, COUNT(mcp_menu));
     worker_run = 1;
-    /* The deepest worker path (mcp_svc_fs -> etag_of_file) needs about 17.5 KB before Canon FIO frames. */
-    task_create("mcp_worker", 0x1c, 0x8000, mcp_worker, 0);
+    /* Deepest measured worker path (-fstack-usage): mcp_jsonrpc -> mcp_svc_canon,
+     * about 10 KB before Canon property and FIO frames. */
+    {
+        uint32_t task = task_create("mcp_worker", 0x1c, 0x8000, mcp_worker, 0);
+        int waited = 0;
+        if (!task || (task & 1)) {
+            worker_run = 0;
+            mcp_unregister();
+            mcp_shutdown();
+            return 1;
+        }
+        worker_created = 1;
+        while (!worker_alive && waited < 10000) {
+            msleep(20);
+            waited += 20;
+        }
+    }
+    if (!worker_alive) {
+        /* The task exists but has not run yet; failing the load would free code it
+         * is about to execute. Stay resident and inert instead. */
+        worker_run = 0;
+        mcp_unloading = 1;
+        mcp_unregister();
+        return 0;
+    }
+    menu_add("MCP", mcp_menu, COUNT(mcp_menu));
+    menu_added = 1;
     return 0;
 }
 
 static unsigned int mcpusb_deinit(void)
 {
-    canon_ptp_handler handler = NULL;
     int spins = 0;
+    /* A created worker that never ran would start inside freed code. */
+    if (worker_created && !worker_started) return 1;
     mcp_unloading = 1;
     if (handler_busy) {
         mcp_unloading = 0;
@@ -259,10 +324,13 @@ static unsigned int mcpusb_deinit(void)
         mcp_unloading = 0;
         return 1;
     }
-    if (registered && ptp_5d4_find_operation(MCP_OPCODE, &handler) == 0 && handler == mcp_handler)
-        ptp_5d4_remove_operation(MCP_OPCODE, 0);
-    registered = 0;
-    menu_remove("MCP", mcp_menu, COUNT(mcp_menu));
+    mcp_unregister();
+    /* Let a handler that entered before removal, and the worker's return path,
+     * leave module code before the image is freed. */
+    msleep(100);
+    if (handler_busy) msleep(500);
+    if (menu_added) menu_remove("MCP", mcp_menu, COUNT(mcp_menu));
+    menu_added = 0;
     mcp_release_owned();
     mcp_shutdown();
     return 0;

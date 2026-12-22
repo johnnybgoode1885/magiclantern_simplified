@@ -833,6 +833,9 @@ int plat_powersave(int prohibit)
 /* Handlers reject standby/wake as UNSUPPORTED; do not pretend success here. */
 int plat_standby(void) { return -1; }
 int plat_wake(void) { return -1; }
+int fake_playback;
+int plat_raw_frame_size(void) { return 8; }
+int plat_playback_active(void) { return fake_playback; }
 int plat_raw_copy(uint8_t *buf, int cap, int *len, int *w, int *h, int *pitch, int *bpp, int *truncated)
 {
     static const uint8_t sample[8] = {1, 2, 3, 4, 5, 6, 7, 8};

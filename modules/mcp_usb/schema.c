@@ -1,5 +1,38 @@
 #include "mcp_priv.h"
 
+static const char *schema_token(unsigned char c)
+{
+    return (c && c < 32 && c < mcp_schema_token_count) ? mcp_schema_tokens[c] : NULL;
+}
+
+int mcp_schema_expand(const char *src, char *dst, int cap)
+{
+    int n = 0;
+    if (!src || !dst || cap <= 0) return -1;
+    for (; *src; src++) {
+        const char *frag = schema_token((unsigned char)*src);
+        int len = frag ? (int)strlen(frag) : 1;
+        if (n + len >= cap) {
+            dst[0] = 0;
+            return -1;
+        }
+        if (frag) memcpy(dst + n, frag, (size_t)len);
+        else dst[n] = *src;
+        n += len;
+    }
+    dst[n] = 0;
+    return n;
+}
+
+void mcp_put_schema(mcp_out *o, const char *src)
+{
+    for (; src && *src; src++) {
+        const char *frag = schema_token((unsigned char)*src);
+        if (frag) mcp_puts(o, frag);
+        else mcp_putc(o, *src);
+    }
+}
+
 static const struct mcp_tool_desc *find_tool(const char *name)
 {
     int i;

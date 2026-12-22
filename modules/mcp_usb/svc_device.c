@@ -142,7 +142,8 @@ int mcp_svc_device(const char *name, const jobject *args, mcp_out *r, mcp_err *e
         mcp_puts(r, ",\"progress\":");
         mcp_put_i32(r, j->progress);
         mcp_puts(r, ",\"result\":");
-        mcp_put_json_str(r, j->result);
+        if (j->result_truncated) mcp_puts(r, "null,\"result_truncated\":true");
+        else mcp_put_json_str(r, j->result);
         mcp_puts(r, ",\"created_ms\":");
         mcp_put_i32(r, j->created_ms);
         mcp_putc(r, '}');

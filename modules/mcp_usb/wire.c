@@ -7,6 +7,7 @@ static uint32_t bulk_hid, bulk_off, bulk_len, bulk_got, bulk_rc;
  * never touch it at the same time: the worker uses it only inside housekeeping,
  * while worker_in_poll makes the handler refuse every operation. */
 static uint8_t *bulk_buf;
+static int bulk_last_read_ms;
 #ifdef MCP_HOST
 int mcp_host_defer_bulk;
 #endif
@@ -30,9 +31,12 @@ void mcp_bulk_trim(int force)
     if (!bulk_buf) return;
     if (!force) {
         if (bulk_state == 1 || (bulk_state == 2 && bulk_op == 1 && mcp_handle_find_id(bulk_hid))) return;
+        /* Writes keep the buffer for their whole handle. An open file read keeps it
+         * only while chunks keep coming; the next read allocates it again. */
         for (i = 0; i < MCP_HANDLES; i++) {
             const mcp_handle *h = &mcp_handles[i];
-            if (h->used && (h->kind == 2 || h->kind == 3 || (h->kind == 1 && !h->ram_id))) return;
+            if (h->used && (h->kind == 2 || h->kind == 3)) return;
+            if (h->used && h->kind == 1 && !h->ram_id && plat_now_ms() - bulk_last_read_ms < 2000) return;
         }
     }
     plat_free(bulk_buf);
@@ -162,6 +166,7 @@ void mcp_bulk_service(void)
             bulk_state = 3;
             return;
         }
+        bulk_last_read_ms = plat_now_ms();
         if (bulk_file_read_now(h, bulk_off, bulk_len, bulk_buf, &bulk_got, &rc) < 0) {
             bulk_rc = rc ? rc : PTP_RC_ERROR;
             asm volatile("" ::: "memory");
@@ -223,9 +228,39 @@ static int write_frame(uint8_t *out, uint32_t cap, uint32_t *out_len, uint32_t s
     return 0;
 }
 
+static void slots_clear(void)
+{
+    if (mcp_slots) memset(mcp_slots, 0, MCP_SLOTS * sizeof(*mcp_slots));
+}
+
+/* Only from the worker inside housekeeping, from the PTP handler while no tool
+ * runs, or at unload: nothing else can hold a slot pointer then. */
+static void *slots_raw;
+
+static int slots_alloc(void)
+{
+    uintptr_t p;
+    if (mcp_slots) return 0;
+    slots_raw = plat_alloc(MCP_SLOTS * sizeof(*mcp_slots) + 32);
+    if (!slots_raw) return -1;
+    p = ((uintptr_t)slots_raw + 31u) & ~(uintptr_t)31u;
+    mcp_slots = (mcp_slot *)p;
+    slots_clear();
+    return 0;
+}
+
+void mcp_slots_free(void)
+{
+    if (!mcp_slots) return;
+    plat_free(slots_raw);
+    slots_raw = NULL;
+    mcp_slots = NULL;
+}
+
 static mcp_slot *slot_find(uint32_t request_id)
 {
     int i;
+    if (!mcp_slots) return NULL;
     for (i = 0; i < MCP_SLOTS; i++)
         if (mcp_slots[i].used && mcp_slots[i].request_id == request_id) return &mcp_slots[i];
     return NULL;
@@ -236,6 +271,7 @@ static mcp_slot *slot_alloc(uint32_t request_id)
     int i;
     mcp_slot *s = slot_find(request_id);
     if (s) return s;
+    if (!mcp_slots) return NULL;
     for (i = 0; i < MCP_SLOTS; i++) {
         if (!mcp_slots[i].used) {
             memset(&mcp_slots[i], 0, sizeof(mcp_slots[i]));
@@ -247,11 +283,50 @@ static mcp_slot *slot_alloc(uint32_t request_id)
     return NULL;
 }
 
+/* SUBMIT in two steps so the PTP handler can receive the request straight
+ * into the slot: validate and reserve, then publish or free it. */
+char *mcp_submit_begin(uint32_t request_id, uint32_t len, uint32_t *rc)
+{
+    mcp_slot *s;
+    *rc = PTP_RC_ERROR;
+    if (!mcp_lease_active) return NULL;
+    if (request_id == 0 || len == 0 || len > MCP_JSON_MAX) {
+        *rc = PTP_RC_PARAM;
+        return NULL;
+    }
+    /* Request ids only increase within a lease, so a replayed id is refused here. */
+    if (request_id <= mcp_last_req || slot_find(request_id)) return NULL;
+    s = slot_alloc(request_id);
+    if (!s) return NULL;
+    *rc = PTP_RC_OK;
+    return s->payload;
+}
+
+void mcp_submit_end(uint32_t request_id, uint32_t len, int ok)
+{
+    mcp_slot *s = slot_find(request_id);
+    if (!s || s->state != 0 || s->method[0]) return;
+    if (!ok || len == 0 || len > MCP_JSON_MAX) {
+        s->used = 0;
+        return;
+    }
+    mcp_last_req = request_id;
+    mcp_touch_lease();
+    s->payload[len] = 0;
+    s->payload_len = (int)len;
+    s->cancelled = 0;
+    s->acked = 0;
+    asm volatile("" ::: "memory");
+    s->method[0] = 'Q';
+    s->state = MCP_ST_PENDING;
+}
+
 void mcp_init(void)
 {
     mcp_load_grant_key();
     mcp_reset();
     mcp_fs_recover();
+    mcp_fs_sweep_staging();
 }
 
 void mcp_reset(void)
@@ -264,7 +339,7 @@ void mcp_reset(void)
     memset(mcp_rams, 0, sizeof(mcp_rams));
     memset(mcp_handles, 0, sizeof(mcp_handles));
     memset(mcp_jobs, 0, sizeof(mcp_jobs));
-    memset(mcp_slots, 0, sizeof(mcp_slots));
+    slots_clear();
     memset(mcp_events, 0, sizeof(mcp_events));
     nonce_reset();
     mcp_event_head = mcp_event_count = mcp_event_overflow = 0;
@@ -291,6 +366,7 @@ void mcp_reset(void)
 void mcp_shutdown(void)
 {
     nonce_reset();
+    mcp_slots_free();
     mcp_clear_grant_key();
     int i;
     mcp_stage_defer = 0;
@@ -299,6 +375,7 @@ void mcp_shutdown(void)
     mcp_bulk_trim(1);
     for (i = 0; i < MCP_RAM_OBJS; i++) {
         if (mcp_rams[i].used && mcp_rams[i].data) {
+            memset(mcp_rams[i].data, 0, mcp_rams[i].size);
             plat_free(mcp_rams[i].raw ? mcp_rams[i].raw : mcp_rams[i].data);
             mcp_rams[i].data = NULL;
             mcp_rams[i].used = 0;
@@ -310,6 +387,7 @@ void mcp_shutdown(void)
 int mcp_busy(void)
 {
     int i;
+    if (!mcp_slots) return 0;
     for (i = 0; i < MCP_SLOTS; i++)
         if (mcp_slots[i].used && mcp_slots[i].state == MCP_ST_PENDING) return 1;
     return 0;
@@ -358,6 +436,8 @@ void mcp_worker_housekeeping(void)
         }
     }
     mcp_expire_keepawake();
+    /* Large frame copies live in Canon's shoot memory; playback edits need it empty. */
+    if (plat_playback_active()) mcp_liveview_drop_frames();
     mcp_stage_gc();
     mcp_bulk_trim(0);
     if (mcp_watch_active && mcp_watch_until_ms && plat_now_ms() > mcp_watch_until_ms) {
@@ -369,7 +449,7 @@ void mcp_worker_housekeeping(void)
 int mcp_worker_claim(const char **req, int *len, int *slot_index)
 {
     int i;
-    if (!req || !len || !slot_index) return 0;
+    if (!req || !len || !slot_index || !mcp_slots || !mcp_lease_active) return 0;
     for (i = 0; i < MCP_SLOTS; i++) {
         mcp_slot *s = &mcp_slots[i];
         if (!s->used || s->state != MCP_ST_PENDING || s->method[0] != 'Q') continue;
@@ -400,12 +480,12 @@ int mcp_worker_claim(const char **req, int *len, int *slot_index)
 void mcp_worker_complete(int slot_index, const char *result, int len)
 {
     mcp_slot *s;
-    if (slot_index < 0 || slot_index >= MCP_SLOTS) return;
+    if (slot_index < 0 || slot_index >= MCP_SLOTS || !mcp_slots) return;
     s = &mcp_slots[slot_index];
     if (!s->used || s->method[0] != 'R') return;
     if (!result || len < 0) len = 0;
     if (len > MCP_JSON_MAX) len = MCP_JSON_MAX;
-    if (len > 0 && result) memcpy(s->payload, result, (size_t)len);
+    if (len > 0 && result && result != s->payload) memcpy(s->payload, result, (size_t)len);
     s->payload[len] = 0;
     s->payload_len = len;
     asm volatile("" ::: "memory");
@@ -414,12 +494,11 @@ void mcp_worker_complete(int slot_index, const char *result, int len)
 }
 
 #ifdef MCP_HOST
-/* Host simulator only: on the camera mcp_worker() in mcp_usb.c runs the
- * queue with its own buffer, and this 16 KiB static would only sit unused
- * in the module's BSS. */
+/* Host simulator only; on the camera mcp_worker() in mcp_usb.c runs the queue.
+ * Both reply in place: mcp_jsonrpc copies what it needs from the request
+ * before it writes the reply over it. */
 void mcp_worker_poll(void)
 {
-    static char outbuf[MCP_JSON_MAX + 1];
     const char *req = NULL;
     int len = 0;
     int slot = -1;
@@ -427,8 +506,8 @@ void mcp_worker_poll(void)
     mcp_worker_housekeeping();
     while (mcp_worker_claim(&req, &len, &slot)) {
         out_len = 0;
-        mcp_jsonrpc(req, len, outbuf, MCP_JSON_MAX, &out_len);
-        mcp_worker_complete(slot, outbuf, out_len);
+        mcp_jsonrpc(req, len, (char *)req, MCP_JSON_MAX, &out_len);
+        mcp_worker_complete(slot, req, out_len);
     }
 }
 #endif
@@ -451,15 +530,18 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
     *rc = PTP_RC_OK;
     if (reply) *reply = out;
     if (sub == MCP_SUB_HELLO) {
-        char json[1024];
         mcp_out o;
-        char model[32], serial[32], fw[32], mlver[48], build[48], boot[32];
+        char serial[32], fw[32], build[48], unused[48];
         if (p2 != 0 && p2 != MCP_WIRE_MAJOR) {
             *rc = PTP_RC_PARAM;
             return -1;
         }
-        plat_identity(model, sizeof(model), serial, sizeof(serial), fw, sizeof(fw),
-                      mlver, sizeof(mlver), build, sizeof(build), boot, sizeof(boot));
+        if (slots_alloc() < 0) {
+            *rc = PTP_RC_BUSY;
+            return -1;
+        }
+        plat_identity(unused, sizeof(unused), serial, sizeof(serial), fw, sizeof(fw),
+                      unused, sizeof(unused), build, sizeof(build), unused, sizeof(unused));
         mcp_stage_defer = 1;
         mcp_bulk_reset();
         mcp_release_owned();
@@ -473,7 +555,7 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
         mcp_priv_confirm = 0;
         memset(mcp_events, 0, sizeof(mcp_events));
         mcp_event_head = mcp_event_count = mcp_event_overflow = 0;
-        memset(mcp_slots, 0, sizeof(mcp_slots));
+        slots_clear();
         memset(mcp_jobs, 0, sizeof(mcp_jobs));
         nonce_reset();
         mcp_update_used = 0;
@@ -481,15 +563,13 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
         mcp_watch_active = 0;
         mcp_stream_active = 0;
         mcp_last_req = 0;
-        mcp_used_n = 0;
         mcp_id_from_u32(mcp_lease_id, "lea-", mcp_alloc_id(), 1);
         mcp_lease_active = 1;
         mcp_grant_reset();
         mcp_touch_lease();
         mcp_refresh_identity();
-        mcp_used_n = 0;
         mcp_lease_challenge = (uint32_t)plat_now_ms() ^ 0x5d413300u ^ mcp_lease_challenge;
-        mcp_out_init(&o, json, sizeof(json));
+        mcp_out_init(&o, (char *)out, (int)out_cap);
         mcp_puts(&o, "{\"magic\":\"MLMP\",\"major\":1,\"minor\":0,\"serial\":");
         if (serial[0]) mcp_put_json_str(&o, serial); else mcp_puts(&o, "null");
         mcp_puts(&o, ",\"platform\":\"5D4.133\",\"canon_firmware\":");
@@ -508,9 +588,17 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
         mcp_put_u32(&o, camera_time);
         mcp_puts(&o, ",\"unix_time\":");
         mcp_put_u32(&o, camera_time);
-        mcp_puts(&o, ",\"limits\":{\"json\":16384,\"slots\":");
+        mcp_puts(&o, ",\"limits\":{\"json\":");
+        mcp_put_i32(&o, MCP_JSON_MAX);
+        mcp_puts(&o, ",\"slots\":");
         mcp_put_i32(&o, MCP_SLOTS);
-        mcp_puts(&o, ",\"jobs\":8,\"handles\":8,\"bulk\":65536}");
+        mcp_puts(&o, ",\"jobs\":");
+        mcp_put_i32(&o, MCP_JOBS);
+        mcp_puts(&o, ",\"handles\":");
+        mcp_put_i32(&o, MCP_HANDLES);
+        mcp_puts(&o, ",\"bulk\":");
+        mcp_put_i32(&o, MCP_BULK_CHUNK);
+        mcp_putc(&o, '}');
         mcp_puts(&o, ",\"features\":{\"bulk\":true,\"events\":true,\"cancel\":true}");
         mcp_puts(&o, ",\"writes_unlocked\":");
         mcp_puts(&o, plat_writes_unlocked() ? "true" : "false");
@@ -519,61 +607,23 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
         mcp_puts(&o, ",\"confirm_each\":");
         mcp_puts(&o, mcp_confirm_each ? "true" : "false");
         mcp_putc(&o, '}');
-        if ((uint32_t)o.len > out_cap) {
+        if (o.err) {
             *rc = PTP_RC_ERROR;
             return -1;
         }
-        memcpy(out, json, (size_t)o.len);
         *out_len = (uint32_t)o.len;
         return 0;
     }
     if (sub == MCP_SUB_SUBMIT) {
-        mcp_slot *s;
-        if (!mcp_lease_active) {
-            *rc = PTP_RC_ERROR;
-            return -1;
-        }
-        if (p2 == 0 || p3 == 0 || p3 > MCP_JSON_MAX || in_len != p3 || !in) {
+        char *dst;
+        if (in_len != p3 || !in) {
             *rc = PTP_RC_PARAM;
             return -1;
         }
-        if (p2 <= mcp_last_req) {
-            *rc = PTP_RC_ERROR;
-            return -1;
-        }
-        mcp_last_req = p2;
-        {
-            int ui;
-            for (ui = 0; ui < mcp_used_n; ui++) {
-                if (mcp_used_ids[ui] == p2) {
-                    *rc = PTP_RC_ERROR;
-                    return -1;
-                }
-            }
-        }
-        s = slot_find(p2);
-        if (s) {
-            *rc = PTP_RC_ERROR;
-            return -1;
-        }
-        s = slot_alloc(p2);
-        if (!s) {
-            *rc = PTP_RC_ERROR;
-            return -1;
-        }
-        mcp_touch_lease();
-        memcpy(s->payload, in, in_len);
-        if (in_len > MCP_JSON_MAX) {
-            s->used = 0;
-            *rc = PTP_RC_PARAM;
-            return -1;
-        }
-        s->payload[in_len] = 0;
-        s->payload_len = (int)in_len;
-        s->state = MCP_ST_PENDING;
-        s->method[0] = 'Q';
-        s->cancelled = 0;
-        s->acked = 0;
+        dst = mcp_submit_begin(p2, p3, rc);
+        if (!dst) return -1;
+        memcpy(dst, in, in_len);
+        mcp_submit_end(p2, in_len, 1);
         return 0;
     }
     if (sub != MCP_SUB_HELLO && sub != MCP_SUB_GOODBYE && !mcp_lease_active) {
@@ -625,7 +675,6 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
             return -1;
         }
         s->acked = 1;
-        if (mcp_used_n < 64) mcp_used_ids[mcp_used_n++] = p2;
         s->used = 0;
         return 0;
     }
@@ -883,9 +932,8 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
         needs_finalize = (mcp_recording_owned && plat_is_recording()) ||
                          mcp_video_pending_clip[0] || mcp_video_stop_unknown;
         nonce_reset();
-        memset(mcp_slots, 0, sizeof(mcp_slots));
+        slots_clear();
         memset(mcp_jobs, 0, sizeof(mcp_jobs));
-        mcp_used_n = 0;
         mcp_host_profile = -1;
         mcp_host_signed_profile = -1;
         mcp_priv_confirm = 0;
@@ -898,6 +946,7 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
         }
         mcp_lease_active = 0;
         mcp_lease_finalize_only = 0;
+        mcp_slots_free();
         plat_set_profile(0);
         if (!plat_is_fake()) plat_set_writes_unlocked(0);
         return 0;

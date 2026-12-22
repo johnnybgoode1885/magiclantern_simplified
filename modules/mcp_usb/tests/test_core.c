@@ -86,6 +86,36 @@ static void test_schema_prop_exact(void)
            "schema property lookup must match exact keys, not prefixes");
 }
 
+static void test_dir_etag_page_size(void)
+{
+    char a[64], b[64], path[64];
+    int i;
+    plat_fs_mkdir("B:/ETAGDIR");
+    for (i = 0; i < 20; i++) {
+        snprintf(path, sizeof(path), "B:/ETAGDIR/F%02d.TXT", i);
+        plat_fs_write_all(path, (const uint8_t *)path, (uint32_t)strlen(path));
+    }
+    mcp_etag_of_path("B:/ETAGDIR", a, sizeof(a));
+    mcp_host_failpoint = 7;
+    mcp_host_fail_skip = 0;
+    mcp_etag_of_path("B:/ETAGDIR", b, sizeof(b));
+    expect(a[0] && strcmp(a, b) == 0, "directory etag does not depend on the listing page size");
+}
+
+static void test_schema_decode(void)
+{
+    char buf[MCP_SCHEMA_MAX];
+    int i, ok = 1;
+    for (i = 0; i < mcp_tool_count; i++) {
+        int n = mcp_schema_expand(mcp_tools[i].schema, buf, sizeof(buf));
+        const char *c;
+        if (n <= 0 || strncmp(buf, "{\"type\":\"object\"", 16) != 0 || buf[n - 1] != '}') ok = 0;
+        for (c = buf; *c; c++) if ((unsigned char)*c < 32) ok = 0;
+    }
+    expect(ok, "every compact tool schema decodes to plain JSON");
+    expect(mcp_schema_expand("{\"type\":\"object\"}", buf, 8) < 0 && buf[0] == 0, "schema decode refuses a short buffer");
+}
+
 static void test_schema_pattern_and_item_len(void)
 {
     char json[1024];
@@ -977,6 +1007,55 @@ static void test_delete_space(void)
     rpc(req, json, sizeof(json));
     expect(strstr(json, "CONFLICT") != NULL, "a directory with a file is not deleted");
     expect(plat_fs_exists("B:/DCIM/NEST/KEEP.BIN"), "the file inside the directory remains");
+    plat_fs_mkdir("B:/MCPSTG");
+    plat_fs_write_all("B:/MCPSTG/U99", (const uint8_t *)"X", 1);
+    plat_fs_write_all("B:/MCPSTG/T5", (const uint8_t *)"X", 1);
+    plat_fs_write_all("B:/MCPSTG/B7", (const uint8_t *)"X", 1);
+    mcp_fs_sweep_staging();
+    expect(!plat_fs_exists("B:/MCPSTG/U99") && !plat_fs_exists("B:/MCPSTG/T5"), "load sweep removes orphaned uploads and temporaries");
+    expect(plat_fs_exists("B:/MCPSTG/B7"), "load sweep keeps replace backups");
+    plat_fs_remove("B:/MCPSTG/B7");
+    {
+        char jid[MCP_ID_MAX], first[MCP_ID_MAX], longres[400];
+        int k;
+        memset(mcp_jobs, 0, sizeof(mcp_jobs));
+        for (k = 0; k < MCP_JOBS; k++) {
+            jid[0] = 0;
+            expect(mcp_job_create(k & 1 ? "partial" : "unconfirmed", "[]", jid) >= 0, "finished capture jobs fill the table");
+            if (!k) strcpy(first, jid);
+            plat_now_ms();
+        }
+        memset(longres, 'a', sizeof(longres) - 1);
+        longres[sizeof(longres) - 1] = 0;
+        expect(mcp_job_create("succeeded", longres, jid) >= 0, "a full table of unconfirmed and partial jobs is reclaimed");
+        expect(mcp_job_find(first) == NULL, "the oldest finished job is the one reclaimed");
+        expect(mcp_job_find(jid) && mcp_job_find(jid)->result_truncated, "an oversized job result is flagged, not cut");
+        memset(mcp_jobs, 0, sizeof(mcp_jobs));
+    }
+    {
+        char path[176], petag[48];
+        static char big[MCP_JSON_MAX + 1];
+        int k;
+        plat_fs_mkdir("B:/DCIM/LONGPLAN");
+        for (k = 0; k < 14; k++) {
+            snprintf(path, sizeof(path), "B:/DCIM/LONGPLAN/A_LONG_FILE_NAME_FOR_THE_DELETE_PLAN_DETAILS_%02d.BIN", k);
+            plat_fs_write_all(path, (const uint8_t *)"X", 1);
+        }
+        for (tick = 0; tick < 1001; tick++) plat_now_ms();
+        expect(grab_etag("/DCIM/LONGPLAN", petag, sizeof(petag)) == 0, "long plan directory etag");
+        snprintf(args, sizeof(args), "{\"volume\":\"sd\",\"path\":\"/DCIM/LONGPLAN\",\"recursive\":true,\"expected_etag\":\"%s\"}", petag);
+        make_grant("rml", "fs_delete", args, grant);
+        snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":549,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_delete\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"rml\",\"grant\":\"%s\"}}}", args, grant);
+        rpc(req, big, sizeof(big));
+        expect(strstr(big, "\"step_count\":15") != NULL, "a long delete plan reports every step in the count");
+        expect(strstr(big, "\"steps_truncated\":true}") != NULL, "a long delete plan marks the step list truncated");
+        expect(strstr(big, "\"steps_truncated\":true}}") != NULL, "the truncated plan still closes the error object");
+        for (k = 0; k < 14; k++) {
+            snprintf(path, sizeof(path), "B:/DCIM/LONGPLAN/A_LONG_FILE_NAME_FOR_THE_DELETE_PLAN_DETAILS_%02d.BIN", k);
+            plat_fs_remove(path);
+        }
+        plat_fs_remove("B:/DCIM/LONGPLAN");
+    }
     for (tick = 0; tick < 1001; tick++) plat_now_ms();
     snprintf(args, sizeof(args), "{\"volume\":\"sd\",\"path\":\"/DCIM/NEST\",\"recursive\":true,\"expected_etag\":\"%s\"}", etag);
     make_grant("rmr", "fs_delete", args, grant);
@@ -1710,8 +1789,7 @@ static void test_nonce_kept(void)
         mcp_nonces[i].op_id[0] = 'p';
         mcp_nonces[i].op_id[1] = (char)('0' + (i / 10));
         mcp_nonces[i].op_id[2] = (char)('0' + (i % 10));
-        strncpy(mcp_nonces[i].tool, "fs_mkdir", sizeof(mcp_nonces[i].tool) - 1);
-        strncpy(mcp_nonces[i].digest, "occupied", sizeof(mcp_nonces[i].digest) - 1);
+        mcp_nonces[i].tool = "fs_mkdir";
     }
     mcp_nonces[MCP_NONCE - 1].used = 0;
     rpc("{\"jsonrpc\":\"2.0\",\"id\":240,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_mkdir\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/NKEEP\"},\"_mcp\":{\"op_id\":\"nkeep\"}}}", json, sizeof(json));
@@ -1986,6 +2064,27 @@ static void test_review_fixes(void)
     expect(strstr(json, "\"white_level\":null") != NULL, "unknown white level stays null");
     expect(strstr(json, "\"cfa_pattern\":null") != NULL, "unknown Bayer pattern stays null");
     expect(strstr(json, "\"active_area\":null") != NULL, "unknown active area stays null");
+    {
+        extern int fake_playback;
+        const char *raw_args = "{\"source\":\"liveview_raw\"}";
+        int k, raws = 0;
+        uint32_t cap = 0;
+        make_grant("raw3", "raw_snapshot", raw_args, grant);
+        snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":312,\"method\":\"tools/call\",\"params\":{\"name\":\"raw_snapshot\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"raw3\",\"grant\":\"%s\"}}}", raw_args, grant);
+        rpc(req, json, sizeof(json));
+        expect(strstr(json, "\"object_id\"") != NULL, "a second raw snapshot succeeds");
+        for (k = 0; k < MCP_HANDLES; k++)
+            if (mcp_handles[k].used && mcp_handles[k].kind == 5) { raws++; cap = mcp_handles[k].blob_cap; }
+        expect(raws == 1, "a new raw snapshot replaces the previous one");
+        expect(cap == (uint32_t)plat_raw_frame_size(), "raw buffer is sized to the frame");
+        fake_playback = 1;
+        mcp_worker_housekeeping();
+        fake_playback = 0;
+        raws = 0;
+        for (k = 0; k < MCP_HANDLES; k++)
+            if (mcp_handles[k].used && (mcp_handles[k].kind == 4 || mcp_handles[k].kind == 5)) raws++;
+        expect(raws == 0, "playback releases live view and raw frame copies");
+    }
     plat_video_start();
     mcp_recording_owned = 1;
     mcp_video_max_s = 1;
@@ -2284,6 +2383,45 @@ static void test_wire_submit_fetch(void)
     expect(mcp_wire(MCP_SUB_FETCH, 7, 0, 4096, 0, NULL, 0, out, sizeof(out), &out_len, &rc) == 0, "fetch");
     expect(out_len > 24 && out[0] == 'M' && out[1] == 'L', "fetch frame");
     expect(mcp_wire(MCP_SUB_ACK, 7, 0, 0, 0, NULL, 0, out, sizeof(out), &out_len, &rc) == 0, "ack");
+}
+
+static void test_slot_lease_memory(void)
+{
+    const char *msg = "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"tools/call\",\"params\":{\"name\":\"camera_state\",\"arguments\":{}}}";
+    uint8_t out[4096];
+    uint32_t out_len = 0, rc = 0;
+    uint32_t n = (uint32_t)strlen(msg);
+    expect(mcp_wire(MCP_SUB_GOODBYE, 0, 0, 0, 0, NULL, 0, out, sizeof(out), &out_len, &rc) == 0, "goodbye");
+    expect(mcp_slots == NULL, "goodbye frees the request slots");
+    expect(mcp_wire(MCP_SUB_SUBMIT, 8, n, 0, 0, (const uint8_t *)msg, n, out, sizeof(out), &out_len, &rc) < 0,
+           "submit refused without a lease");
+    mcp_host_failpoint = 7;
+    mcp_host_fail_skip = 0;
+    expect(mcp_wire(MCP_SUB_HELLO, 1, 0, 0, 0, NULL, 0, out, sizeof(out), &out_len, &rc) < 0 && rc == PTP_RC_BUSY,
+           "hello reports busy when slots cannot be allocated");
+    expect(!mcp_lease_active && mcp_slots == NULL, "failed hello opens no lease");
+    expect(mcp_wire(MCP_SUB_HELLO, 1, 0, 0, 0, NULL, 0, out, sizeof(out), &out_len, &rc) == 0 && mcp_slots != NULL,
+           "hello allocates the request slots");
+    expect(mcp_wire(MCP_SUB_SUBMIT, 8, n, 0, 0, (const uint8_t *)msg, n, out, sizeof(out), &out_len, &rc) == 0,
+           "submit after hello");
+    mcp_worker_poll();
+    expect(mcp_wire(MCP_SUB_FETCH, 8, 0, 4096, 0, NULL, 0, out, sizeof(out), &out_len, &rc) == 0 && out_len > 24,
+           "fetch after hello");
+    mcp_wire(MCP_SUB_ACK, 8, 0, 0, 0, NULL, 0, out, sizeof(out), &out_len, &rc);
+    expect(((uintptr_t)mcp_slots[0].payload & 31u) == 0 && ((uintptr_t)mcp_slots[1].payload & 31u) == 0,
+           "slot payloads start on a cache line");
+    {
+        uint32_t brc = 0;
+        expect(mcp_submit_begin(9, n, &brc) != NULL, "submit data phase opens");
+        mcp_submit_end(9, n, 0);
+        expect(mcp_submit_begin(9, n, &brc) != NULL, "a failed data phase does not use up its request id");
+        mcp_submit_end(9, n, 0);
+    }
+    mcp_lease_active = 0;
+    mcp_worker_poll();
+    expect(mcp_slots == NULL, "housekeeping frees the slots once the lease has ended");
+    expect(mcp_wire(MCP_SUB_HELLO, 1, 0, 0, 0, NULL, 0, out, sizeof(out), &out_len, &rc) == 0 && mcp_slots != NULL,
+           "hello after a released lease allocates the slots again");
 }
 
 static void test_bulk_read_etag(void)
@@ -2958,7 +3096,9 @@ static void test_bulk_buffer(void)
     expect(mcp_bulk_rx(MCP_BULK_CHUNK + 1, &rc) == NULL && rc == PTP_RC_ERROR, "oversized writes are refused");
     mcp_handle_release(h);
     mcp_worker_housekeeping();
-    expect(mcp_bulk_rx(16, &rc) != NULL, "an open file read handle keeps the transfer buffer");
+    for (i = 0; i < 2100; i++) plat_now_ms();
+    mcp_worker_housekeeping();
+    expect(mcp_bulk_rx(16, &rc) == NULL, "an idle file read handle does not pin the transfer buffer");
     mcp_handle_release(rd);
     mcp_worker_housekeeping();
     expect(mcp_bulk_rx(16, &rc) == NULL, "the transfer buffer is freed when no handle can use it");
@@ -3048,6 +3188,8 @@ int main(void)
     test_grant_provisioning();
     test_json();
     test_schema_prop_exact();
+    test_schema_decode();
+    test_dir_etag_page_size();
     test_schema_pattern_and_item_len();
     test_path();
     test_hello_and_info();
@@ -3084,6 +3226,7 @@ int main(void)
     test_handle_storage();
     test_journal_restore();
     test_wire_submit_fetch();
+    test_slot_lease_memory();
     test_bulk_read_etag();
     test_wire_ram_budget();
     test_bulk_buffer();

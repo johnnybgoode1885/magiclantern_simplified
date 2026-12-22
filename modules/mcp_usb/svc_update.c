@@ -157,18 +157,23 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
                         0, "not_applied");
             return -1;
         }
-        /* Reserve the replacement payload before releasing an older update. */
-        uint8_t *staging = plat_alloc(expect);
-        if (!staging) {
-            mcp_err_set(err, "QUOTA_EXCEEDED", "update staging allocation failed", 1, "not_applied");
-            return -1;
-        }
+        uint8_t *staging;
+        /* A new update replaces an older one; free it first so both payloads
+         * never sit in RAM together. */
         if (mcp_update_used) {
             int hi;
             for (hi = 0; hi < MCP_HANDLES; hi++) {
                 if (mcp_handles[hi].used && strcmp(mcp_handles[hi].mode, "update") == 0)
                     mcp_handle_release(&mcp_handles[hi]);
             }
+            mcp_update_used = 0;
+            if (strcmp(mcp_update_state, "STAGING") == 0 || strcmp(mcp_update_state, "VERIFIED") == 0)
+                strncpy(mcp_update_state, "ABORTED", sizeof(mcp_update_state) - 1);
+        }
+        staging = plat_alloc(expect);
+        if (!staging) {
+            mcp_err_set(err, "QUOTA_EXCEEDED", "update staging allocation failed", 1, "not_applied");
+            return -1;
         }
         h = mcp_handle_alloc(2);
         if (!h) {

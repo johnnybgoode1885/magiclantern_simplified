@@ -350,11 +350,12 @@ def alternates(key: str, cur: str) -> list:
     if key in ("aperture", "shutter"):
         return [v + 8, v - 8]
     if key == "exposure_compensation":
-        return [8 if v != 8 else 0]
+        return [8, -8] if v == 0 else [0]
     if key == "wb_kelvin":
         return [v - 100, v + 100]
     if key == "drive":
-        return [1 if v != 1 else 0]
+        # 5D3-family codes: 4 high-speed and 5 low-speed continuous, 0x11 2 s self-timer.
+        return [x for x in (4, 5, 0x11, 1, 0) if x != v]
     if key in ("wb_shift_gm", "wb_shift_ba"):
         return [1 if v != 1 else 0]
     return []
@@ -387,7 +388,10 @@ def gate_h04(s: Session) -> Gate:
         g.metrics["skipped"] = ["movie_format: needs movie LV or stills with LV off"]
     original = {k: canon_get(s, k) for k in writable + readonly}
     g.metrics["writable"] = writable
-    order = [k for k in writable if k != "wb_mode"] + [k for k in writable if k == "wb_mode"]
+    # Exposure compensation needs Auto ISO in M mode, so test it before ISO moves off Auto.
+    order = ([k for k in writable if k == "exposure_compensation"] +
+             [k for k in writable if k not in ("wb_mode", "exposure_compensation")] +
+             [k for k in writable if k == "wb_mode"])
     try:
         for key in order:
             cur = original[key]
@@ -430,7 +434,9 @@ def gate_h04(s: Session) -> Gate:
             g.check("failing batch reported", not ok and code(err) in ("PARTIAL", "UNSUPPORTED"), err)
             g.check("failing batch rolled back", canon_get(s, "iso") == iso0, canon_get(s, "iso"))
     finally:
-        for key in order:
+        # Undo in reverse (ISO back to Auto before exposure compensation); wb_mode last
+        # because restoring wb_kelvin selects Kelvin mode.
+        for key in [k for k in reversed(order) if k != "wb_mode"] + [k for k in order if k == "wb_mode"]:
             # A change still in flight refuses the restore; retry until it settles.
             for _ in range(5):
                 if original.get(key) is None or canon_get(s, key) == original[key]:
@@ -564,9 +570,15 @@ def gate_h08(s: Session, frames: int) -> Gate:
             g.block(f"LV JPEG: {(err or {}).get('message')}")
         elif ok:
             g.notes.append("LV JPEG snapshot available")
-        t0 = time.monotonic()
-        ok, fr, err = s.tool("liveview_frame", {"format": "yuv"})
-        lat = round((time.monotonic() - t0) * 1000, 1)
+        deadline = time.monotonic() + 3
+        while True:
+            t0 = time.monotonic()
+            ok, fr, err = s.tool("liveview_frame", {"format": "yuv"})
+            lat = round((time.monotonic() - t0) * 1000, 1)
+            if ok or code(err) != "NOT_AVAILABLE_IN_STATE" or not (err or {}).get("retryable") \
+                    or time.monotonic() > deadline:
+                break
+            time.sleep(0.2)
         if not g.check("yuv snapshot", ok and (fr or {}).get("object_id"), fr or err):
             return g
         g.check("snapshot is yuv422 with pitch", fr.get("format") == "yuv" and fr.get("packing") == "yuv422"

@@ -29,6 +29,23 @@ void mcp_putn(mcp_out *o, const char *s, int n)
     for (i = 0; i < n; i++) mcp_putc(o, s[i]);
 }
 
+/* Append one JSON string to an open array only if RESERVE bytes still fit
+ * afterwards; otherwise leave the output as it was and return -1. */
+int mcp_put_list_item(mcp_out *o, int index, const char *s, int reserve)
+{
+    int mark = o->len;
+    if (o->err) return -1;
+    if (index) mcp_putc(o, ',');
+    mcp_put_json_str(o, s);
+    if (o->err || o->cap - o->len - 1 < reserve) {
+        o->len = mark;
+        o->err = 0;
+        if (o->cap > 0) o->buf[mark] = 0;
+        return -1;
+    }
+    return 0;
+}
+
 void mcp_put_u32(mcp_out *o, uint32_t v)
 {
     char tmp[12];

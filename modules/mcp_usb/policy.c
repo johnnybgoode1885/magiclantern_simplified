@@ -31,15 +31,12 @@ const uint8_t *mcp_session_key(void)
     return key_ready ? grant_key : NULL;
 }
 
-static uint32_t grant_seen[128];
-static int grant_seen_n;
+/* Grant counters must strictly increase within a lease, which also refuses replays. */
 static uint32_t grant_seen_max;
 
 void mcp_grant_reset(void)
 {
-    grant_seen_n = 0;
     grant_seen_max = 0;
-    memset(grant_seen, 0, sizeof(grant_seen));
 }
 
 int mcp_grant_ok(const char *grant, const char *op_id, const char *tool, const char *digest)
@@ -70,8 +67,7 @@ int mcp_grant_ok(const char *grant, const char *op_id, const char *tool, const c
         if (!now || expiry < now) return 0;
         if (expiry > now + 120u) return 0;
     }
-    if (!counter) return 0;
-    for (i = 0; i < grant_seen_n; i++) if (grant_seen[i] == counter) return 0;
+    if (!counter || counter <= grant_seen_max) return 0;
     mcp_out_init(&o, msg, sizeof(msg));
     mcp_puts(&o, mcp_boot_id);
     mcp_putc(&o, '|');
@@ -97,9 +93,7 @@ int mcp_grant_ok(const char *grant, const char *op_id, const char *tool, const c
     }
     expect[64] = 0;
     if (!ct_equal((const uint8_t *)expect, (const uint8_t *)grant, 64)) return 0;
-    if (counter <= grant_seen_max) return 0;
     grant_seen_max = counter;
-    if (grant_seen_n < 128) grant_seen[grant_seen_n++] = counter;
     return 1;
 }
 
@@ -520,18 +514,23 @@ static int schema_check_field(const char *schema, const jfield *f, mcp_err *err)
 int mcp_reject_unknown_schema(const struct mcp_tool_desc *tool, const jobject *args, mcp_err *err)
 {
     int i;
+    char schema[MCP_SCHEMA_MAX];
     if (!tool || !args) return 0;
-    if (schema_required_present(tool->schema, args, err) < 0) return -1;
+    if (mcp_schema_expand(tool->schema, schema, sizeof(schema)) < 0) {
+        mcp_err_set(err, "INTERNAL", "tool schema exceeds decode buffer", 0, "not_applied");
+        return -1;
+    }
+    if (schema_required_present(schema, args, err) < 0) return -1;
     for (i = 0; i < args->n; i++) {
         const char *key = args->f[i].key;
         if (strcmp(key, "op_id") == 0 || strcmp(key, "expected_revision") == 0 ||
             strcmp(key, "grant") == 0)
             continue;
-        if (!schema_has_property(tool->schema, key)) {
+        if (!schema_has_property(schema, key)) {
             mcp_err_set(err, "INVALID_ARGUMENT", "unknown input field", 0, "not_applied");
             return -1;
         }
-        if (schema_check_field(tool->schema, &args->f[i], err) < 0) return -1;
+        if (schema_check_field(schema, &args->f[i], err) < 0) return -1;
     }
     return 0;
 }

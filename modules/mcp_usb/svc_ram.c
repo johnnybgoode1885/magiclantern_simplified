@@ -382,6 +382,7 @@ int mcp_svc_ram(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
             memset(p, 0, new_size);
             copy = m->size < new_size ? m->size : new_size;
             memcpy(p, m->data, copy);
+            memset(m->data, 0, m->size);
             plat_free(m->raw ? m->raw : m->data);
             m->data = p;
             m->raw = raw;

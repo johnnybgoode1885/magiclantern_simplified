@@ -8,7 +8,6 @@
 #define MCP_WIRE_MINOR 0
 #define MCP_OPCODE 0xA1EC
 #define MCP_JSON_MAX 16384
-#define MCP_JSON_ASSEMBLED 65536
 #define MCP_FRAME_HEADER 24
 #define MCP_JSON_NEST 16
 #define MCP_JSON_TOKENS 1024
@@ -16,7 +15,6 @@
 #define MCP_JOBS 8
 #define MCP_HANDLES 8
 #define MCP_EVENTS 64
-#define MCP_PAGE 32
 #define MCP_BULK_CHUNK 65536
 #define MCP_RAM_ONE 65536
 #define MCP_RAM_ALL 262144
@@ -24,7 +22,6 @@
 #define MCP_PATH_MAX 128
 #define MCP_NAME_MAX 64
 #define MCP_ID_MAX 40
-#define MCP_UPLOADS 4
 #define MCP_STAGE_MAX 65536
 /* One Live View / preview frame may exceed STAGE_MAX; allocated on the handle blob. */
 #define MCP_LV_FRAME_MAX (2 * 1024 * 1024)
@@ -33,7 +30,6 @@
 #define MCP_FS_DATA 1048576
 #define MCP_LOGS 32
 #define MCP_NONCE 32
-#define MCP_GRANT_HEX 64
 
 #define MCP_SUB_HELLO 0
 #define MCP_SUB_SUBMIT 1
@@ -70,6 +66,8 @@ void mcp_worker_poll(void);
 #endif
 int mcp_worker_claim(const char **req, int *len, int *slot_index);
 void mcp_worker_complete(int slot_index, const char *result, int len);
+char *mcp_submit_begin(uint32_t request_id, uint32_t len, uint32_t *rc);
+void mcp_submit_end(uint32_t request_id, uint32_t len, int ok);
 int mcp_busy(void);
 
 int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
