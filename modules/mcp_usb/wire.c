@@ -423,9 +423,10 @@ void mcp_worker_housekeeping(void)
 {
     mcp_apply_powersave_permit();
     mcp_bulk_service();
+    mcp_reconcile_video_start();
     mcp_expire_lease();
     if (mcp_video_max_s && mcp_recording_owned && plat_is_recording() &&
-        (int64_t)plat_now_ms() - (int64_t)mcp_video_start_ms > (int64_t)mcp_video_max_s * 1000) {
+        (uint32_t)plat_now_ms() - (uint32_t)mcp_video_start_ms >= mcp_video_max_s * 1000u) {
         plat_video_stop();
         if (!plat_is_recording()) {
             char clip[80];
@@ -569,9 +570,7 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
         mcp_release_owned();
         mcp_stage_defer = 0;
         /* Keep finalize-only when a recording/pending/unknown clip survives release. */
-        mcp_lease_finalize_only =
-            ((mcp_recording_owned && plat_is_recording()) ||
-             mcp_video_pending_clip[0] || mcp_video_stop_unknown) ? 1 : 0;
+        mcp_lease_finalize_only = mcp_video_needs_finalize();
         mcp_host_profile = -1;
         mcp_host_signed_profile = -1;
         mcp_priv_confirm = 0;
@@ -966,8 +965,7 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
         mcp_bulk_reset();
         mcp_release_owned();
         mcp_stage_defer = 0;
-        needs_finalize = (mcp_recording_owned && plat_is_recording()) ||
-                         mcp_video_pending_clip[0] || mcp_video_stop_unknown;
+        needs_finalize = mcp_video_needs_finalize();
         nonce_reset();
         slots_clear();
         memset(mcp_jobs, 0, sizeof(mcp_jobs));

@@ -4984,7 +4984,39 @@ static void press_rec_button()
 #endif
 }
 
-void movie_start()
+/* The shooting task can still be waiting for the half-shutter when a
+ * caller stops polling. Only attribute a recording after our button event. */
+enum { START_IDLE, START_NORMAL, START_TRACKED };
+static volatile int movie_start_flag;
+enum { START_FAILED, START_QUEUED, START_SENT, START_CONFIRMED };
+static volatile int tracked_start;
+
+int schedule_movie_start_tracked(void)
+{
+#ifdef CONFIG_MOVIE
+    int irq = cli();
+    int available = movie_start_flag == START_IDLE && !RECORDING;
+    if (available)
+    {
+        tracked_start = START_QUEUED;
+        movie_start_flag = START_TRACKED;
+    }
+    sei(irq);
+    return available;
+#else
+    return 0;
+#endif
+}
+
+int movie_start_poll(void)
+{
+    int state = tracked_start;
+    if (state == START_QUEUED) return 1;
+    if (state == START_SENT) return RECORDING ? 0 : 1;
+    return state == START_CONFIRMED && RECORDING ? 0 : -1;
+}
+
+static void movie_start_impl(int tracked)
 {
 #ifdef CONFIG_MOVIE
     while (get_halfshutter_pressed()) msleep(100);
@@ -5009,8 +5041,10 @@ void movie_start()
     
     while (get_halfshutter_pressed()) msleep(100);
     
+    if (tracked && RECORDING) return;
     press_rec_button();
-    
+    if (tracked) tracked_start = START_SENT;
+
     for (int i = 0; i < 30; i++)
     {
         msleep(100);
@@ -5018,6 +5052,11 @@ void movie_start()
     }
     msleep(500);
 #endif
+}
+
+void movie_start()
+{
+    movie_start_impl(0);
 }
 
 void movie_end()
@@ -5084,9 +5123,12 @@ void hdr_shot(int skip0, int wait)
 int remote_shot_flag = 0; // also in lcdsensor.c
 void schedule_remote_shot() { remote_shot_flag = 1; }
 
-static int movie_start_flag = 0;
-void schedule_movie_start() { movie_start_flag = 1; }
-//~ int is_movie_start_scheduled() { return movie_start_flag; }
+void schedule_movie_start()
+{
+    int irq = cli();
+    if (movie_start_flag == START_IDLE) movie_start_flag = START_NORMAL;
+    sei(irq);
+}
 
 static int movie_end_flag = 0;
 void schedule_movie_end() { movie_end_flag = 1; }
@@ -5661,8 +5703,11 @@ shoot_task( void* unused )
         #ifdef CONFIG_MOVIE
         if (movie_start_flag)
         {
-            movie_start();
-            movie_start_flag = 0;
+            int tracked = movie_start_flag == START_TRACKED;
+            movie_start_impl(tracked);
+            if (tracked)
+                tracked_start = tracked_start == START_SENT && RECORDING ? START_CONFIRMED : START_FAILED;
+            movie_start_flag = START_IDLE;
         }
         if (movie_end_flag)
         {

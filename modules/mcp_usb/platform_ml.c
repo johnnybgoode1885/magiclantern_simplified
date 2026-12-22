@@ -1129,6 +1129,11 @@ int plat_photo_capture(int autofocus, char *file_out, int fcap)
 static int video_file_before = -1;
 static char video_last_clip[96];
 
+/* Older cores cannot identify which queued start posted the button event.
+ * Refuse admission there without breaking unrelated MCP services. */
+extern WEAK_FUNC(ret_0) int schedule_movie_start_tracked(void);
+extern WEAK_FUNC(ret_0) int movie_start_poll(void);
+
 int plat_video_start(void)
 {
     struct card_info *card = get_shooting_card();
@@ -1136,12 +1141,16 @@ int plat_video_start(void)
     if (RECORDING) return -1;
     video_file_before = card ? card->file_number : -1;
     video_last_clip[0] = 0;
-    schedule_movie_start();
-    while (!RECORDING && waited < 2000) {
+    if (!schedule_movie_start_tracked()) return -1;
+    while (movie_start_poll() > 0 && waited < 2000) {
         msleep(50);
         waited += 50;
     }
-    return RECORDING ? 0 : -1;
+    return movie_start_poll();
+}
+int plat_video_start_poll(void)
+{
+    return movie_start_poll();
 }
 void plat_last_clip(char *out, int cap)
 {

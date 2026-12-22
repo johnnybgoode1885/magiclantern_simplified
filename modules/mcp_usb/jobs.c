@@ -8,6 +8,7 @@ int mcp_menu_profile;
 int mcp_priv_confirm;
 int mcp_confirm_each = 1;
 int mcp_recording_owned;
+int mcp_video_start_pending;
 int mcp_video_stop_unknown;
 char mcp_video_pending_clip[80];
 int mcp_expired_lock;
@@ -137,8 +138,32 @@ void mcp_touch_lease(void)
     mcp_lease_last_ms = plat_now_ms();
 }
 
+int mcp_video_needs_finalize(void)
+{
+    return mcp_video_start_pending || (mcp_recording_owned && plat_is_recording()) ||
+           mcp_video_pending_clip[0] || mcp_video_stop_unknown;
+}
+
+/* Worker only. A transport timeout says nothing about whether the shooting
+ * task has issued the button event. Keep the original watchdog deadline. */
+void mcp_reconcile_video_start(void)
+{
+    int status;
+    if (!mcp_video_start_pending) return;
+    status = plat_video_start_poll();
+    if (status > 0) return;
+    mcp_video_start_pending = 0;
+    mcp_recording_owned = status == 0;
+    if (!mcp_recording_owned) {
+        mcp_video_max_s = 0;
+        mcp_video_start_ms = 0;
+    }
+    mcp_bump_revision();
+}
+
 void mcp_clear_capture_state(void)
 {
+    mcp_video_start_pending = 0;
     mcp_recording_owned = 0;
     mcp_video_stop_unknown = 0;
     mcp_video_pending_clip[0] = 0;
@@ -150,8 +175,7 @@ void mcp_clear_capture_state(void)
 void mcp_apply_deferred_expired_lock(void)
 {
     if (!mcp_lease_finalize_only) return;
-    if ((mcp_recording_owned && plat_is_recording()) ||
-        mcp_video_pending_clip[0] || mcp_video_stop_unknown)
+    if (mcp_video_needs_finalize())
         return;
     mcp_lease_finalize_only = 0;
     mcp_lease_active = 0;
@@ -177,7 +201,7 @@ void mcp_release_owned(void)
     int i;
     /* Do not stop an in-progress recording on lease teardown / HELLO / GOODBYE.
      * Keep ownership and any max-duration pending clip for a later video_stop. */
-    int keep_recording = mcp_recording_owned && plat_is_recording();
+    int keep_recording = mcp_video_start_pending || (mcp_recording_owned && plat_is_recording());
     int keep_pending = mcp_video_pending_clip[0] || mcp_video_stop_unknown;
     for (i = 0; i < MCP_HANDLES; i++) {
         if (mcp_handles[i].used) mcp_handle_release(&mcp_handles[i]);
@@ -226,8 +250,7 @@ void mcp_expire_lease(void)
     }
     if (plat_now_ms() - mcp_lease_last_ms <= 60000) return;
 
-    needs_finalize = (mcp_recording_owned && plat_is_recording()) ||
-                     mcp_video_pending_clip[0] || mcp_video_stop_unknown;
+    needs_finalize = mcp_video_needs_finalize();
     if (needs_finalize) {
         /* Keep the lease alive so video_stop can still be submitted. Do not
          * latch the write-lock until the recording/pending clip is cleared. */

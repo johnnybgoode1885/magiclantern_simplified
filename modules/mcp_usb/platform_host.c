@@ -739,15 +739,32 @@ int plat_photo_capture(int autofocus, char *file_out, int fcap)
     if (fcap > 0) file_out[fcap - 1] = 0;
     return 0;
 }
+/* Hold the simulated shooting task until the test explicitly completes it. */
+static int fake_start_pending;
+void plat_host_complete_start(int started)
+{
+    if (fake_start_pending && started) fake_recording = fake_lv = 1;
+    fake_start_pending = 0;
+}
+int plat_video_start_poll(void)
+{
+    if (fake_start_pending) return 1;
+    return fake_recording ? 0 : -1;
+}
 int plat_video_start(void)
 {
+    if (mcp_host_failpoint == 38) {
+        mcp_host_failpoint = 0;
+        fake_start_pending = 1;
+        return 1;
+    }
     if (fake_recording) return -1;
     fake_recording = 1;
     fake_lv = 1;
     /* Failpoint 37: recording begins only after the start poll has given up. */
     if (mcp_host_failpoint == 37) {
         mcp_host_failpoint = 0;
-        return -1;
+        return 1;
     }
     return 0;
 }

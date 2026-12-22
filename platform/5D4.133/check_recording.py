@@ -18,6 +18,68 @@ def run(program):
         subprocess.run([exe], check=True)
 
 
+def tracked_movie_start():
+    # Exercise the actual scheduler and platform timeout with a synthetic
+    # shooting task. This port keeps native movie control disabled.
+    src = (modules.parent / 'src/shoot.c').read_text()
+    ml = (modules / 'mcp_usb/platform_ml.c').read_text()
+    start = src[src.index('enum { START_IDLE,'):src.index('void movie_end()')]
+    schedule = src[src.index('void schedule_movie_start()'):src.index('static int movie_end_flag')]
+    dispatch = src[src.index('        if (movie_start_flag)'):src.index('        if (movie_end_flag)')]
+    platform = ml[ml.index('int plat_video_start(void)'):ml.index('void plat_last_clip(')]
+    run("""
+#include <assert.h>
+#define CONFIG_MOVIE
+static int recording, ready, presses, elapsed, trigger;
+#define RECORDING recording
+#define RECORDING_H264_STARTED recording
+#define cli() 0
+#define sei(irq) ((void)(irq))
+#define NotifyBox(...) ((void)0)
+#define ensure_movie_mode() ((void)0)
+#define get_halfshutter_pressed() 0
+#define job_state_ready_to_take_pic() ready
+#define press_rec_button() (++presses)
+struct card_info { int file_number; };
+#define get_shooting_card() ((struct card_info *)0)
+static int video_file_before;
+static char video_last_clip[96];
+static void msleep(int ms) {
+    elapsed += ms;
+    if (trigger && elapsed >= trigger) recording = 1;
+}
+""" + start + schedule + platform + """
+static void shoot_step(void) {
+""" + dispatch + """
+}
+int main(void) {
+    ready = 1;
+    assert(plat_video_start() == 1 && elapsed == 2000 && !presses);
+    assert(video_file_before == -1);
+    assert(!schedule_movie_start_tracked());
+    schedule_movie_start(); /* cannot replace the tracked request */
+    trigger = 4600;
+    shoot_step();
+    assert(presses == 1 && plat_video_start_poll() == 0);
+    recording = trigger = 0;
+    assert(plat_video_start() == 1);
+    recording = 1; /* manual start before our task could run */
+    assert(plat_video_start_poll() == 1);
+    shoot_step();
+    assert(presses == 1 && plat_video_start_poll() < 0);
+    recording = ready = 0;
+    assert(plat_video_start() == 1);
+    shoot_step();
+    assert(plat_video_start_poll() < 0 && presses == 1);
+    ready = 1;
+    schedule_movie_start();
+    assert(plat_video_start() < 0);
+    shoot_step();
+    assert(presses == 2 && plat_video_start_poll() < 0);
+}
+""")
+
+
 def dma_ownership():
     folder = modules / 'raw_video/mlv_lite'
     main = (folder/'mlv_lite_5d4.c').read_text()
@@ -1716,6 +1778,7 @@ common = '#include <stdint.h>\n#include <stdio.h>\n#include <assert.h>\n'
 if __name__ == '__main__':
     formatter = Path(__file__).resolve().parent / 'tests' / 'unsigned_host.c'
     run(f'#include "{formatter}"\n')
+    tracked_movie_start()
     dma_ownership()
     capture_worker()
     jpeg_completion()
