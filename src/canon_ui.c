@@ -164,9 +164,17 @@ int canon_ui_ready(void)
     return cud_ready;
 }
 
+/* Only printable ASCII is cached. ML's own symbols (SYM_DEGREE, SYM_ISO,
+ * SYM_F_SLASH, ... at 0x7F-0x9F) and other bytes exist only in the RBF
+ * fonts, so report 0 and let rbf_font.c draw them. */
+static int cud_has_glyph(int ch)
+{
+    return ch >= CUD_FIRST_CH && ch <= CUD_LAST_CH;
+}
+
 int canon_ui_char_width(int pixel_height, int ch)
 {
-    if (!cud_ready)
+    if (!cud_ready || !cud_has_glyph(ch))
         return 0;
     struct cud_size *slot = size_slot(pixel_height);
     if (!slot)
@@ -206,7 +214,7 @@ static void stamp_glyph(struct cud_size *slot, struct cud_glyph *g, int x, int y
 
 int canon_ui_draw_char(int pixel_height, int x, int y, int ch, int fg, int bg, int shadow)
 {
-    if (!cud_ready)
+    if (!cud_ready || !cud_has_glyph(ch))
         return 0;
     struct cud_size *slot = size_slot(pixel_height);
     struct cud_glyph *g = glyph_for(slot, ch);
