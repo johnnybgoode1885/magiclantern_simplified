@@ -699,6 +699,11 @@ static void test_delete_space(void)
     expect(strstr(json, "\"bytes\":\"4\"") != NULL, "copy reports the source size");
     expect(after + 4 == before, "copy reduces free space by the source size");
     expect(plat_fs_exists("B:/DCIM/COPYSRC.BIN") && plat_fs_exists("B:/DCIM/COPYDST.BIN"), "copy keeps the source and the destination");
+    plat_fs_mkdir("B:/DCIM/COPYDIR");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":518,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_copy\",\"arguments\":{\"src_volume\":\"sd\",\"src_path\":\"/DCIM/COPYDIR\",\"dst_volume\":\"sd\",\"dst_path\":\"/DCIM/COPYDIR2\"},\"_mcp\":{\"op_id\":\"cpydir\"}}}", json, sizeof(json));
+    expect(strstr(json, "INVALID_ARGUMENT") != NULL && !plat_fs_exists("B:/DCIM/COPYDIR2"),
+           "fs_copy refuses a directory source");
+    plat_fs_remove("B:/DCIM/COPYDIR");
     plat_fs_write_all("B:/DCIM/COPYDST.BIN", (const uint8_t *)"OLDDEST!", 8);
     plat_shooting_free(&before);
     snprintf(args, sizeof(args), "{\"src_volume\":\"sd\",\"src_path\":\"/DCIM/COPYSRC.BIN\",\"dst_volume\":\"sd\",\"dst_path\":\"/DCIM/COPYDST.BIN\",\"overwrite\":true}");
@@ -1412,6 +1417,9 @@ static void test_burst_partial(void)
     expect(strstr(json, "\"state\":\"succeeded\"") != NULL && strstr(json, "\"shutter_before\":null") != NULL &&
            strstr(json, "shutter counter does not track each shot; the new file") != NULL,
            "without a shutter counter the new file and card evidence confirm the capture");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":496,\"method\":\"tools/call\",\"params\":{\"name\":\"photo_burst\",\"arguments\":{\"count\":2},\"_mcp\":{\"op_id\":\"burstnocount\"}}}", json, sizeof(json));
+    expect(strstr(json, "\"state\":\"succeeded\"") != NULL && strstr(json, "\"exposures_confirmed\":null") != NULL,
+           "without a shutter counter a burst is confirmed by card evidence");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":497,\"method\":\"tools/call\",\"params\":{\"name\":\"sensors_read\",\"arguments\":{\"ids\":[\"shutter_count\"]}}}", json, sizeof(json));
     mcp_host_no_shutter_count = 0;
     expect(strstr(json, "\"value\":null") == NULL && strstr(json, "updates this counter late") != NULL,

@@ -446,9 +446,13 @@ void mcp_worker_housekeeping(void)
                 mcp_event_push(7, "max_duration_unfinalized");
             }
         } else {
-            /* Latch the limit so housekeeping does not spam stop attempts. */
-            mcp_video_max_s = 0;
-            mcp_event_push(7, "max_duration_stop_failed");
+            /* Keep the limit and retry. Report the failure once per second, not every poll. */
+            static uint32_t last_fail_ms;
+            uint32_t now = plat_now_ms();
+            if (!last_fail_ms || now - last_fail_ms >= 1000) {
+                last_fail_ms = now ? now : 1;
+                mcp_event_push(7, "max_duration_stop_failed");
+            }
         }
     }
     mcp_expire_keepawake();
