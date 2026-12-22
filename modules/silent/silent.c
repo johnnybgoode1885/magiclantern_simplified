@@ -1854,6 +1854,9 @@ static struct menu_entry silent_menu[] = {
 };
 
 
+void hdrplus_photo_add_menu(void);
+void hdrplus_photo_stop(void);
+
 static unsigned int silent_init()
 {
     /* fixme in core: prop handlers should trigger when initializing, but they do not */
@@ -1881,12 +1884,14 @@ static unsigned int silent_init()
     }
 
     menu_add("Shoot", silent_menu, COUNT(silent_menu));
+    hdrplus_photo_add_menu();
 
     return 0;
 }
 
 static unsigned int silent_deinit()
 {
+    hdrplus_photo_stop();
     return 0;
 }
 
