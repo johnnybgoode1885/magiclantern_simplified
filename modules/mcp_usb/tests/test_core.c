@@ -1408,10 +1408,13 @@ static void test_burst_partial(void)
            "an unidentified capture reports which step failed");
     mcp_host_no_shutter_count = 1;
     rpc("{\"jsonrpc\":\"2.0\",\"id\":498,\"method\":\"tools/call\",\"params\":{\"name\":\"photo_capture\",\"arguments\":{\"autofocus\":false},\"_mcp\":{\"op_id\":\"capnocount\"}}}", json, sizeof(json));
-    mcp_host_no_shutter_count = 0;
     expect(strstr(json, "\"state\":\"succeeded\"") != NULL && strstr(json, "\"shutter_before\":null") != NULL &&
-           strstr(json, "shutter counter is not observed; the new file") != NULL,
+           strstr(json, "shutter counter does not track each shot; the new file") != NULL,
            "without a shutter counter the new file and card evidence confirm the capture");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":497,\"method\":\"tools/call\",\"params\":{\"name\":\"sensors_read\",\"arguments\":{\"ids\":[\"shutter_count\"]}}}", json, sizeof(json));
+    mcp_host_no_shutter_count = 0;
+    expect(strstr(json, "\"value\":null") == NULL && strstr(json, "updates this counter late") != NULL,
+           "a lagging shutter counter is still reported, with the lag noted");
     mcp_host_failpoint = 0;
     mcp_host_fail_skip = 0;
     {

@@ -124,8 +124,12 @@ static void emit_sample(mcp_out *r, const char *id, int first)
         if (ok == 0) {
             if (strcmp(id, "shutter_count_lv") == 0)
                 mcp_put_json_str(r, "includes Live View actuations");
+            else if (!plat_shutter_count_per_shot())
+                mcp_put_json_str(r, "Canon updates this counter late; it can lag recent shots");
             else mcp_puts(r, "null");
-        } else mcp_put_json_str(r, "shutter counter is not observed");
+        } else if (strcmp(id, "shutter_count_lv") == 0)
+            mcp_put_json_str(r, "the second counter word is not a Live View actuation total on this camera");
+        else mcp_put_json_str(r, "shutter counter is not observed");
         mcp_putc(r, '}');
         return;
     }

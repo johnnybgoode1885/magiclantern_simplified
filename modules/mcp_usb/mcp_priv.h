@@ -198,7 +198,7 @@ extern int mcp_host_failpoint;
 extern int mcp_host_fail_skip;
 /* Host only: plat_delay_ms sleeps this many ms short, like a coarse RTOS tick. */
 extern int mcp_host_delay_short;
-/* Host only: report the shutter counter as not observed. */
+/* Host only: the shutter counter does not track each shot. */
 extern int mcp_host_no_shutter_count;
 /* Host only: run bulk file I/O through the camera's queued worker path. */
 extern int mcp_host_defer_bulk;
@@ -294,6 +294,8 @@ int plat_lens_focal_mm(int *mm);
 int plat_lens_focus_cm(int *cm);
 int plat_shutter_count(int *count);
 int plat_shutter_count_lv(int *count);
+/* 1 when plat_shutter_count advances with each shot, so it can confirm a capture. */
+int plat_shutter_count_per_shot(void);
 int plat_remaining_shots(int *count);
 int plat_shooting_free(uint64_t *bytes);
 int plat_free_mem(void);

@@ -186,18 +186,23 @@ int plat_lens_focus_cm(int *cm)
     *cm = (int)lens_info.focus_dist;
     return 0;
 }
-/* On the 5D4, PROP_SHUTTER_COUNTER does not advance after a shot and its
- * second word is below the first, so neither is a live actuation count. */
 int plat_shutter_count(int *count)
 {
-    (void)count;
-    return -1;
+    if (!count) return -1;
+    *count = shutter_count;
+    return 0;
 }
+/* On the 5D4 the second PROP_SHUTTER_COUNTER word is below the first, so it
+ * is not "shutter plus Live View actuations". */
 int plat_shutter_count_lv(int *count)
 {
     (void)count;
     return -1;
 }
+/* On the 5D4 Canon republishes PROP_SHUTTER_COUNTER late (unchanged across a
+ * shot and minutes after it, then behind the shots taken), so the counter
+ * cannot confirm one capture. */
+int plat_shutter_count_per_shot(void) { return 0; }
 int plat_remaining_shots(int *count)
 {
     if (!count || avail_shot < 0) return -1;
