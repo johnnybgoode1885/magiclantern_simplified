@@ -503,12 +503,14 @@ static MENU_UPDATE_FUNC (hexdump_print_value_str)
 static void
 hexdump_toggle_value_int32(void * priv, int delta)
 {
+    if (hexdump_addr & 3u) return;
     MEM(hexdump_addr) += delta;
 }
 
 static void
 hexdump_toggle_value_int16(void * priv, int delta)
 {
+    if (hexdump_addr & 1u) return;
     (*(int16_t*)(hexdump_addr+2)) += delta;
 }
 

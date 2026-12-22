@@ -2553,10 +2553,17 @@ entry_default_display_info(
     info->icon = 0;
     info->icon_arg = 0;
 
+    snprintf(name, sizeof(name), "%s", entry->name);
+    uintptr_t addr = (uintptr_t)entry->priv;
+    if (IS_ML_PTR(addr) && !mem_aligned_word(addr))
+    {
+        info->enabled = 0;
+        info->warning_level = MENU_WARN_NONE;
+        return;
+    }
+
     info->enabled = entry_guess_enabled(entry);
     info->warning_level = check_default_warnings(entry, warning);
-    
-    snprintf(name, sizeof(name), "%s", entry->name);
 
     if (entry->choices && SELECTED_INDEX(entry) >= 0 && SELECTED_INDEX(entry) < NUM_CHOICES(entry))
     {
@@ -2573,13 +2580,13 @@ entry_default_display_info(
         }
         else
         {
+            int v = MENU_INT(entry);
             switch (entry->unit)
             {
                 case UNIT_1_8_EV:
                 case UNIT_x10:
                 case UNIT_PERCENT_x10:
                 {
-                    int v = MENU_INT(entry);
                     int den = entry->unit == UNIT_1_8_EV ? 8 : 10;
                     STR_APPEND(value, "%s%d", v < 0 ? "-" : "", ABS(v)/den);
                     int r = (ABS(v)%den)*10/den;
@@ -2592,13 +2599,13 @@ entry_default_display_info(
                 }
                 case UNIT_PERCENT:
                 {
-                    STR_APPEND(value, "%d%%", MEM(entry->priv));
+                    STR_APPEND(value, "%d%%", v);
                     break;
                 }
                 case UNIT_ISO:
                 {
-                    if (!MEM(entry->priv)) { STR_APPEND(value, "Auto"); }
-                    else { STR_APPEND(value, "%d", raw2iso(MEM(entry->priv))); }
+                    if (!v) { STR_APPEND(value, "Auto"); }
+                    else { STR_APPEND(value, "%d", raw2iso(v)); }
                     break;
                 }
                 case UNIT_DEC:
@@ -2606,11 +2613,11 @@ entry_default_display_info(
                     if (EDIT_OR_TRANSPARENT)
                     {
                         char* zero_pad = "00000000";
-                        STR_APPEND(value, "%s%d", (zero_pad + COERCE(8-(caret_position-log10i(MEM(entry->priv))), 0, 8)), MEM(entry->priv));
+                        STR_APPEND(value, "%s%d", (zero_pad + COERCE(8-(caret_position-log10i(v)), 0, 8)), v);
                     }
                     else
                     {
-                        STR_APPEND(value, "%d", MEM(entry->priv));
+                        STR_APPEND(value, "%d", v);
                     }
                     break;
                 }
@@ -2619,35 +2626,35 @@ entry_default_display_info(
                     if (EDIT_OR_TRANSPARENT)
                     {
                         char* zero_pad = "00000000";
-                        STR_APPEND(value, "0x%s%x", (zero_pad + COERCE(8-(caret_position-(log2i(MEM(entry->priv))/4)), 0, 8)), MEM(entry->priv));
+                        STR_APPEND(value, "0x%s%x", (zero_pad + COERCE(8-(caret_position-(log2i(v)/4)), 0, 8)), v);
                     }
                     else
                     {
-                        STR_APPEND(value, "0x%x", MEM(entry->priv));
+                        STR_APPEND(value, "0x%x", v);
                     }
                     break;
                 }
                 case UNIT_TIME:
                 {
-                    if(MEM(entry->priv) / 3600 > 0 || (entry->selected && caret_position > 5))
+                    if(v / 3600 > 0 || (entry->selected && caret_position > 5))
                     {
-                        STR_APPEND(value,"%dh%02dm%02ds", MEM(entry->priv) / 3600, MEM(entry->priv) / 60 % 60, MEM(entry->priv) % 60);
+                        STR_APPEND(value,"%dh%02dm%02ds", v / 3600, v / 60 % 60, v % 60);
                     }
                     else if((entry->selected && caret_position > 4))
                     {
-                        STR_APPEND(value,"%02dm%02ds", MEM(entry->priv) / 60, MEM(entry->priv) % 60);
+                        STR_APPEND(value,"%02dm%02ds", v / 60, v % 60);
                     }
-                    else if(MEM(entry->priv) / 60 > 0 || (entry->selected && caret_position > 2))
+                    else if(v / 60 > 0 || (entry->selected && caret_position > 2))
                     {
-                        STR_APPEND(value,"%dm%02ds", MEM(entry->priv) / 60, MEM(entry->priv) % 60);
+                        STR_APPEND(value,"%dm%02ds", v / 60, v % 60);
                     }
                     else if((entry->selected && caret_position > 1))
                     {
-                        STR_APPEND(value,"%02ds", MEM(entry->priv) % 60);
+                        STR_APPEND(value,"%02ds", v % 60);
                     }
                     else
                     {
-                        STR_APPEND(value,"%ds", MEM(entry->priv));
+                        STR_APPEND(value,"%ds", v);
                     }
                     break;                    
                 }
@@ -2657,21 +2664,21 @@ entry_default_display_info(
                     if (EDIT_OR_TRANSPARENT)
                     {
                         char* zero_pad = "00000000";
-                        STR_APPEND(value, "%s%d", (zero_pad + COERCE(8-(caret_position - log10i(MEM(entry->priv))),0,8)), MEM(entry->priv));
+                        STR_APPEND(value, "%s%d", (zero_pad + COERCE(8-(caret_position - log10i(v)),0,8)), v);
                     }
                     else
                     {
                         if (entry->unit == UNIT_TIME_MS) {
-                            STR_APPEND(value, "%d ms", MEM(entry->priv));
+                            STR_APPEND(value, "%d ms", v);
                         } else {
-                            STR_APPEND(value, "%d " SYM_MICRO "s", MEM(entry->priv));
+                            STR_APPEND(value, "%d " SYM_MICRO "s", v);
                         }
                     }
                     break;
                 }
                 default:
                 {
-                    STR_APPEND(value, "%d", MEM(entry->priv));
+                    STR_APPEND(value, "%d", v);
                     break;
                 }
             }

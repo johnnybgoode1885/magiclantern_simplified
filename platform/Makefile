@@ -568,7 +568,7 @@ ML_LIBC = $(BUILD_DIR)/dietlibc.a \
           $(BUILD_DIR)/newlib-libm.a \
           $(BUILD_DIR)/gcc-libgcc.a
 AFLAGS =
-INCLUDE_ARGS = -I. -Iinclude -Ibuild -I$(SRC_DIR)
+INCLUDE_ARGS = -I. -Iinclude -I$(BUILD_DIR) -I$(SRC_DIR)
 
 # FIXME can we have the versioned zip depend on magiclantern.zip
 # and something like the tcc_status trick?

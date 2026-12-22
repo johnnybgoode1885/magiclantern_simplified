@@ -153,6 +153,7 @@ static const char * called_func(uint32_t pc)
 {
     static char buf[16];
     snprintf(buf, sizeof(buf), "0xUNKNOWN ");
+    if (pc & 3u) return buf;
     uint32_t insn = MEM(pc);
     if ((insn & 0x0E000000) == 0x0A000000)
     {

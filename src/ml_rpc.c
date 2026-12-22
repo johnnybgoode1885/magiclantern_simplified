@@ -122,6 +122,7 @@ uint32_t ml_rpc_send_recv(uint32_t command, uint32_t *parm1, uint32_t *parm2, ui
 /* read from other digic (bad performance!!) */
 uint32_t ml_rpc_readmem(uint32_t address, uint32_t length, uint8_t *buffer)
 {
+    if ((address | (uintptr_t)buffer) & 3u) return 0;
     uint32_t wait = (length / 4) * 50;
     
     /* reset flag that signals transfer and contains result */
@@ -216,6 +217,11 @@ uint32_t ml_rpc_handler (uint8_t *buffer, uint32_t length)
         switch(req->message)
         {
             case ML_RPC_ENGIO_WRITE:
+                if ((req->parm1) & 3u)
+                {
+                    ml_rpc_send(ML_RPC_ERROR, req->message, 0, 0, 0);
+                    break;
+                }
                 *(uint32_t*)(req->parm1) = req->parm2;
                 if(req->wait)
                 {
@@ -238,6 +244,11 @@ uint32_t ml_rpc_handler (uint8_t *buffer, uint32_t length)
                 break;
                 
             case ML_RPC_READ:
+                if ((req->parm1 | req->parm2) & 3u)
+                {
+                    ml_rpc_send(ML_RPC_ERROR, req->message, 0, 0, 0);
+                    break;
+                }
                 ml_rpc_send(ML_RPC_READ_REPLY, MEM(req->parm1), MEM(req->parm2), 0, 0);
                 break;
                 
@@ -261,6 +272,11 @@ uint32_t ml_rpc_handler (uint8_t *buffer, uint32_t length)
                 break;
                 
             case ML_RPC_CACHE_HACK_DEL:
+                if ((req->parm1) & 3u)
+                {
+                    ml_rpc_send(ML_RPC_ERROR, req->message, 0, 0, 0);
+                    break;
+                }
                 cache_fake(req->parm1, MEM(req->parm1), req->parm2);
                 if(req->wait)
                 {

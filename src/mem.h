@@ -140,19 +140,25 @@ extern void *calloc(size_t nmemb, size_t size);
 #define IS_ERROR(ptr)   (1 & (uintptr_t) ptr)
 
 /* read a uint32_t from memory */
-#define MEM(x) *(volatile uint32_t*)(x)
+#include "mem-access.h"
 
 /* read a ENGIO value from shadow memory */
 extern uint32_t shamem_read(uint32_t addr);
 
 /* read a uint32_t from memory or engio shadow memory */
-#define MEMX(x) ( \
-        ((((uint32_t)(x)) & 0xF0000000UL) == 0xC0000000UL) ? (uint32_t)shamem_read(x) : \
-        ((((uint32_t)(x)) & 0xF0000000UL) == 0xE0000000UL) ? (uint32_t)0xDEADBEAF : \
-        ((((uint32_t)(x)) & 0xF0000000UL) == 0x70000000UL) ? (uint32_t)0xDEADBEAF : \
-        ((((uint32_t)(x)) & 0xF0000000UL) == 0x80000000UL) ? (uint32_t)0xDEADBEAF : \
-        *(volatile uint32_t *)(x) \
-)
+static inline uint32_t mem_or_shadow_word(uintptr_t address)
+{
+    if (address & 3u) return 0xDEADBEAF;
+    switch (address & 0xF0000000UL)
+    {
+        case 0xC0000000UL: return shamem_read(address);
+        case 0xE0000000UL:
+        case 0x70000000UL:
+        case 0x80000000UL: return 0xDEADBEAF;
+        default: return MEM(address);
+    }
+}
+#define MEMX(x) mem_or_shadow_word((uintptr_t)(x))
 
 /* align a pointer at 16, 32 or 64 bits, with floor-like rounding */
 #define ALIGN16(x) ((__typeof__(x))(((uint32_t)(x)) & ~1))
