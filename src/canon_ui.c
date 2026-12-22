@@ -230,19 +230,28 @@ int canon_ui_draw_char(int pixel_height, int x, int y, int ch, int fg, int bg, i
 
 void canon_ui_clear_pixel(int x, int y)
 {
+    if (!text_cov)
+        return;
     int idx = full_index(x, y);
-    if (idx < 0 || !text_cov)
+    if (idx < 0)
         return;
     text_cov[idx] = 0;
 }
 
+/* Called by every bmp_fill(), including full-screen clears: clip once and
+ * clear whole rows. Rows are contiguous in the indexed buffer. */
 void canon_ui_clear_rect(int x, int y, int w, int h)
 {
     if (!text_cov || w <= 0 || h <= 0)
         return;
-    for (int py = y; py < y + h; py++)
-        for (int px = x; px < x + w; px++)
-            canon_ui_clear_pixel(px, py);
+    int x0 = x < BMP_W_MINUS ? BMP_W_MINUS : x;
+    int y0 = y < BMP_H_MINUS ? BMP_H_MINUS : y;
+    int x1 = x + w > BMP_W_PLUS ? BMP_W_PLUS : x + w;
+    int y1 = y + h > BMP_H_PLUS ? BMP_H_PLUS : y + h;
+    if (x0 >= x1 || y0 >= y1)
+        return;
+    for (int py = y0; py < y1; py++)
+        memset(text_cov + BMP_HDMI_OFFSET + BM(x0, py), 0, (size_t)(x1 - x0));
 }
 
 void canon_ui_blend_argb(uint32_t *rgb, const uint8_t *indexed)
