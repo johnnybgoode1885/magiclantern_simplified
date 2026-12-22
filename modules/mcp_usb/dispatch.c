@@ -472,14 +472,14 @@ int mcp_jsonrpc(const char *in, int in_len, char *out, int out_cap, int *out_len
             tool_error(out, out_cap, out_len, id_raw, id_len, &err, &start);
             return 0;
         }
-        hit = nonce_lookup(op_id, tool->name, digest, &cached, &cached_error, &err);
+        hit = tool->read_only ? 0 : nonce_lookup(op_id, tool->name, digest, &cached, &cached_error, &err);
         if (hit < 0) {
-            if (!tool->read_only) mcp_audit(name, "conflict", audit_profile);
+            mcp_audit(name, "conflict", audit_profile);
             tool_error(out, out_cap, out_len, id_raw, id_len, &err, &start);
             return 0;
         }
         if (hit > 0) {
-            if (!tool->read_only) mcp_audit(name, "replay", audit_profile);
+            mcp_audit(name, "replay", audit_profile);
             tool_replay(out, out_cap, out_len, id_raw, id_len, cached, cached_error);
             return 0;
         }

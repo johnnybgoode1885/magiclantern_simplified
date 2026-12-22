@@ -21,7 +21,7 @@ static CONFIG_INT("mcp.usb.writes", mcp_menu_writes, 0);
 static CONFIG_INT("mcp.usb.confirm", mcp_menu_confirm, 1);
 /* Scratch for discarding a refused OUT data phase; requests are received
  * straight into their slot. */
-static uint8_t drainbuf[512];
+static uint8_t drainbuf[512] __attribute__((aligned(32)));
 static uint8_t txbuf[MCP_FRAME_HEADER + MCP_JSON_MAX];
 
 static int mcp_recv(struct ptp_context *ctx, uint8_t *buf, uint32_t len)
@@ -150,8 +150,8 @@ static int mcp_handler(void *unused, struct ptp_context *context, uint32_t opcod
 static void mcp_worker(void *arg)
 {
     (void)arg;
-    worker_started = 1;
     worker_alive = 1;
+    worker_started = 1;
     while (worker_run) {
         const char *req = NULL;
         int slot = -1;
@@ -328,7 +328,9 @@ static unsigned int mcpusb_deinit(void)
     /* Let a handler that entered before removal, and the worker's return path,
      * leave module code before the image is freed. */
     msleep(100);
-    if (handler_busy) msleep(500);
+    spins = 0;
+    while (handler_busy && spins++ < 100) msleep(20);
+    if (handler_busy) return 1;
     if (menu_added) menu_remove("MCP", mcp_menu, COUNT(mcp_menu));
     menu_added = 0;
     mcp_release_owned();
