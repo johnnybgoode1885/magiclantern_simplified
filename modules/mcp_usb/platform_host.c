@@ -164,10 +164,11 @@ int plat_lens_focus_cm(int *cm) { if (!cm) return -1; *cm = 150; return 0; }
 int mcp_host_no_shutter_count;
 int plat_shutter_count(int *count)
 {
-    if (!count || mcp_host_no_shutter_count) return -1;
+    if (!count) return -1;
     *count = fake_actuations;
     return 0;
 }
+int plat_shutter_count_per_shot(void) { return !mcp_host_no_shutter_count; }
 int plat_shutter_count_lv(int *count) { if (!count) return -1; *count = 1200; return 0; }
 int plat_remaining_shots(int *count) { if (!count) return -1; *count = fake_remaining; return 0; }
 static uint64_t host_used(const char *volume)

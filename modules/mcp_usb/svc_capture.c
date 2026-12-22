@@ -1,5 +1,11 @@
 #include "mcp_priv.h"
 
+/* Shutter count usable as capture evidence; 0 when the body updates it late. */
+static int shot_count(int *count)
+{
+    return plat_shutter_count_per_shot() && plat_shutter_count(count) == 0;
+}
+
 static int parse_i32(const char *s)
 {
     int sign = 1;
@@ -108,7 +114,7 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
         int shutter_before = 0, shutter_after = 0;
         int rem_before = 0, rem_after = 0;
         uint64_t free_before = 0, free_after = 0;
-        int have_before = plat_shutter_count(&shutter_before) == 0;
+        int have_before = shot_count(&shutter_before);
         int have_rem_before = plat_remaining_shots(&rem_before) == 0;
         int have_free_before = plat_shooting_free(&free_before) == 0;
         mcp_capture_busy = 1;
@@ -156,7 +162,7 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
             }
             mcp_capture_busy = 0;
             {
-                int have_after = plat_shutter_count(&shutter_after) == 0;
+                int have_after = shot_count(&shutter_after);
                 int have_rem_after = plat_remaining_shots(&rem_after) == 0;
                 int have_free_after = plat_shooting_free(&free_after) == 0;
                 int counted = have_before && have_after;
@@ -197,9 +203,9 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
                 mcp_puts(r, ",\"free_space_check\":");
                 mcp_put_json_str(r, free_ok ? "ok" : "inconclusive");
                 if (!advanced && counted) mcp_puts(r, ",\"reason\":\"shutter count did not advance\"");
-                else if (!advanced) mcp_puts(r, ",\"reason\":\"shutter counter is not observed and neither card space nor remaining shots moved\"");
-                else if (!counted && free_fell) mcp_puts(r, ",\"reason\":\"shutter counter is not observed; the new file and the card space it took confirm the exposure\"");
-                else if (!counted) mcp_puts(r, ",\"reason\":\"shutter counter is not observed; the new file and remaining shot counter confirm the exposure\"");
+                else if (!advanced) mcp_puts(r, ",\"reason\":\"shutter counter does not track each shot and neither card space nor remaining shots moved\"");
+                else if (!counted && free_fell) mcp_puts(r, ",\"reason\":\"shutter counter does not track each shot; the new file and the card space it took confirm the exposure\"");
+                else if (!counted) mcp_puts(r, ",\"reason\":\"shutter counter does not track each shot; the new file and remaining shot counter confirm the exposure\"");
                 else if (!rem_moved) mcp_puts(r, ",\"reason\":\"remaining shot counter did not change\"");
                 if (have_timeout > 0) {
                     mcp_puts(r, ",\"requested_timeout_ms\":");
@@ -240,7 +246,7 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
             mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "recording is active", 0, "not_applied");
             return -1;
         }
-        have_before = plat_shutter_count(&shutter_before) == 0;
+        have_before = shot_count(&shutter_before);
         have_rem_before = plat_remaining_shots(&rem_before) == 0;
         have_free_before = plat_shooting_free(&free_before) == 0;
         mcp_capture_busy = 1;
@@ -306,7 +312,7 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
             return -1;
         }
         {
-            int have_after = plat_shutter_count(&shutter_after) == 0;
+            int have_after = shot_count(&shutter_after);
             int have_rem_after = plat_remaining_shots(&rem_after) == 0;
             int have_free_after = plat_shooting_free(&free_after) == 0;
             int confirmed = -1, rem_delta = -1, free_ok = 0;
@@ -439,7 +445,7 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
                 }
             }
         }
-        have_before = plat_shutter_count(&shutter_before) == 0;
+        have_before = shot_count(&shutter_before);
         have_rem_before = plat_remaining_shots(&rem_before) == 0;
         have_free_before = plat_shooting_free(&free_before) == 0;
         mcp_capture_busy = 1;
@@ -506,7 +512,7 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
             if (restore && cur[0] && plat_setting_set("exposure_compensation", cur) == 0 &&
                 plat_setting_get("exposure_compensation", back, (int)sizeof(back)) == 0 &&
                 strcmp(back, cur) == 0) did_restore = 1;
-            have_after = plat_shutter_count(&shutter_after) == 0;
+            have_after = shot_count(&shutter_after);
             have_rem_after = plat_remaining_shots(&rem_after) == 0;
             if (have_before && have_after && shutter_after >= shutter_before)
                 confirmed = shutter_after - shutter_before;
@@ -939,7 +945,7 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
         {
             int shutter_before = 0, shutter_after = 0, have_before = 0, have_after = 0, confirmed = -1;
             const char *state = "succeeded";
-            have_before = plat_shutter_count(&shutter_before) == 0;
+            have_before = shot_count(&shutter_before);
             mcp_capture_busy = 1;
             if (af_first) {
                 int af_ok = 0, waited = 0, applied = 0;
@@ -983,7 +989,7 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
                 shot++;
             }
             mcp_capture_busy = 0;
-            have_after = plat_shutter_count(&shutter_after) == 0;
+            have_after = shot_count(&shutter_after);
             if (have_before && have_after && shutter_after >= shutter_before)
                 confirmed = shutter_after - shutter_before;
             if (confirmed >= 0 && confirmed < shot) state = "partial";

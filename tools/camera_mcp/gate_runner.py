@@ -514,7 +514,7 @@ def gate_h06(s: Session, volume: str) -> Gate:
         return g
     g.check("finalized", body.get("finalized") is True, body)
     if body.get("shutter_before") is None and body.get("shutter_after") is None:
-        g.notes.append(f"shutter counter not observed: {body.get('reason')}")
+        g.notes.append(f"shutter count not used: {body.get('reason')}")
         free_drop = int(body.get("free_before") or 0) - int(body.get("free_after") or 0)
         g.check("card space or remaining shots fell",
                 free_drop >= int(body.get("bytes") or 1)
