@@ -15,13 +15,13 @@ Firmware fingerprint: survey ROM `data/LOGS/ROM1.BIN` SHA-256 `f8c99dda61b9a2777
 | Module loader | 5D4 loads `.mo` modules | Prototype as `mcpusb.mo` | static trace |
 | Restart / shutdown | `copy_and_restart` is boot trampoline; no safe software power-off | `PHYSICAL_ACTION_REQUIRED` | static trace |
 | Empty directory delete | `FE4946A3` Thumb empty-dir remove (usbstor/usbclean v2); signature `b5f8 4604` at `FE4946A2` | `plat_fs_remove` uses it for directories | static + ROM bytes |
-| Preview frame | `plat_lv_frame` / geometry | host fake yuv422 (64x48, pitch 128) like the camera; camera path needs H08 | host tested / hardware open |
+| Preview frame | `plat_lv_frame` / geometry | host fake yuv422 (64x48, pitch 128) like the camera; body H08 steps pass in movie 25p | host tested / hardware partial |
 | Photo RAW | no separate mapped buffer | `UNSUPPORTED` for `photo_raw` | host tested |
 | Live View RAW | mapped when available; black/white/CFA null when unknown | report measured fields only | host tested |
 | Existing RAM regions | no validated allowlist | `ram_regions` empty; read/write/dump `UNSUPPORTED` | open |
-| Owned RAM | in-module alloc/read/write/resize/zero/free | host tested; H09 unrun | host tested |
-| Keep-awake | `powersave_prohibit` / `permit` | expires; reported in `power_status` | host tested / hardware open |
-| Standby / wake | PauseLiveView / ResumeLiveView | standby requires LV; wake is resume, not power-on | host tested / hardware open |
+| Owned RAM | in-module alloc/read/write/resize/zero/free | body H09 pass | host tested / hardware pass |
+| Keep-awake | `powersave_prohibit` / `permit` | expires; reported in `power_status`; body H13 pass | host tested / hardware pass |
+| Standby / wake | PauseLiveView is not power standby | `UNSUPPORTED` | host tested / hardware reported |
 | Autosleep set | `PROP_AUTO_POWEROFF_TIME` not on 5D4 write allowlist | `UNSUPPORTED` | static trace |
 | Device entropy / key storage | not verified | operator-generated SD/host key, trusted card storage | open |
 | Recovery bootstrap | none proven | manual card-reader restore | open |
