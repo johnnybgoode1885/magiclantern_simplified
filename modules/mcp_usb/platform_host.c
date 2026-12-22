@@ -2,6 +2,9 @@
 #include "mcp_priv.h"
 #include <time.h>
 
+#define MCP_FS_FILES 64
+#define MCP_FS_DATA 1048576
+
 typedef struct {
     int used;
     char volume[4];

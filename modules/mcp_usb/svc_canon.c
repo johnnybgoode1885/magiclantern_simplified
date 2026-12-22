@@ -37,6 +37,100 @@ static int setting_writable(const char *key)
     return -1;
 }
 
+#define BATCH_KEY 32
+#define BATCH_VAL 48
+
+/* Next {"key","value"} object of a batch, or 0 at the end. Out of line so the
+ * parsed object is off the stack while Canon property writes run. */
+static int __attribute__((noinline)) batch_next(const char *p, int n, int *pos, char *key, char *value, mcp_err *err)
+{
+    int i = *pos, j, depth = 0, in_str = 0, fi;
+    jobject change;
+    mcp_err perr;
+    const jfield *kf, *vf;
+    while (i < n && p[i] != '{') i++;
+    if (i >= n) {
+        *pos = n;
+        return 0;
+    }
+    for (j = i; j < n; j++) {
+        char c = p[j];
+        if (in_str) {
+            if (c == '\\' && j + 1 < n) { j++; continue; }
+            if (c == '"') in_str = 0;
+            continue;
+        }
+        if (c == '"') { in_str = 1; continue; }
+        if (c == '{') depth++;
+        else if (c == '}') {
+            depth--;
+            if (depth == 0) { j++; break; }
+        }
+    }
+    if (depth != 0) {
+        mcp_err_set(err, "INVALID_ARGUMENT", "batch change object is truncated", 0, "not_applied");
+        return -1;
+    }
+    memset(&perr, 0, sizeof(perr));
+    if (json_parse_object(p + i, j - i, &change, &perr) < 0) {
+        mcp_err_set(err, "INVALID_ARGUMENT", "batch change is not a valid object", 0, "not_applied");
+        return -1;
+    }
+    for (fi = 0; fi < change.n; fi++) {
+        if (strcmp(change.f[fi].key, "key") != 0 && strcmp(change.f[fi].key, "value") != 0) {
+            mcp_err_set(err, "INVALID_ARGUMENT", "unknown batch change field", 0, "not_applied");
+            return -1;
+        }
+    }
+    kf = json_get(&change, "key");
+    if (!kf || kf->type != JV_STR) {
+        mcp_err_set(err, "INVALID_ARGUMENT", "batch key is required", 0, "not_applied");
+        return -1;
+    }
+    if (kf->slen >= BATCH_KEY) {
+        mcp_err_set(err, "INVALID_ARGUMENT", "setting key does not fit", 0, "not_applied");
+        return -1;
+    }
+    if (json_get_str(&change, "key", key, BATCH_KEY, 1, err) < 0) return -1;
+    vf = json_get(&change, "value");
+    if (!vf) {
+        mcp_err_set(err, "INVALID_ARGUMENT", "batch value is required", 0, "not_applied");
+        return -1;
+    }
+    if (vf->type == JV_STR) {
+        if (json_get_str(&change, "value", value, BATCH_VAL, 1, err) < 0) return -1;
+    } else if (vf->type == JV_INT) {
+        mcp_out vo;
+        if (vf->i < -2147483648LL || vf->i > 2147483647LL) {
+            mcp_err_set(err, "OUT_OF_RANGE", "setting value does not fit in 32 bits", 0, "not_applied");
+            return -1;
+        }
+        mcp_out_init(&vo, value, BATCH_VAL);
+        mcp_put_i32(&vo, (int32_t)vf->i);
+        if (vo.err) {
+            mcp_err_set(err, "INVALID_ARGUMENT", "batch value does not fit", 0, "not_applied");
+            return -1;
+        }
+    } else {
+        mcp_err_set(err, "INVALID_ARGUMENT", "batch value must be string or integer", 0, "not_applied");
+        return -1;
+    }
+    *pos = j;
+    return 1;
+}
+
+static int batch_rollback(char prev_key[][BATCH_KEY], char prev_val[][BATCH_VAL], int prev_n)
+{
+    int i, ok = 1;
+    for (i = 0; i < prev_n; i++) {
+        char back[BATCH_VAL];
+        if (plat_setting_set(prev_key[i], prev_val[i]) < 0 ||
+            plat_setting_get(prev_key[i], back, (int)sizeof(back)) < 0 ||
+            strcmp(back, prev_val[i]) != 0) ok = 0;
+    }
+    return ok;
+}
+
 int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
 {
     if (strcmp(name, "canon_settings_list") == 0) {
@@ -199,68 +293,19 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
         const jfield *changes = json_get(args, "changes");
         if (json_get_bool(args, "dry_run", &dry, 0, 0, err) < 0) return -1;
         if (json_get_str(args, "policy", policy, sizeof(policy), 0, err) < 0) return -1;
+        /* Validate every change, values included, before the first write: a
+         * later parse error must not leave earlier changes applied. */
         if (changes && changes->type == JV_ARR) {
-            const char *p = changes->raw;
-            int n = changes->rawlen, i = 0;
-            while (i < n) {
-                if (p[i] == '{') {
-                    char key[32] = {0};
-                    int j = i, depth = 0, start = i, in_str = 0, fi;
-                    jobject change;
-                    mcp_err perr;
-                    for (; j < n; j++) {
-                        char c = p[j];
-                        if (in_str) {
-                            if (c == '\\' && j + 1 < n) { j++; continue; }
-                            if (c == '"') in_str = 0;
-                            continue;
-                        }
-                        if (c == '"') { in_str = 1; continue; }
-                        if (c == '{') depth++;
-                        else if (c == '}') {
-                            depth--;
-                            if (depth == 0) { j++; break; }
-                        }
-                    }
-                    if (depth != 0) {
-                        mcp_err_set(err, "INVALID_ARGUMENT", "batch change object is truncated", 0, "not_applied");
-                        return -1;
-                    }
-                    memset(&perr, 0, sizeof(perr));
-                    if (json_parse_object(p + start, j - start, &change, &perr) < 0) {
-                        mcp_err_set(err, "INVALID_ARGUMENT", "batch change is not a valid object", 0, "not_applied");
-                        return -1;
-                    }
-                    for (fi = 0; fi < change.n; fi++) {
-                        if (strcmp(change.f[fi].key, "key") != 0 && strcmp(change.f[fi].key, "value") != 0) {
-                            mcp_err_set(err, "INVALID_ARGUMENT", "unknown batch change field", 0, "not_applied");
-                            return -1;
-                        }
-                    }
-                    {
-                        const jfield *kf = json_get(&change, "key");
-                        if (!kf || kf->type != JV_STR) {
-                            mcp_err_set(err, "INVALID_ARGUMENT", "batch key is required", 0, "not_applied");
-                            return -1;
-                        }
-                        if (kf->slen >= (int)sizeof(key)) {
-                            mcp_err_set(err, "INVALID_ARGUMENT", "setting key does not fit", 0, "not_applied");
-                            return -1;
-                        }
-                    }
-                    if (json_get_str(&change, "key", key, sizeof(key), 1, err) < 0) return -1;
-                    {
-                        char scratch[48];
-                        if (setting_writable(key) != 1 || plat_setting_get(key, scratch, (int)sizeof(scratch)) < 0) {
-                            mcp_err_set(err, "UNSUPPORTED", "batch contains an unsupported setting", 0, "not_applied");
-                            return -1;
-                        }
-                    }
-                    i = j;
-                    continue;
+            int pos = 0, rc;
+            char key[BATCH_KEY], value[BATCH_VAL];
+            while ((rc = batch_next(changes->raw, changes->rawlen, &pos, key, value, err)) > 0) {
+                char scratch[BATCH_VAL];
+                if (setting_writable(key) != 1 || plat_setting_get(key, scratch, (int)sizeof(scratch)) < 0) {
+                    mcp_err_set(err, "UNSUPPORTED", "batch contains an unsupported setting", 0, "not_applied");
+                    return -1;
                 }
-                i++;
             }
+            if (rc < 0) return -1;
         }
         {
         char outcomes[700];
@@ -281,155 +326,65 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
         mcp_out_init(&oc, outcomes, (int)sizeof(outcomes));
         mcp_puts(&oc, "[");
         if (changes && changes->type == JV_ARR) {
-            const char *p = changes->raw;
-            int n = changes->rawlen, i = 0;
-            char prev_key[16][32];
-            char prev_val[16][48];
-            int prev_n = 0;
-            while (i < n) {
-                if (p[i] == '{') {
-                    char key[32] = {0};
-                    char value[48] = {0};
-                    char observed[48];
-                    int j = i, depth = 0, in_str = 0, fi;
-                    int start = i;
-                    jobject change;
-                    mcp_err perr;
-                    for (; j < n; j++) {
-                        char c = p[j];
-                        if (in_str) {
-                            if (c == '\\' && j + 1 < n) { j++; continue; }
-                            if (c == '"') in_str = 0;
-                            continue;
-                        }
-                        if (c == '"') { in_str = 1; continue; }
-                        if (c == '{') depth++;
-                        else if (c == '}') {
-                            depth--;
-                            if (depth == 0) { j++; break; }
-                        }
+            char prev_key[16][BATCH_KEY];
+            char prev_val[16][BATCH_VAL];
+            int prev_n = 0, pos = 0;
+            char key[BATCH_KEY], value[BATCH_VAL], observed[BATCH_VAL];
+            while (batch_next(changes->raw, changes->rawlen, &pos, key, value, err) > 0) {
+                if (!first) mcp_putc(&oc, ',');
+                first = 0;
+                mcp_puts(&oc, "{\"key\":");
+                mcp_put_json_str(&oc, key);
+                if (dry || stop) {
+                    mcp_puts(&oc, stop ? ",\"status\":\"skipped\"}" : ",\"status\":\"planned\"}");
+                } else if (!key[0] || plat_setting_get(key, observed, (int)sizeof(observed)) < 0) {
+                    failed = 1;
+                    refused = 1;
+                    strncpy(failed_key, key, sizeof(failed_key) - 1);
+                    mcp_puts(&oc, ",\"status\":\"unsupported\"}");
+                    if (strcmp(policy, "rollback_on_failure") == 0 && prev_n) {
+                        rolled = 1;
+                        if (!batch_rollback(prev_key, prev_val, prev_n)) rollback_ok = 0;
                     }
-                    if (depth != 0) {
-                        mcp_err_set(err, "INVALID_ARGUMENT", "batch change object is truncated", 0, "not_applied");
-                        return -1;
-                    }
-                    memset(&perr, 0, sizeof(perr));
-                    if (json_parse_object(p + start, j - start, &change, &perr) < 0) {
-                        mcp_err_set(err, "INVALID_ARGUMENT", "batch change is not a valid object", 0, "not_applied");
-                        return -1;
-                    }
-                    for (fi = 0; fi < change.n; fi++) {
-                        if (strcmp(change.f[fi].key, "key") != 0 && strcmp(change.f[fi].key, "value") != 0) {
-                            mcp_err_set(err, "INVALID_ARGUMENT", "unknown batch change field", 0, "not_applied");
-                            return -1;
-                        }
-                    }
-                    {
-                        const jfield *kf = json_get(&change, "key");
-                        if (!kf || kf->type != JV_STR) {
-                            mcp_err_set(err, "INVALID_ARGUMENT", "batch key is required", 0, "not_applied");
-                            return -1;
-                        }
-                        if (kf->slen >= (int)sizeof(key)) {
-                            mcp_err_set(err, "INVALID_ARGUMENT", "setting key does not fit", 0, "not_applied");
-                            return -1;
-                        }
-                    }
-                    if (json_get_str(&change, "key", key, sizeof(key), 1, err) < 0) return -1;
-                    {
-                        const jfield *vf = json_get(&change, "value");
-                        if (!vf) {
-                            mcp_err_set(err, "INVALID_ARGUMENT", "batch value is required", 0, "not_applied");
-                            return -1;
-                        }
-                        if (vf->type == JV_STR) {
-                            if (json_get_str(&change, "value", value, sizeof(value), 1, err) < 0) return -1;
-                        } else if (vf->type == JV_INT) {
-                            mcp_out vo;
-                            if (vf->i < -2147483648LL || vf->i > 2147483647LL) {
-                                mcp_err_set(err, "OUT_OF_RANGE", "setting value does not fit in 32 bits", 0, "not_applied");
-                                return -1;
-                            }
-                            mcp_out_init(&vo, value, (int)sizeof(value));
-                            mcp_put_i32(&vo, (int32_t)vf->i);
-                            if (vo.err) {
-                                mcp_err_set(err, "INVALID_ARGUMENT", "batch value does not fit", 0, "not_applied");
-                                return -1;
-                            }
-                        } else {
-                            mcp_err_set(err, "INVALID_ARGUMENT", "batch value must be string or integer", 0, "not_applied");
-                            return -1;
-                        }
-                    }
-                    if (!first) mcp_putc(&oc, ',');
-                    first = 0;
-                    mcp_puts(&oc, "{\"key\":");
-                    mcp_put_json_str(&oc, key);
-                    if (dry || stop) {
-                        mcp_puts(&oc, stop ? ",\"status\":\"skipped\"}" : ",\"status\":\"planned\"}");
-                    } else if (!key[0] || plat_setting_get(key, observed, (int)sizeof(observed)) < 0) {
+                    stop = 1;
+                } else {
+                    int pushed = 0;
+                    int src;
+                    if (prev_n < 16) {
+                        pushed = 1;
+                        strncpy(prev_key[prev_n], key, BATCH_KEY - 1);
+                        prev_key[prev_n][BATCH_KEY - 1] = 0;
+                        strncpy(prev_val[prev_n], observed, BATCH_VAL - 1);
+                        prev_val[prev_n][BATCH_VAL - 1] = 0;
+                        prev_n++;
+                    } else rollback_ok = 0;
+                    src = plat_setting_set(key, value);
+                    if (src < 0 ||
+                        plat_setting_get(key, observed, (int)sizeof(observed)) < 0 ||
+                        strcmp(observed, value) != 0) {
                         failed = 1;
-                        refused = 1;
                         strncpy(failed_key, key, sizeof(failed_key) - 1);
-                        mcp_puts(&oc, ",\"status\":\"unsupported\"}");
-                        if (strcmp(policy, "rollback_on_failure") == 0 && prev_n) {
-                            int rbi;
+                        if (src == MCP_SETTING_UNKNOWN) unknown = 1;
+                        if (src == MCP_SETTING_BUSY) busy = 1;
+                        /* A refused or busy write left this key unchanged. */
+                        if (src == -1 || src == MCP_SETTING_BUSY) {
+                            if (pushed) prev_n--;
+                            if (src == -1) refused = 1;
+                        } else touched = 1;
+                        mcp_puts(&oc, src == MCP_SETTING_UNKNOWN ? ",\"status\":\"unknown\"}" :
+                                      src == MCP_SETTING_BUSY ? ",\"status\":\"busy\"}" : ",\"status\":\"failed\"}");
+                        if (strcmp(policy, "rollback_on_failure") == 0) {
                             rolled = 1;
-                            for (rbi = 0; rbi < prev_n; rbi++) {
-                                char back[48];
-                                if (plat_setting_set(prev_key[rbi], prev_val[rbi]) < 0 ||
-                                    plat_setting_get(prev_key[rbi], back, (int)sizeof(back)) < 0 ||
-                                    strcmp(back, prev_val[rbi]) != 0) rollback_ok = 0;
-                            }
+                            if (!batch_rollback(prev_key, prev_val, prev_n)) rollback_ok = 0;
+                            stop = 1;
                         }
-                        stop = 1;
                     } else {
-                        int pushed = 0;
-                        if (prev_n < 16) {
-                            pushed = 1;
-                            strncpy(prev_key[prev_n], key, 31);
-                            prev_key[prev_n][31] = 0;
-                            strncpy(prev_val[prev_n], observed, 47);
-                            prev_val[prev_n][47] = 0;
-                            prev_n++;
-                        } else rollback_ok = 0;
-                        int src = plat_setting_set(key, value);
-                        if (src < 0 ||
-                            plat_setting_get(key, observed, (int)sizeof(observed)) < 0 ||
-                            strcmp(observed, value) != 0) {
-                            failed = 1;
-                            strncpy(failed_key, key, sizeof(failed_key) - 1);
-                            if (src == MCP_SETTING_UNKNOWN) unknown = 1;
-                            if (src == MCP_SETTING_BUSY) busy = 1;
-                            /* A refused or busy write left this key unchanged. */
-                            if (src == -1 || src == MCP_SETTING_BUSY) {
-                                if (pushed) prev_n--;
-                                if (src == -1) refused = 1;
-                            } else touched = 1;
-                            mcp_puts(&oc, src == MCP_SETTING_UNKNOWN ? ",\"status\":\"unknown\"}" :
-                                          src == MCP_SETTING_BUSY ? ",\"status\":\"busy\"}" : ",\"status\":\"failed\"}");
-                            if (strcmp(policy, "rollback_on_failure") == 0) {
-                                int rbi;
-                                rolled = 1;
-                                for (rbi = 0; rbi < prev_n; rbi++) {
-                                    char back[48];
-                                    if (plat_setting_set(prev_key[rbi], prev_val[rbi]) < 0 ||
-                                        plat_setting_get(prev_key[rbi], back, (int)sizeof(back)) < 0 ||
-                                        strcmp(back, prev_val[rbi]) != 0) rollback_ok = 0;
-                                }
-                                stop = 1;
-                            }
-                        } else {
-                            touched = 1;
-                            mcp_puts(&oc, ",\"status\":\"applied\",\"observed\":");
-                            mcp_put_json_str(&oc, observed);
-                            mcp_putc(&oc, '}');
-                        }
+                        touched = 1;
+                        mcp_puts(&oc, ",\"status\":\"applied\",\"observed\":");
+                        mcp_put_json_str(&oc, observed);
+                        mcp_putc(&oc, '}');
                     }
-                    i = j;
-                    continue;
                 }
-                i++;
             }
         }
         mcp_putc(&oc, ']');

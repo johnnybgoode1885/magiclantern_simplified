@@ -371,6 +371,7 @@ void mcp_shutdown(void)
     int i;
     mcp_stage_defer = 0;
     mcp_release_owned();
+    mcp_apply_powersave_permit();
     mcp_stage_gc();
     mcp_bulk_trim(1);
     for (i = 0; i < MCP_RAM_OBJS; i++) {
@@ -404,6 +405,7 @@ void mcp_expire_keepawake(void)
 
 void mcp_worker_housekeeping(void)
 {
+    mcp_apply_powersave_permit();
     mcp_bulk_service();
     mcp_expire_lease();
     if (mcp_video_max_s && mcp_recording_owned && plat_is_recording() &&
@@ -888,6 +890,7 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
             if (start >= 0) {
                 for (i = (uint32_t)start; i < (uint32_t)mcp_event_count && emitted < maxe; i++) {
                     int idx = (mcp_event_head + (int)i) % MCP_EVENTS;
+                    int mark = o.len;
                     if (emitted) mcp_putc(&o, ',');
                     mcp_puts(&o, "{\"seq\":");
                     mcp_put_u32(&o, mcp_events[idx].seq);
@@ -896,6 +899,12 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
                     mcp_puts(&o, ",\"text\":");
                     mcp_put_json_str(&o, mcp_events[idx].text);
                     mcp_putc(&o, '}');
+                    /* Leave room for the trailer; the host resumes from the cursor. */
+                    if (o.err || o.cap - o.len - 1 < 48) {
+                        o.len = mark;
+                        o.err = 0;
+                        break;
+                    }
                     next = mcp_events[idx].seq;
                     emitted++;
                 }
@@ -904,13 +913,13 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
             mcp_put_u32(&o, next);
             mcp_puts(&o, ",\"overflow\":");
             mcp_puts(&o, gap ? "true" : "false");
-            if (gap) mcp_event_overflow = 0;
         }
         mcp_putc(&o, '}');
         if (o.err || write_frame(out, out_cap, out_len, MCP_ST_COMPLETE, (uint32_t)o.len, 0, o.buf, (uint32_t)o.len) < 0) {
             *rc = PTP_RC_ERROR;
             return -1;
         }
+        mcp_event_overflow = 0;
         return 0;
     }
     if (sub == MCP_SUB_CANCEL) {
