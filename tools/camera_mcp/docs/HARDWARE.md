@@ -35,6 +35,11 @@ DELETE, MAINT and RAM; pick the value shown:
 - destructive (DELETE): H03, H11, H13
 - debug-ram (RAM): H09
 
+An MCP session that stays idle for 60 s, including one that simply ended,
+relocks writes until `MCP USB writes` is selected again. Set it right before
+each privileged run. Builds before this note kept showing the old value after
+the relock.
+
 Every profile 2+ call and every overwrite also needs `MCP confirm next` armed
 by hand on the camera. The runner prints "Arm 'MCP confirm next'…" before each
 such call; arm it, press Enter, then answer the approval prompt. One arm covers
