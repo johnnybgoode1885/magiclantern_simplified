@@ -55,7 +55,8 @@ Each gate restores what it changes:
 
 - H03 creates and then removes `/MCPGATE/<run>` on the chosen volume.
 - H04 restores every Canon setting it changes.
-- H11 changes `card.test` and writes a state file. Check the persisted value
+- H11 changes `card.test`, restores `module.autoload` after the restart-required
+  check, and writes a state file. Check the persisted `card.test` value
   after a reboot with `--h11-verify --h11-state FILE`.
 
 A gate reports `pass`, `fail`, `blocked` (an advertised prerequisite is
