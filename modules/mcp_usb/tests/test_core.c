@@ -3299,6 +3299,28 @@ done:
     if (plat_fs_exists("B:/MCPSTG/QR")) plat_fs_remove("B:/MCPSTG/QR");
 }
 
+/* Batch rollback must undo changes newest first: a key changed twice ends at
+ * its value from before the batch. */
+static void test_svcrev_batch_rollback_order(void)
+{
+    char json[4096];
+    char iso[16];
+    int tick, value = -1;
+    for (tick = 0; tick < 1001; tick++) plat_now_ms();
+    expect(plat_setting_set("iso", "160") == 0, "svcrev: iso starts at 160");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":9101,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set_many\",\"arguments\":{\"policy\":\"rollback_on_failure\",\"changes\":[{\"key\":\"iso\",\"value\":\"200\"},{\"key\":\"iso\",\"value\":\"400\"},{\"key\":\"iso\",\"value\":\"7\"}]},\"_mcp\":{\"op_id\":\"svcrev-rb1\"}}}", json, sizeof(json));
+    expect(strstr(json, "\"rolled_back\":true") != NULL, "svcrev: a repeated-key batch reports its rollback");
+    iso[0] = 0;
+    plat_setting_get("iso", iso, sizeof(iso));
+    expect(strcmp(iso, "160") == 0, "svcrev: rollback restores the value from before the batch, not an intermediate one");
+    for (tick = 0; tick < 1001; tick++) plat_now_ms();
+    expect(plat_ml_setting_set("module.console", 0) == 0, "svcrev: module.console starts at 0");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":9102,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_settings_set_many\",\"arguments\":{\"changes\":[{\"key\":\"module.console\",\"value\":1},{\"key\":\"module.console\",\"value\":0},{\"key\":\"no.such\",\"value\":1}]},\"_mcp\":{\"op_id\":\"svcrev-rb2\"}}}", json, sizeof(json));
+    expect(strstr(json, "\"rolled_back\":true") != NULL, "svcrev: a repeated-key ML batch reports its rollback");
+    expect(plat_ml_setting_get("module.console", &value) == 0 && value == 0,
+           "svcrev: ML rollback restores the value from before the batch");
+}
+
 int main(void)
 {
     test_grant_provisioning();
@@ -3359,6 +3381,7 @@ int main(void)
     test_soak_no_growth();
     test_weak_etag();
     test_every_tool_dispatches();
+    test_svcrev_batch_rollback_order();
     mcp_shutdown();
     expect(plat_host_live_allocs() == 0, "unload frees every module allocation");
     if (fails) {
