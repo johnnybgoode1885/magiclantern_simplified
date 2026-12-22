@@ -290,6 +290,12 @@ void canon_ui_clear_rect(int x, int y, int w, int h)
         memset(text_cov + BMP_HDMI_OFFSET + BM(x0, py), 0, (size_t)(x1 - x0));
 }
 
+void canon_ui_clear_all(void)
+{
+    if (text_cov)
+        memset(text_cov, 0, BMP_VRAM_SIZE);
+}
+
 /* Runs after refresh_yuv_from_rgb() has converted the indexed buffer.
  * Only pixels with coverage below 128 need work: at 128 and above the
  * glyph colour is already in the indexed buffer, or something drawn later
@@ -337,6 +343,7 @@ int canon_ui_draw_char(int pixel_height, int x, int y, int ch, int fg, int bg, i
 }
 void canon_ui_clear_pixel(int x, int y) { (void)x; (void)y; }
 void canon_ui_clear_rect(int x, int y, int w, int h) { (void)x; (void)y; (void)w; (void)h; }
+void canon_ui_clear_all(void) {}
 void canon_ui_blend_argb(uint32_t *rgb, const uint8_t *indexed, const uint32_t *lut) { (void)rgb; (void)indexed; (void)lut; }
 
 #endif

@@ -57,10 +57,18 @@
 #define MENU_HELP_Y_POS_2 458
 #define MENU_WARNING_Y_POS (menu_lv_transparent_mode ? 425 : 458)
 
+#ifdef CONFIG_5D4
+#define MENU_BG_COLOR_HEADER_FOOTER COLOR_BLACK
+#else
 #define MENU_BG_COLOR_HEADER_FOOTER 42
+#endif
 
 extern int bmp_color_scheme;
+#ifdef CONFIG_5D4
+#define MENU_BAR_COLOR COLOR_ORANGE
+#else
 #define MENU_BAR_COLOR (bmp_color_scheme ? COLOR_LIGHT_BLUE : COLOR_BLUE)
+#endif
 
 #ifdef CONFIG_MENU_ICONS
 #define SUBMENU_OFFSET 48
@@ -2109,6 +2117,7 @@ static void FAST selection_bar_backend(int c, int black, int x0, int y0, int w, 
                 P(x,y) = c;
         }
     }
+#ifndef CONFIG_5D4
     // use a shadow for better readability, especially for gray text
     for (int y = y0; y < y0 + h; y++)
     {
@@ -2127,6 +2136,7 @@ static void FAST selection_bar_backend(int c, int black, int x0, int y0, int w, 
             }
         }
     }
+#endif
 }
 
 #ifdef CONFIG_MENU_DIM_HACKS
@@ -2945,8 +2955,13 @@ skip_name:
     // selection bar
     if (entry->selected)
     {
+#ifdef CONFIG_5D4
+        int color_left = COLOR_ORANGE;
+        int color_right = COLOR_ORANGE;
+#else
         int color_left = 45;
         int color_right = MENU_BAR_COLOR;
+#endif
         if (junkie_mode && !in_submenu) color_left = color_right = COLOR_BLACK;
         if (customize_mode) { color_left = color_right = get_customize_color(); }
 
@@ -4106,8 +4121,13 @@ void menus_display(
         num_tabs++;
     }
     
+#ifdef CONFIG_5D4
+    int x = orig_x + 2;
+    int icon_spacing = 716 / num_tabs;
+#else
     int x = orig_x + junkie_mode ? 2 : 150;
     int icon_spacing = junkie_mode ? 716 / num_tabs : (720 - 150) / num_tabs;
+#endif
     
     int bgs = COLOR_BLACK;
     int bgu = MENU_BG_COLOR_HEADER_FOOTER;
@@ -4118,6 +4138,9 @@ void menus_display(
 
     bmp_fill(bgu, orig_x, y, 720, 42);
     //~ bmp_fill(fgu, orig_x, y+42, 720, 2);
+#ifdef CONFIG_5D4
+    bmp_fill(COLOR_RED, orig_x, y + 40, 720, 2);
+#endif
     
     for( ; menu ; menu = menu->next )
     {
@@ -4130,6 +4153,24 @@ void menus_display(
         
         if (!menu_lv_transparent_mode)
         {
+#ifdef CONFIG_5D4
+            int tab_fg = menu->selected ? COLOR_WHITE : COLOR_GRAY(70);
+            int tab_bg = menu->selected ? COLOR_RED : COLOR_BLACK;
+            bmp_fill(tab_bg, x, y + 2, icon_spacing - 2, 36);
+            int fnt = FONT(FONT_MED_LARGE, tab_fg, tab_bg);
+            int tw = bmp_string_width(fnt, menu->name);
+            int tx = x + MAX(2, (icon_spacing - 2 - tw) / 2);
+            if (tw > icon_spacing - 6)
+            {
+                fnt = FONT(FONT_MED, tab_fg, tab_bg);
+                tw = bmp_string_width(fnt, menu->name);
+                tx = x + MAX(2, (icon_spacing - 2 - tw) / 2);
+            }
+            bmp_printf(fnt, tx, y + 8, "%s", menu->name);
+            (void)fg;
+            (void)bg;
+            x += icon_spacing;
+#else
             if (menu->selected)
                 bmp_fill(bg, x-1, y+2, icon_spacing+3, 38);
 
@@ -4180,6 +4221,7 @@ void menus_display(
                 draw_line(x2-1, y+2, x2-1, y+2, bgu);
             }
             x += icon_spacing;
+#endif
         }
         
         if (submenu) continue;
