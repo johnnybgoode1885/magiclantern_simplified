@@ -266,7 +266,9 @@ void refresh_yuv_from_rgb(void)
         DryosDebugMsg(0, 15, "rgb_vram_info/bitmap_data was NULL, can't refresh OSD");
         return;
     }
+#ifdef CONFIG_5D4
     uint32_t *rgb_base = rgb_data;
+#endif
 
     // Convert only whole frames.
 #ifndef CONFIG_5D4
