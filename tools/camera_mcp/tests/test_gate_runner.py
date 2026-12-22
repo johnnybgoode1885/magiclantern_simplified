@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -95,6 +96,23 @@ class GateRunnerFakeTests(unittest.TestCase):
             gate_runner.gate_h04(busy)
         self.assertEqual(busy.value, "4k-25-mjpeg")
         self.assertEqual(busy.sets.count("4k-25-mjpeg"), 3)
+
+    def test_movie_check_changes_only_movie_format_and_restores(self):
+        env = dict(os.environ, CAMERA_MCP_APPROVE="1", CAMERA_MCP_TEST="1")
+        with tempfile.TemporaryDirectory() as tmp:
+            env["CAMERA_MCP_ARTIFACTS"] = tmp
+            s = gate_runner.Session("fake", None, "control", env)
+            try:
+                photo = gate_runner.movie_check(s, "fhd-25-all-i").result("fake")
+                self.assertEqual(photo["result"], "fake-fail")
+                s.tool("camera_mode_set", {"mode": "video"})
+                iso = gate_runner.canon_get(s, "iso")
+                gate = gate_runner.movie_check(s, "fhd-25-all-i").result("fake")
+                self.assertEqual(gate["result"], "fake-pass", gate)
+                self.assertEqual(gate["metrics"]["restored"], gate["metrics"]["original"])
+                self.assertEqual(gate_runner.canon_get(s, "iso"), iso)
+            finally:
+                s.close()
 
     def test_usb_requires_path(self):
         proc = subprocess.run([sys.executable, str(ROOT / "gate_runner.py"), "--backend", "usb"],

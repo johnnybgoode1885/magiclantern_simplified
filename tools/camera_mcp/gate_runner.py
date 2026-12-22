@@ -12,6 +12,7 @@ the first H11 phase. "manual" lists operator checks a gate still needs.
 
   python3 tools/camera_mcp/gate_runner.py --backend usb --path BUS:ADDR --gates H10,H14 --json OUT
   python3 tools/camera_mcp/gate_runner.py --backend fake --gates all
+  python3 tools/camera_mcp/gate_runner.py --backend usb --path BUS:ADDR --movie-format fhd-25-all-i --json OUT
 """
 from __future__ import annotations
 
@@ -846,6 +847,36 @@ def gate_h15(s: Session, backend: str, volume: str, seconds: float, calls: int, 
     return g
 
 
+def movie_check(s: Session, target: str) -> Gate:
+    """Change only movie_format to target, read it back and restore it."""
+    g = Gate("MOVIE")
+    ok, body, err = s.tool("camera_mode_get", {})
+    if not g.check("camera in movie mode", ok and (body or {}).get("mode") == "video", body if ok else err):
+        return g
+    original = canon_get(s, "movie_format")
+    g.metrics["original"] = original
+    if not g.check("movie_format readable and listed", original is not None and not original.startswith("raw:"),
+                   original):
+        return g
+    try:
+        ok, body, err = s.tool("canon_settings_set", {"key": "movie_format", "value": target})
+        g.check(f"set {target} confirmed", ok and (body or {}).get("confirmation") == "confirmed",
+                body if ok else err)
+        g.check(f"reads back {target}", canon_get(s, "movie_format") == target, canon_get(s, "movie_format"))
+    finally:
+        for _ in range(5):
+            if canon_get(s, "movie_format") == original:
+                break
+            ok, _, err = s.tool("canon_settings_set", {"key": "movie_format", "value": original})
+            if ok or code(err) not in ("BUSY", "OUTCOME_UNKNOWN"):
+                break
+            time.sleep(1)
+    restored = canon_get(s, "movie_format")
+    g.metrics["restored"] = restored
+    g.check(f"restored {original}", restored == original, restored)
+    return g
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--backend", choices=["usb", "fake"], default="usb")
@@ -860,6 +891,7 @@ def main() -> int:
     ap.add_argument("--soak-capture", type=int, default=0, help="photo_capture every N soak calls (0 = off)")
     ap.add_argument("--h11-state", type=Path, default=None)
     ap.add_argument("--h11-verify", action="store_true")
+    ap.add_argument("--movie-format", default=None, help="only change movie_format to this value and restore it")
     a = ap.parse_args()
     gates = list(GATES) if a.gates == "all" else [x.strip().upper() for x in a.gates.split(",") if x.strip()]
     unknown = [x for x in gates if x not in GATES]
@@ -878,6 +910,8 @@ def main() -> int:
         a.h11_state = Path(tempfile.gettempdir()) / "mcp-h11-state.json"
     if a.backend == "usb" and "H15" in gates and a.soak_capture:
         PROFILE["H15"] = "control"
+    if a.movie_format:
+        gates = []
     run = time.strftime("G%H%M%S")
     report = {"generated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "backend": a.backend,
               "path": a.path, "volume": a.volume, "gates": {},
@@ -907,6 +941,12 @@ def main() -> int:
                 report["gates"][gid] = g.result(a.backend)
             except Exception as exc:  # noqa: BLE001 - report every gate
                 report["gates"][gid] = {"result": "error", "error": f"{type(exc).__name__}: {exc}"}
+        if a.movie_format:
+            s = Session(a.backend, a.path, "control", env)
+            try:
+                report["gates"]["MOVIE"] = movie_check(s, a.movie_format).result(a.backend)
+            finally:
+                s.close()
     finally:
         if tmpstore:
             subprocess.run(["rm", "-rf", tmpstore], check=False)
