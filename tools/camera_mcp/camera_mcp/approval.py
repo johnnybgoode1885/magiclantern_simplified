@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import select
+import termios
 
 PROFILES = {
     "read-only": 0,
@@ -47,6 +48,12 @@ def approve(tool: str, arguments: dict, profile: str, risk_profile: int, context
         try:
             # Text mode "r+" needs a seekable file; a terminal is not one.
             with open("/dev/tty", "w", encoding="utf-8") as out, open("/dev/tty", encoding="utf-8") as tty:
+                # Drop typeahead: a key pressed before this prompt (say a second
+                # "y" for the previous one) must not approve an unseen call.
+                try:
+                    termios.tcflush(tty.fileno(), termios.TCIFLUSH)
+                except (termios.error, OSError):
+                    pass
                 ctx = context or {}
                 out.write(
                     f"Approve {tool} profile={profile} risk={risk_profile} "

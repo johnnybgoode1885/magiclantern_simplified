@@ -73,6 +73,37 @@ class RegressionTests(unittest.TestCase):
         self.assertEqual(s._bulk_chunk(), 4096)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "needs a Linux pty")
+    def test_terminal_approval_ignores_typeahead(self):
+        import pty
+        gate_r, gate_w = os.pipe()
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.close(gate_w)
+            sys.path.insert(0, str(ROOT))
+            from camera_mcp.approval import approve
+            os.read(gate_r, 1)
+            ok = approve("fs_delete", {"volume": "sd", "path": "/X"}, "destructive", 2, {}, "usb")
+            os.write(1, b"RESULT=%d\n" % ok)
+            os._exit(0)
+        os.close(gate_r)
+        buf = b""
+        try:
+            os.write(fd, b"y\n")  # typed before the prompt exists
+            os.write(gate_w, b"x")
+            while b"[y/N]" not in buf and b"RESULT=" not in buf:
+                buf += os.read(fd, 1024)
+            if b"[y/N]" in buf:
+                os.write(fd, b"n\n")
+            while b"RESULT=" not in buf or not buf.endswith(b"\n"):
+                buf += os.read(fd, 1024)
+        except OSError:
+            pass
+        os.close(gate_w)
+        os.waitpid(pid, 0)
+        os.close(fd)
+        self.assertIn(b"RESULT=0", buf)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "needs a Linux pty")
     def test_terminal_approval_prompts_and_reads_answer(self):
         yes = approve_on_pty(b"y")
         self.assertIn("Approve canon_settings_set", yes)
