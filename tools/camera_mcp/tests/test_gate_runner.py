@@ -69,6 +69,22 @@ class GateRunnerFakeTests(unittest.TestCase):
         self.assertFalse(gate_runner.movie_ready(Stub("photo", "on"))[0])
         self.assertFalse(gate_runner.movie_ready(Stub("video", "off"))[0])
 
+    def test_h04_skips_movie_format_in_stills_live_view(self):
+        class Stub:
+            def tool(self, name, args):
+                if name == "canon_settings_list":
+                    return True, {"settings": [{"key": "movie_format", "writable": True}]}, None
+                if name == "camera_state":
+                    return True, {"mode": "photo", "liveview": "on"}, None
+                if name == "canon_settings_get":
+                    vals = [{"value": "4k-25-mjpeg"}] if args["keys"] == ["movie_format"] else []
+                    return True, {"values": vals, "revision": 1}, None
+                return False, None, {"code": "UNSUPPORTED"}
+
+        gate = gate_runner.gate_h04(Stub()).result("usb")
+        self.assertNotIn("movie_format", gate["metrics"]["writable"])
+        self.assertTrue(any("movie_format" in x for x in gate["metrics"]["skipped"]))
+
     def test_h04_movie_format_raw_skip_and_busy_restore(self):
         class Stub:
             def __init__(self, value, busy):
