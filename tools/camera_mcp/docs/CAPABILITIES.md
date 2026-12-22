@@ -13,7 +13,7 @@ ISO/AE Canon units are `raw_iso` / `raw_ae` until a verified conversion exists. 
 | Tool schemas | implemented | 120 tools; generated `protocol/tools.schema.json` |
 | Filesystem CRUD (ordinary files) | host tested | journaled overwrite; protected paths refused; weak etag from size/mtime/ends |
 | Canon setting get/set (allowlisted) | host tested | picture style read-only; clock read-only |
-| Movie format (`movie_format`) | host tested; QEMU path tested with a modelled MPU reply | e.g. `fhd-25-all-i`; MOV 4K MJPEG and FHD ALL-I/IPB in the current video system, from a listed format only; 24.00p only from 24.00p; stills mode with Live View off or movie mode with Live View (stills Live View refused); `BUSY` while an earlier change is undelivered; persistent Canon property; H07 unrun |
+| Movie format (`movie_format`) | host tested; QEMU path tested with a modelled MPU reply; hardware: 4K 25 MJPEG ↔ FHD 25 ALL-I set, read back and restored in stills mode with Live View off (other pairs, movie mode and NTSC unrun) | e.g. `fhd-25-all-i`; MOV 4K MJPEG and FHD ALL-I/IPB in the current video system, from a listed format only; 24.00p only from 24.00p; stills mode with Live View off or movie mode with Live View (stills Live View refused); `BUSY` while an earlier change is undelivered; persistent Canon property; H07 unrun |
 | Photo / burst / bracket / focus stack | host tested | under-confirmed shutter → `partial`; `job_cancel` cannot rewrite finished jobs |
 | Video start/stop / max duration | host tested | clip path kept after auto-stop |
 | Live View enable/disable/frame/stream | host tested | full-frame heap blob up to 2 MiB when geometry exceeds 64 KiB stage |
