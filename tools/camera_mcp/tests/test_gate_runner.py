@@ -44,6 +44,8 @@ class GateRunnerFakeTests(unittest.TestCase):
         self.assertFalse(any("wrong-key" in s for s in steps))
         self.assertTrue(report["gates"]["H14"]["notes"])
         self.assertIn("reboot readback not exercised on fake", report["gates"]["H11"]["notes"])
+        h11 = [s["step"] for s in report["gates"]["H11"]["steps"]]
+        self.assertIn("module.autoload restored", h11)
 
     def test_gates_list_operator_checks(self):
         _, report = self.run_gates("--gates", "H04,H06,H15")

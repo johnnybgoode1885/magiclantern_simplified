@@ -755,8 +755,15 @@ def gate_h11(s: Session, backend: str, state_file: Path | None, verify: bool) ->
     ok, body, err = s.tool("ml_settings_set", {"key": H11_KEY, "value": new, "persist": True})
     g.check(f"{H11_KEY} set {original}->{new} persist", ok and (body or {}).get("value") == new, body or err)
     g.check("restart_required accurate", (body or {}).get("restart_required") is False, body)
-    ok, body, err = s.tool("ml_settings_set", {"key": "module.autoload", "value": 0})
+    ok, auto_body, err = s.tool("ml_settings_get", {"keys": ["module.autoload"]})
+    auto_orig = ((auto_body or {}).get("values") or [{}])[0].get("value")
+    if not g.check("module.autoload readable", ok and auto_orig is not None, auto_body or err):
+        return g
+    auto_probe = 0 if auto_orig else 1
+    ok, body, err = s.tool("ml_settings_set", {"key": "module.autoload", "value": auto_probe})
     g.check("module.autoload flags restart_required", ok and (body or {}).get("restart_required") is True, body or err)
+    ok, body, err = s.tool("ml_settings_set", {"key": "module.autoload", "value": auto_orig, "persist": True})
+    g.check("module.autoload restored", ok and (body or {}).get("value") == auto_orig, body or err)
     ok, body, err = s.tool("ml_settings_save", {})
     g.check("save succeeded without durability claim", ok and (body or {}).get("durable") is False, body or err)
     ok, body, err = s.tool("ml_settings_set", {"key": "mcp.writes", "value": 1})
