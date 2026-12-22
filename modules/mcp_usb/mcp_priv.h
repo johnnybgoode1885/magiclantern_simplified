@@ -196,6 +196,10 @@ void mcp_liveview_drop_frames(void);
 #ifdef MCP_HOST
 extern int mcp_host_failpoint;
 extern int mcp_host_fail_skip;
+/* Host only: plat_delay_ms sleeps this many ms short, like a coarse RTOS tick. */
+extern int mcp_host_delay_short;
+/* Host only: report the shutter counter as not observed. */
+extern int mcp_host_no_shutter_count;
 /* Host only: run bulk file I/O through the camera's queued worker path. */
 extern int mcp_host_defer_bulk;
 void plat_host_publish_clip(const char *logical);
@@ -277,6 +281,8 @@ void plat_state(char *conn, char *mode, char *lv, char *activity, char *power,
 int plat_is_recording(void);
 int plat_lv_on(void);
 int plat_lv_geometry(int *w, int *h, int *pitch, char *fmt, int fcap);
+/* Why no Live View frame can be mapped now, or NULL when one should be. */
+const char *plat_lv_unmapped_reason(void);
 int plat_battery_bars(int *bars);
 int plat_battery_percent(int *pct);
 int plat_efic_temp(int *raw);
@@ -349,6 +355,8 @@ int plat_mode_get(char *photo_video, int pvc, char *exposure, int exc, char *sel
 int plat_mode_set(const char *mode);
 int plat_exposure_set(const char *mode);
 int plat_photo_capture(int autofocus, char *file_out, int fcap);
+/* Which step of the last plat_photo_capture left no file; empty when one was found. */
+const char *plat_capture_diag(void);
 void plat_delay_ms(int ms);
 int plat_video_start(void);
 int plat_video_stop(void);

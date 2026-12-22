@@ -39,7 +39,8 @@ static int fill_lv_handle(mcp_handle *handle, int *len, int *w, int *h,
     }
     if (plat_lv_frame(mcp_handle_bytes(handle), (int)mcp_handle_cap(handle),
                       len, w, h, fmt, fcap, truncated, pitch) < 0) {
-        mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "Live View frame is not mapped", 1, "not_applied");
+        const char *why = plat_lv_unmapped_reason();
+        mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", why ? why : "Live View frame is not mapped", 1, "not_applied");
         return -1;
     }
     if (*len < 0) *len = 0;
@@ -124,7 +125,8 @@ int mcp_svc_liveview(const char *name, const jobject *args, mcp_out *r, mcp_err 
         mcp_puts(r, ",\"packing\":");
         if (mapped && strcmp(fmt, "yuv") == 0) mcp_puts(r, "\"yuv422\""); else mcp_puts(r, "null");
         mcp_puts(r, ",\"reason\":");
-        if (!mapped && plat_lv_on()) mcp_put_json_str(r, "Live View is on but the viewfinder buffer is not mapped");
+        if (!mapped && plat_lv_unmapped_reason()) mcp_put_json_str(r, plat_lv_unmapped_reason());
+        else if (!mapped && plat_lv_on()) mcp_put_json_str(r, "Live View is on but the viewfinder buffer is not mapped");
         else if (!mapped) mcp_put_json_str(r, "Live View buffer is not mapped");
         else mcp_put_json_str(r, "frame age is not observed");
         mcp_putc(r, '}');
@@ -355,6 +357,7 @@ int mcp_svc_liveview(const char *name, const jobject *args, mcp_out *r, mcp_err 
                 if (elapsed < 0) elapsed = 0;
                 if (elapsed < stream_interval_ms) {
                     int need = stream_interval_ms - elapsed;
+                    int covered = 0;
                     if (have_timeout > 0 && timeout_ms > 0) {
                         int wait = need;
                         if ((uint32_t)wait > timeout_ms) wait = (int)timeout_ms;
@@ -363,11 +366,13 @@ int mcp_svc_liveview(const char *name, const jobject *args, mcp_out *r, mcp_err 
                             plat_delay_ms(wait);
                             waited_ms = (uint32_t)wait;
                         }
+                        /* The RTOS sleep can end a tick early; a full wait counts as elapsed. */
+                        covered = wait >= need;
                         now = plat_now_ms();
                         elapsed = now - stream_last_ms;
                         if (elapsed < 0) elapsed = 0;
                     }
-                    if (elapsed < stream_interval_ms) {
+                    if (elapsed < stream_interval_ms && !covered) {
                         mcp_write_ok_prefix(r);
                         mcp_puts(r, "{\"sequence\":");
                         mcp_put_u32(r, mcp_stream_seq);
