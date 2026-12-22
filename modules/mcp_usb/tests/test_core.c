@@ -3360,6 +3360,7 @@ int main(void)
     test_weak_etag();
     test_every_tool_dispatches();
     mcp_shutdown();
+    expect(plat_host_live_allocs() == 0, "unload frees every module allocation");
     if (fails) {
         fprintf(stderr, "%d failures\n", fails);
         return 1;

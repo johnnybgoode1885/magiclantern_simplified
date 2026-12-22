@@ -9,7 +9,7 @@ CFLAGS = -std=gnu99 -O1 -g -Wall -Wextra -Werror -DMCP_HOST -I..
 ifeq ($(SANITIZE),1)
 CC = clang
 CFLAGS += -fsanitize=address,undefined -fno-omit-frame-pointer
-else ifneq ($(wildcard /usr/lib64/libasan.so.8.0.0),)
+else ifneq ($(and $(wildcard /usr/lib64/libasan.so.* /usr/lib/*-linux-gnu/libasan.so.*),$(wildcard /usr/lib64/libubsan.so.* /usr/lib/*-linux-gnu/libubsan.so.*)),)
 CFLAGS += -fsanitize=address,undefined
 endif
 
