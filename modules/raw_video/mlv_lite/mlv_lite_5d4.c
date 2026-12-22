@@ -378,6 +378,25 @@ static int header_bytes(void)
     return header_blocks_bytes() + header_pad_bytes();
 }
 
+#include "fhd_lj_decisions.h"
+
+/* Replace the partial last block only. If repair itself fails, keep the
+ * last complete boundary and leave the take in its failed state. */
+static void cover_torn_block(FILE *file, uint64_t *position, uint32_t torn)
+{
+    if (!torn) return;
+    int64_t offset = (int64_t)*position;
+    int64_t seek = FIO_SeekSkipFile(file, offset, SEEK_SET);
+    uint32_t cover = lj_torn_block_size(torn, offset, seek);
+    if (!cover) return;
+    mlv_hdr_t nul = {0};
+    _Static_assert(sizeof(nul) == LJ_NULL_HEADER_BYTES, "MLV NULL header size");
+    set_type(&nul, "NULL");
+    nul.blockSize = cover;
+    int written = FIO_WriteFile(file, &nul, sizeof(nul));
+    *position += lj_torn_written(cover, written);
+}
+
 /* The frame's VIDF header occupies the 32 bytes before the DMA target,
  * which the allocation reserves, so header and pixels go out in one write. */
 static int write_frame(FILE *file, const struct frame *frame, uint32_t number,
@@ -395,14 +414,18 @@ static int write_frame(FILE *file, const struct frame *frame, uint32_t number,
     vidf->frameNumber = number;
     int size = OUT_BLOCK;
     uint64_t started = get_us_clock();
-    int ok = FIO_WriteFile(file, vidf, size) == size;
+    int wrote = FIO_WriteFile(file, vidf, size);
     uint32_t elapsed = (uint32_t)(get_us_clock() - started);
     if (timing_count < TIMING_MAX)
         timings[timing_count++] = (struct timing){
             .tick_ms = vidf->timestamp / 1000, .write_us = elapsed, .copy_us = copy_us,
             .pending = (uint16_t)MIN(MAX(pending, 0), 0xffff), .live = (uint16_t)live };
-    if (!ok)
+    if (wrote != size)
+    {
+        if (wrote > 0 && wrote < size)
+            cover_torn_block(file, written, (uint32_t)wrote);
         return 0;
+    }
     write_bytes += size;
     write_us_total += elapsed;
     write_us_max = MAX(write_us_max, elapsed);
@@ -552,17 +575,25 @@ static void close_chunk(struct output *out)
         NotifyBox(4000, "RAW: header rewrite failed, clip may not open");
     }
     FIO_CloseFile(out->file);
-    if (!out->frames && !out->audio_frames)
-        FIO_RemoveFile(out->name);
+    if (!out->frames && !out->audio_frames && FIO_RemoveFile(out->name) != 0)
+    {
+        out->ok = 0;
+        NotifyBox(4000, "RAW: could not remove empty clip piece");
+    }
     out->file = 0;
 }
 
 /* fileCount is byte 26 of a packed MLVI header. Every piece gets the same total. */
 _Static_assert(offsetof(mlv_file_hdr_t, fileCount) == 26, "MLVI fileCount moved");
-/* Returns 1 only if every piece took its total. */
+_Static_assert(offsetof(mlv_file_hdr_t, fileFlags) == 28, "MLVI fileFlags moved");
+/* A new split can fail before it contains a frame. Carry the terminal
+ * flags back to retained pieces when writing the final count. */
 static int patch_file_counts(const struct output *out, int count)
 {
-    uint16_t total = (uint16_t)count;
+    struct __attribute__((packed)) {
+        uint16_t count;
+        uint32_t flags;
+    } final = { (uint16_t)count, (uint32_t)mlv_stop_flags };
     int ok = 1;
     for (int c = 0; c < count; c++)
     {
@@ -575,7 +606,7 @@ static int patch_file_counts(const struct output *out, int count)
             continue;
         }
         if (FIO_SeekSkipFile(f, 26, SEEK_SET) != 26 ||
-            FIO_WriteFile(f, &total, sizeof(total)) != (int)sizeof(total))
+            FIO_WriteFile(f, &final, sizeof(final)) != (int)sizeof(final))
             ok = 0;
         FIO_CloseFile(f);
     }
@@ -583,12 +614,14 @@ static int patch_file_counts(const struct output *out, int count)
 }
 
 /* Final close for both uncompressed writers. An empty trailing piece is
- * removed by close_chunk. Single-file headers already contain the total. */
+ * removed by close_chunk. A failed rollover can leave one retained piece. */
 static void finish_uncompressed(struct output *out, int *failures)
 {
     int count = out->chunk + !!out->frames;
+    if (!out->ok) mlv_stop_flags |= 8;
     close_chunk(out);
-    if (count > 1 && !patch_file_counts(out, count))
+    if (!out->ok) mlv_stop_flags |= 8;
+    if (count > 0 && (count > 1 || !out->ok) && !patch_file_counts(out, count))
     {
         out->ok = 0;
         NotifyBox(4000, "RAW: clip count not written to every piece");
@@ -822,7 +855,7 @@ static void record_session(void)
 
     /* Allocate after Canon starts recording: large standby allocations
      * delayed Canon's own recording start in earlier tests. */
-    while (RECORDING_H264_STARTED && raw4k_enabled)
+    while (RECORDING_H264_STARTED && raw4k_enabled && out.ok)
     {
         clip_poll();
         /* Fill the pool quickly at the start so early frames are not missed. */
@@ -891,10 +924,13 @@ static void record_session(void)
                         total_written += before;
                 }
                 else
+                {
                     failures++;
+                    out.ok = 0;
+                }
                 raw_5d4_rec_release(frame.index);
                 /* A write takes a while: keep growing the pool. */
-                if (free_bytes > RESERVE_BYTES + (uint64_t)(allocation_count + 1) * OUT_BYTES + CARD_USED)
+                if (out.ok && free_bytes > RESERVE_BYTES + (uint64_t)(allocation_count + 1) * OUT_BYTES + CARD_USED)
                     allocate_one();
             }
             else if (held_count < MAX_BUFFERS)
@@ -1541,28 +1577,35 @@ static int fhd_write_run(struct output *out, int n, uint32_t number, uint32_t fi
     }
     void *start = (void *)(fhd_ring.addr[fhd_ring_peek(&fhd_ring, 0)] - FHD_SLOT_PAD);
     uint64_t started = get_us_clock();
-    int ok = FIO_WriteFile(out->file, start, bytes) == (int)bytes;
+    int wrote = FIO_WriteFile(out->file, start, bytes);
     uint32_t elapsed = (uint32_t)(get_us_clock() - started);
     for (int k = 0; k < n && timing_count < TIMING_MAX; k++)
         timings[timing_count++] = (struct timing){
             .tick_ms = (fhd_ring.tick[fhd_ring_peek(&fhd_ring, k)] - first_tick) / 1000,
             .write_us = elapsed / n, .copy_us = n,
             .pending = (uint16_t)MIN(MAX(pending - k, 0), 0xffff), .live = (uint16_t)live };
-    if (!ok)
+    int complete = n;
+    if (wrote != (int)bytes)
     {
+        uint32_t landed = wrote > 0 && (uint32_t)wrote < bytes ? (uint32_t)wrote : 0;
+        complete = landed / FHD_STRIDE;
+        out->written += (uint32_t)complete * FHD_STRIDE;
+        cover_torn_block(out->file, &out->written, landed % FHD_STRIDE);
         mlv_stop_flags = 8;
         out->ok = 0;
-        return 0;
     }
-    write_bytes += bytes;
-    write_us_total += elapsed;
-    write_us_max = MAX(write_us_max, elapsed);
-    out->written += bytes;
-    out->frames += n;
-    for (int j=0;j<n;j++) clip_frame(&clip,fhd_ring.tick[fhd_ring_peek(&fhd_ring,j)]);
-    fhd_runs++;
-    fhd_run_frames += n;
-    return n;
+    else
+    {
+        write_bytes += bytes;
+        write_us_total += elapsed;
+        write_us_max = MAX(write_us_max, elapsed);
+        out->written += bytes;
+        fhd_runs++;
+        fhd_run_frames += n;
+    }
+    out->frames += complete;
+    for (int j=0;j<complete;j++) clip_frame(&clip,fhd_ring.tick[fhd_ring_peek(&fhd_ring,j)]);
+    return complete;
 }
 
 static void fhd_save_logs(const char *name, struct card_info *card, uint32_t saved, int failures, uint32_t first_tick)
@@ -1773,14 +1816,22 @@ static void record_fhd_session(void)
                 meter_read(&meter, (const volatile uint32_t *)fhd_ring.addr[slot],
                              fhd_ring.tick[slot], meter_time, metering-1);
             }
-            if (free_bytes > RESERVE_BYTES + total_written + out.written + (uint64_t)n * FHD_STRIDE &&
-                fhd_write_run(&out, n, saved, first_tick, pending, recording))
-                saved += n;
+            int complete = 0;
+            if (free_bytes <= RESERVE_BYTES + total_written + out.written + (uint64_t)n * FHD_STRIDE)
+                out.ok = 0;
             else
-                failures += n;
+                complete = fhd_write_run(&out, n, saved, first_tick, pending, recording);
+            saved += complete;
+            failures += n - complete;
             if (out.chunk != chunk)
                 total_written += before;
             fhd_ring_pop(&fhd_ring, n);
+        }
+        if (!out.ok)
+        {
+            fhd_capture_run = 0;
+            ml_rec_request = 0;
+            recording = 0;
         }
         snprintf(status, sizeof(status), "1080p %s: %d seen, %d saved, %d drop, %u.%u MB/s",
                  card->type, (int)fhd_stats[0], (int)saved,

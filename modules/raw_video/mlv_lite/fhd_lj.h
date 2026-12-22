@@ -6,7 +6,6 @@
  * false-triggered — disabled until continuous ch8 is proven another way.
  * RAM / engine registers only; nothing persistent. */
 
-#include "fhd_lj_decisions.h"
 #include "fhd_lj_verify.h"
 #include "fhd_profile.h"
 static int rp_batch_menu;
@@ -1468,7 +1467,7 @@ static int lj_write_run(struct output *out, uint32_t t, int n, uint32_t first_ti
         /* Count only frames that finished inside the bytes that landed. The
          * rest of this batch is a torn VIDF. A NULL block covers it so the
          * MLV walker skips it, and the clip stops. */
-        uint32_t landed = wrote > 0 ? (uint32_t)wrote : 0, whole_bytes = 0;
+        uint32_t landed = wrote > 0 && (uint32_t)wrote < bytes ? (uint32_t)wrote : 0, whole_bytes = 0;
         int whole = 0;
         for (int j = 0; j < k; j++)
         {
@@ -1482,23 +1481,7 @@ static int lj_write_run(struct output *out, uint32_t t, int n, uint32_t first_ti
         out->written += whole_bytes;
         out->frames += whole;
         *written_frames = whole;
-        uint32_t torn = landed - whole_bytes;
-        if (torn)
-        {
-            int64_t offset = (int64_t)out->written;
-            int64_t seek_result = FIO_SeekSkipFile(out->file, offset, SEEK_SET);
-            uint32_t cover = lj_torn_block_size(torn, offset, seek_result);
-            if (cover)
-            {
-                mlv_hdr_t nul = {0};
-                _Static_assert(sizeof(nul) == LJ_NULL_HEADER_BYTES, "MLV NULL header size");
-                set_type(&nul, "NULL");
-                nul.blockSize = cover;
-                int header_written = FIO_WriteFile(out->file, &nul, sizeof(nul));
-                /* Seek leaves the existing bytes beyond the header in place. */
-                out->written += lj_torn_written(cover, header_written);
-            }
-        }
+        cover_torn_block(out->file, &out->written, landed - whole_bytes);
         mlv_stop_flags = 8;
         out->ok = 0;
         return 0;
@@ -1763,6 +1746,7 @@ static int lj_aud_emit(struct output *out, mlv_audf_hdr_t *h, uint32_t data, uin
     lj_wlog(tw, out->written, bytes, 1);   /* negative kB = audio */
     if (wr != (int)bytes)
     {
+        if (wr > 0 && (uint32_t)wr < bytes) cover_torn_block(out->file, &out->written, (uint32_t)wr);
         lj_aud_err |= 2;
         mlv_stop_flags = 8;
         out->ok = 0;
@@ -2286,6 +2270,7 @@ static void record_lj_session(void)
 #ifdef USB_LJ_MIRROR
         if (!ram) usbplus_lj_v1(5, NULL, 0, 0);
 #endif
+        lj_disable_save_raw();
         srm_release_all();
         out_lj92 = 0; out_audio_ch = 0;
         return;
@@ -2306,6 +2291,7 @@ static void record_lj_session(void)
 #ifdef USB_LJ_MIRROR
         if (!ram) usbplus_lj_v1(5, NULL, 0, 0);
 #endif
+        lj_disable_save_raw();
         srm_release_all();
         out_lj92 = 0; out_audio_ch = 0;
         return;
@@ -2781,7 +2767,9 @@ static void record_lj_session(void)
     if (!ram)
     {
         uint32_t closing=rp_now();
+        if (!out.ok) mlv_stop_flags |= 8;
         close_chunk(&out);
+        if (!out.ok) mlv_stop_flags |= 8;
         if (count > 0 && !patch_file_counts(&out, count))
         {
             out.ok = 0;
