@@ -19,6 +19,7 @@
 #include "lvinfo.h"
 #include "powersave.h"
 #include "patch.h"
+#include "propvalues.h"
 
 
 #ifdef FEATURE_REC_NOTIFY
@@ -984,7 +985,86 @@ void movtweak_task_init()
 #endif
 }
 
+#ifdef CONFIG_5D4
+static unsigned hdr_movie_requested_at;
+
+static void hdr_movie_select(void *unused, int delta)
+{
+    if (!is_movie_mode() || !lv || lv_paused || RECORDING ||
+        ml_shutdown_requested || video_mode_hdr_request >= 0)
+        return;
+
+    enum { HDR_MOVIE_ITEM = 51 };
+    int (*const canon_hdr_available)(unsigned) = (void *)0xFE412599;
+    int (*const canon_hdr_value)(unsigned) = (void *)0xFE3992AD;
+    unsigned (*const canon_video_system)(unsigned) = (void *)0xFE4AEC8F;
+    void (*const canon_read_movie_mode)(uint32_t *) = (void *)0xFE4B147B;
+    unsigned (*const canon_gui_mode)(void) = (void *)0xFE4A8F93;
+    void (*const canon_set_menu_value)(unsigned, int) = (void *)0xFE399555;
+
+    /* Reuse Canon's availability check and the same two-property dispatch
+     * as its Quick Control item. The dispatcher itself checks no eligibility. */
+    int hdr = video_mode_hdr;
+    int config = video_mode_hdr_config;
+    unsigned system = canon_video_system(5);
+    int rate = system ? 2500 : 2997;
+    uint32_t mode[8];
+    canon_read_movie_mode(mode);
+    if (hdr < 0 || config < -1 || system > 1 || canon_gui_mode() > 1 ||
+        mode[0] != (hdr ? 14u : 0u) || mode[2] != (unsigned)rate ||
+        video_mode_fps_x1000 != rate * 10 ||
+        (config >= 0 && ((config & 1) != hdr || (hdr && (config >> 1) != rate))) ||
+        canon_hdr_value(HDR_MOVIE_ITEM) != hdr || canon_hdr_available(HDR_MOVIE_ITEM) != 1)
+    {
+        NotifyBox(3500, "HDR unavailable. Check Canon Quick Control.");
+        return;
+    }
+
+    if (RECORDING || ml_shutdown_requested)
+        return;
+
+    hdr_movie_requested_at = get_ms_clock();
+    video_mode_hdr_request = (rate << 1) | !hdr;
+    canon_set_menu_value(HDR_MOVIE_ITEM, !hdr);
+}
+
+static MENU_UPDATE_FUNC(hdr_movie_update)
+{
+    int hdr = video_mode_hdr;
+    if (!is_movie_mode() || hdr < 0)
+    {
+        MENU_SET_VALUE("N/A");
+        return;
+    }
+
+    if (video_mode_hdr_request >= 0)
+    {
+        if ((unsigned)get_ms_clock() - hdr_movie_requested_at < 2000)
+            MENU_SET_VALUE("Switching...");
+        else
+        {
+            MENU_SET_VALUE("Check Canon Q");
+            MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Canon did not confirm both HDR settings.");
+        }
+        return;
+    }
+
+    MENU_SET_VALUE(hdr ? "1080p HDR" : "Off");
+    MENU_SET_ICON(hdr ? MNI_ON : MNI_OFF, 0);
+}
+#endif
+
 static struct menu_entry mov_menus[] = {
+    #ifdef CONFIG_5D4
+    {
+        .name = "Canon HDR movie",
+        .select = hdr_movie_select,
+        .update = hdr_movie_update,
+        .depends_on = DEP_MOVIE_MODE,
+        .help = "Toggle Canon's in-camera HDR. Use FHD IPB Standard at 25 or 29.97 fps.",
+        .help2 = "Highlight Tone Priority and Canon Log must be off.",
+    },
+    #endif
     #ifdef FEATURE_MOVIE_RECORDING_50D
     {
         .name       = "Movie Record",

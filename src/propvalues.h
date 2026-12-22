@@ -99,6 +99,14 @@ extern int hdmi_code;
 extern int backlight_level;
 extern int video_mode_crop;
 extern int video_mode_fps;
+#ifdef CONFIG_5D4
+extern volatile int video_mode_hdr; // -1 until the first video-mode notification
+extern volatile int video_mode_fps_x1000;
+/* Native HDR properties carry a flag and a rate in hundredths of a frame
+ * per second. Pack the flag in bit 0 and the rate in the remaining bits. */
+extern volatile int video_mode_hdr_config;  // -1 unseen, -2 malformed
+extern volatile int video_mode_hdr_request; // -1 when no switch is awaiting confirmation
+#endif
 extern int video_mode_resolution; // 0 if full hd, 1 if 720p, 2 if 480p
 extern int lv_movie_select;
 extern int sensor_cleaning;
