@@ -76,10 +76,6 @@ const char *mcp_common_unavailable(const char *tool)
         return "no validated image-stabilizer setter on this port";
     if (strcmp(tool, "mirror_control") == 0)
         return "no remote mirror-only primitive; use shutter_control or MLU paths when validated";
-    if (strcmp(tool, "ml_update_commit") == 0)
-        return "package install is not implemented";
-    if (strcmp(tool, "ml_update_rollback") == 0)
-        return "update rollback is not implemented";
     if (strcmp(tool, "ml_settings_import") == 0)
         return "ML settings import apply is not validated";
     if (strcmp(tool, "ml_settings_load") == 0)

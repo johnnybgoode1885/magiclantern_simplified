@@ -23,6 +23,7 @@ USB is a physical access boundary, not authentication.
 - Artifact access uses opaque IDs in a restricted local store.
 - Protected paths include `autoexec.bin`, `ML/MODULES`, `ML/SETTINGS`, `ML/MCP` and `.FIR` files.
 - Grants use HMAC-SHA-256 with an operator-provisioned 32-byte key. Firmware reads it once on module load. Missing, unreadable, all-zero or incorrectly sized files disable grant verification. The simulator generates a fresh key on startup.
+- Update packages are accepted only when the trailing HMAC-SHA-256 matches that same grant key. The camera does not verify Ed25519. A matching HMAC proves possession of the enrolled key, not a separate publisher identity.
 - Register/execute and firmware RAM region tools stay `UNSUPPORTED` until allowlisted.
 - MCP stdio and optional `--listen` TCP are local-only; no public network listener by default.
 - RawUSB GUI and MCP USB must not share the PTP interface concurrently.

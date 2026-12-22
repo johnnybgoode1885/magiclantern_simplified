@@ -9,7 +9,7 @@ Simulator and host tests are **not** hardware evidence. Do not mark a gate `pass
 
 | ID | Status | Notes |
 |---|---|---|
-| H12 | blocked | `ml_update_commit` / rollback return UNSUPPORTED (software gap, not only a missing camera) |
+| H12 | blocked | host tests cover signed staging, mismatch rejection, commit and rollback; the body run still needs sacrificial media |
 | H02, H09, H10, H13, H14 | pass | one body run each on 5D4 1.3.3; H13 covers keep-awake, restart finalization and the UNSUPPORTED standby/wake replies |
 | H03 | partial | passed on the SD card; the CF slot was empty, so the second medium is untested |
 | H04 | pass | allow-listed Canon settings changed and read back; `exposure_compensation` and `drive` stay read-only |

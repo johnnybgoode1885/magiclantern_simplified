@@ -163,11 +163,11 @@ def main() -> int:
             "notes": "no Canon USB device" if not present else "camera present; operator must execute procedure",
         }
 
-    # Software-blocked even with a body: commit/rollback are honest UNSUPPORTED.
+    # Host tests cover the package path. A body pass still needs sacrificial media.
     report["gates"]["H12"]["notes"] = (
-        "ml_update_commit/rollback unimplemented (UNSUPPORTED); not only absent camera"
+        "signed update path is host-tested; sacrificial-media body run not done"
         if not present
-        else "ml_update_commit/rollback still UNSUPPORTED on this build; staging/verify only"
+        else "camera present; H12 needs sacrificial media and has not been run"
     )
     report["gates"]["H12"]["result"] = "blocked"
 

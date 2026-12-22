@@ -1493,8 +1493,6 @@ const char *plat_unavailable_reason(const char *tool)
 {
     const char *common = mcp_common_unavailable(tool);
     if (common) return common;
-    if (strcmp(tool, "ml_update_verify") == 0)
-        return "update verify requires a validated package format";
     if (strcmp(tool, "photo_bracket") == 0)
         return "exposure compensation has no validated Canon setter on this port";
     return NULL;
