@@ -257,6 +257,20 @@ void mcp_slots_free(void)
     mcp_slots = NULL;
 }
 
+/* A call that ends the lease (device_lease_release, the video_stop that
+ * finishes a finalize-only lease) still owes the host its reply. Keep the
+ * slots until that reply is acknowledged or the host has gone idle. */
+void mcp_slots_free_unowed(void)
+{
+    int i;
+    if (!mcp_slots) return;
+    if (plat_now_ms() - mcp_lease_last_ms <= 60000) {
+        for (i = 0; i < MCP_SLOTS; i++)
+            if (mcp_slots[i].used && mcp_slots[i].state != MCP_ST_PENDING) return;
+    }
+    mcp_slots_free();
+}
+
 static mcp_slot *slot_find(uint32_t request_id)
 {
     int i;
@@ -629,22 +643,29 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
         return 0;
     }
     if (sub != MCP_SUB_HELLO && sub != MCP_SUB_GOODBYE && !mcp_lease_active) {
-        *rc = PTP_RC_ERROR;
-        return -1;
+        /* A call may end the lease while the host polls for its reply: its slot
+         * can still be fetched and acknowledged. Housekeeping drops a request
+         * that can no longer run. */
+        if ((sub != MCP_SUB_FETCH && sub != MCP_SUB_ACK) || !slot_find(p2)) {
+            *rc = PTP_RC_ERROR;
+            return -1;
+        }
     }
     if (sub != MCP_SUB_HELLO) mcp_touch_lease();
     if (sub == MCP_SUB_FETCH) {
-        mcp_slot *s = slot_find(p2);
+        mcp_slot *s;
         uint32_t offset = p3;
         uint32_t maxb = p4 ? p4 : MCP_JSON_MAX;
         uint32_t plen, total;
+#ifdef MCP_HOST
+        /* Before the lookup: housekeeping may free the slots. */
+        mcp_worker_poll();
+#endif
+        s = slot_find(p2);
         if (!s) {
             *rc = PTP_RC_PARAM;
             return -1;
         }
-#ifdef MCP_HOST
-        mcp_worker_poll();
-#endif
         if (s->state == MCP_ST_PENDING) {
             if (write_frame(out, out_cap, out_len, MCP_ST_PENDING, 0, 0, "", 0) < 0) {
                 *rc = PTP_RC_ERROR;

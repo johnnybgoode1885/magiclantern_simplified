@@ -404,6 +404,8 @@ extern mcp_job mcp_jobs[MCP_JOBS];
 /* Allocated at HELLO and freed when the lease ends; NULL while no host is connected. */
 extern mcp_slot *mcp_slots;
 void mcp_slots_free(void);
+/* Frees the slots unless one holds a reply the host has not acknowledged yet. */
+void mcp_slots_free_unowed(void);
 int mcp_schema_expand(const char *src, char *dst, int cap);
 void mcp_put_schema(mcp_out *o, const char *src);
 extern mcp_event mcp_events[MCP_EVENTS];

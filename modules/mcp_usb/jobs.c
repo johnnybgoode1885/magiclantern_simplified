@@ -220,12 +220,12 @@ void mcp_expire_lease(void)
     int needs_finalize;
     if (mcp_lease_finalize_only) {
         mcp_apply_deferred_expired_lock();
-        if (!mcp_lease_active) mcp_slots_free();
+        if (!mcp_lease_active) mcp_slots_free_unowed();
         return;
     }
     /* Runs inside the worker's poll window, so no slot pointer is live here. */
     if (!mcp_lease_active) {
-        mcp_slots_free();
+        mcp_slots_free_unowed();
         return;
     }
     if (plat_now_ms() - mcp_lease_last_ms <= 60000) return;

@@ -2246,6 +2246,78 @@ static void test_lease_finalize_only(void)
     mcp_host_profile = -1;
 }
 
+/* On the camera the worker runs the call before the host's FETCH arrives, and
+ * keeps running housekeeping in between. A call that ends the lease must still
+ * hand its reply over FETCH and ACK. */
+static void test_lease_end_reply(void)
+{
+    static const char stop[] = "{\"jsonrpc\":\"2.0\",\"id\":590,\"method\":\"tools/call\",\"params\":{\"name\":\"video_stop\",\"arguments\":{\"recording_id\":\"rec-1\"},\"_mcp\":{\"op_id\":\"vfwire\"}}}";
+    static uint8_t out[MCP_FRAME_HEADER + MCP_JSON_MAX + 1];
+    uint32_t out_len = 0, rc = 0;
+    uint32_t n = (uint32_t)strlen(stop);
+    mcp_wire(MCP_SUB_HELLO, 1, 0, 0, 0, NULL, 0, out, sizeof(out), &out_len, &rc);
+    plat_set_writes_unlocked(1);
+    plat_set_profile(1);
+    plat_video_start();
+    mcp_recording_owned = 1;
+    mcp_lease_last_ms = plat_now_ms() - 70000;
+    mcp_expire_lease();
+    expect(mcp_lease_finalize_only == 1 && mcp_lease_active, "idle expiry while recording keeps a finalize-only lease");
+    expect(mcp_wire(MCP_SUB_SUBMIT, 40, n, 0, 0, (const uint8_t *)stop, n, out, sizeof(out), &out_len, &rc) == 0,
+           "video_stop is accepted in finalize-only");
+    {
+        static const char state[] = "{\"jsonrpc\":\"2.0\",\"id\":591,\"method\":\"tools/call\",\"params\":{\"name\":\"camera_state\",\"arguments\":{}}}";
+        uint32_t sn = (uint32_t)strlen(state);
+        expect(mcp_wire(MCP_SUB_SUBMIT, 41, sn, 0, 0, (const uint8_t *)state, sn, out, sizeof(out), &out_len, &rc) == 0,
+               "a second request is queued behind video_stop");
+    }
+    mcp_worker_poll();
+    mcp_worker_poll();
+    expect(!mcp_lease_active && mcp_slots != NULL, "the ended lease keeps the unread reply");
+    expect(mcp_wire(MCP_SUB_FETCH, 41, 0, MCP_JSON_MAX, 0, NULL, 0, out, sizeof(out), &out_len, &rc) == 0 &&
+           out[8] == MCP_ST_PENDING, "a request queued behind the lease end reads as pending, not as an error");
+    expect(mcp_wire(MCP_SUB_ACK, 41, 0, 0, 0, NULL, 0, out, sizeof(out), &out_len, &rc) < 0,
+           "a pending request cannot be acknowledged");
+    rc = 0;
+    expect(mcp_wire(MCP_SUB_FETCH, 40, 0, MCP_JSON_MAX, 0, NULL, 0, out, sizeof(out), &out_len, &rc) == 0 &&
+           rc == PTP_RC_OK && out_len > MCP_FRAME_HEADER, "the reply of the call that ended the lease can be fetched");
+    out[out_len < sizeof(out) ? out_len : sizeof(out) - 1] = 0;
+    expect(out[8] == MCP_ST_COMPLETE && strstr((const char *)out + MCP_FRAME_HEADER, "\"finalized\":true") != NULL,
+           "the fetched reply reports the finalized clip");
+    expect(mcp_wire(MCP_SUB_FETCH, 39, 0, MCP_JSON_MAX, 0, NULL, 0, out, sizeof(out), &out_len, &rc) < 0 &&
+           rc == PTP_RC_ERROR, "unknown requests stay closed after the lease ended");
+    expect(mcp_wire(MCP_SUB_SUBMIT, 42, n, 0, 0, (const uint8_t *)stop, n, out, sizeof(out), &out_len, &rc) < 0,
+           "no new request is accepted after the lease ended");
+    expect(mcp_wire(MCP_SUB_ACK, 40, 0, 0, 0, NULL, 0, out, sizeof(out), &out_len, &rc) == 0 && rc == PTP_RC_OK,
+           "the last reply can be acknowledged");
+    mcp_worker_housekeeping();
+    expect(mcp_slots == NULL, "the slots are freed once the last reply is acknowledged");
+    expect(mcp_wire(MCP_SUB_FETCH, 40, 0, MCP_JSON_MAX, 0, NULL, 0, out, sizeof(out), &out_len, &rc) < 0,
+           "an acknowledged reply is gone");
+    expect(mcp_wire(MCP_SUB_FETCH, 41, 0, MCP_JSON_MAX, 0, NULL, 0, out, sizeof(out), &out_len, &rc) < 0 &&
+           rc == PTP_RC_ERROR, "the request that could not run ends as an error");
+
+    /* A host that never acknowledges does not pin the slots past the idle timeout. */
+    mcp_wire(MCP_SUB_HELLO, 1, 0, 0, 0, NULL, 0, out, sizeof(out), &out_len, &rc);
+    plat_video_start();
+    mcp_recording_owned = 1;
+    mcp_lease_last_ms = plat_now_ms() - 70000;
+    mcp_expire_lease();
+    mcp_wire(MCP_SUB_SUBMIT, 43, n, 0, 0, (const uint8_t *)stop, n, out, sizeof(out), &out_len, &rc);
+    mcp_worker_poll();
+    mcp_worker_housekeeping();
+    expect(mcp_slots != NULL, "an unread reply survives housekeeping");
+    mcp_lease_last_ms = plat_now_ms() - 70000;
+    mcp_worker_housekeeping();
+    expect(mcp_slots == NULL, "an unread reply is dropped once the host is idle");
+
+    mcp_wire(MCP_SUB_HELLO, 1, 0, 0, 0, NULL, 0, out, sizeof(out), &out_len, &rc);
+    plat_set_writes_unlocked(1);
+    plat_set_profile(4);
+    mcp_host_profile = -1;
+    mcp_expired_lock = 0;
+}
+
 static void test_lease_release_policy(void)
 {
     char json[2048];
@@ -3257,6 +3329,7 @@ int main(void)
     test_stream_timeout();
     test_lease_release_policy();
     test_lease_finalize_only();
+    test_lease_end_reply();
     test_sensor_watch();
     test_update_digest();
     test_batch_rollback();
