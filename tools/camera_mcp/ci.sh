@@ -13,13 +13,12 @@ make -C "$ROOT/../../modules/mcp_usb/tests" clean
 make -C "$ROOT/../../modules/mcp_usb/tests" test
 python3 -m unittest discover -s "$ROOT/tests" -v
 make -C "$ROOT/../../modules/mcp_usb" build/module_complete
-make -C "$ROOT/../../modules/mcphello" build/module_complete
 # ML refuses to load a module whose imports the core does not export.
 SYM="$ROOT/../../platform/5D4.133/build/5D4_133.sym"
 if [ -f "$SYM" ]; then
   T="${TMPDIR:-/tmp}/mcp-imports.$$"
   awk '{print $2}' "$SYM" | sort > "$T.sym"
-  for mod in mcp_usb/build/mcpusb mcphello/build/mcphello; do
+  for mod in mcp_usb/build/mcpusb; do
     sort "$ROOT/../../modules/$mod.dep" > "$T.dep"
     missing=$(comm -23 "$T.dep" "$T.sym" | tr '\n' ' ')
     if [ -n "$missing" ]; then

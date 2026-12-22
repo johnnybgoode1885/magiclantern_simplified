@@ -19,7 +19,7 @@ Run the gates on a body and keep the JSON with the private record. Prefer writin
 
 ```sh
 python3 tools/camera_mcp/hw_gates.py --json /tmp/mcp-hw-gates.json
-# after mcphello/mcpusb loaded and USB claimed:
+# after mcpusb loaded and USB claimed:
 python3 tools/camera_mcp/hw_gates.py --try-hello --json /tmp/mcp-hw-gates.json
 # --try-hello only proves one camera_info over USB; H02 still needs 100 reconnects
 ```
@@ -100,9 +100,9 @@ Copied from the design for operator convenience:
 ## Bring-up order
 
 1. Card with known-good `autoexec.bin` + modules. Keep a spare card backup.
-2. Load **`mcphello.mo` only**. Confirm camera boots and stock PTP still works (gphoto/EOS Utility briefly, then quit).
+2. Load `mcpusb.mo` with `MCP USB writes` OFF. Confirm the camera boots and stock PTP still works (gphoto/EOS Utility briefly, then quit).
 3. Run H01 notes, then H02 HELLO with `camera-mcp --backend usb --profile read-only`.
-4. Replace/add `mcpusb.mo`. Re-run H02. Proceed to H03+ only with writes unlocked from the MCP USB menu and host grants.
+4. Proceed to H03+ only with writes unlocked from the MCP USB menu and host grants.
 5. Never cut power during H12 on valuable media. Prefer sacrificial media for update tests.
 6. Close RawUSB GUI / other PTP owners before MCP USB claims the interface.
 

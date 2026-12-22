@@ -6,7 +6,6 @@ Build the simulator and module:
 python3 tools/camera_mcp/protocol/generate.py
 make -C modules/mcp_usb/tests test
 make -C modules/mcp_usb build/module_complete
-make -C modules/mcphello build/module_complete
 ```
 
 Run the host adapter against the fake camera:
@@ -65,7 +64,7 @@ No root execution is required. Do not present a bare `camera-mcp` binary as inst
 
 ## Hardware bring-up order
 
-1. Load `mcphello.mo` only. Run H01/H02 HELLO before `mcpusb.mo`. Disable `mcphello` before enabling `mcpusb`; both claim `0xA1EC`.
+1. Load `mcpusb.mo` with `MCP USB writes` OFF. Run H01/H02 HELLO.
 2. Confirm lease/profile with a read-only `tools/list` and `camera_info`.
 3. Enable writes from the MCP USB menu when intentional; inject a host grant.
 4. Exercise media, settings, capture and Live View only after the matching H0x gate.
