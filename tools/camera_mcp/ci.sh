@@ -3,11 +3,17 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 python3 "$ROOT/protocol/generate.py"
 make -C "$ROOT/../../modules/mcp_usb/tests" test
-if clang -fsanitize=address,undefined -x c -fsyntax-only /dev/null >/dev/null 2>&1; then
+# Probe by linking: clang without compiler-rt parses -fsanitize but cannot link it.
+SAN_PROBE="${TMPDIR:-/tmp}/mcp-san-probe.$$"
+if printf 'int main(void){return 0;}\n' | clang -fsanitize=address,undefined -x c - -o "$SAN_PROBE" >/dev/null 2>&1; then
+  rm -f "$SAN_PROBE"
   make -C "$ROOT/../../modules/mcp_usb/tests" clean
   make -C "$ROOT/../../modules/mcp_usb/tests" SANITIZE=1 test
   ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
     python3 -m unittest discover -s "$ROOT/tests" -v
+else
+  rm -f "$SAN_PROBE"
+  echo "clang sanitizer runtime unavailable; ASan/UBSan pass skipped" >&2
 fi
 make -C "$ROOT/../../modules/mcp_usb/tests" clean
 make -C "$ROOT/../../modules/mcp_usb/tests" test
