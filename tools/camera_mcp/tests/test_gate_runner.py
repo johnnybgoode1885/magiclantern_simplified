@@ -56,11 +56,18 @@ class GateRunnerFakeTests(unittest.TestCase):
         self.assertEqual(gate_runner.alternates("movie_format", "fhd-50-ipb"), ["fhd-50-all-i"])
         self.assertEqual(gate_runner.alternates("movie_format", "raw:14,0,2997,15,0,3,0,0"), [])
 
-    def test_h04_skips_movie_format_outside_movie_mode(self):
-        _, report = self.run_gates("--gates", "H04")
-        gate = report["gates"]["H04"]
-        self.assertNotIn("movie_format", gate["metrics"]["writable"])
-        self.assertTrue(any("movie_format" in x for x in gate["metrics"]["skipped"]))
+    def test_movie_ready_needs_movie_lv_or_stills_without_lv(self):
+        class Stub:
+            def __init__(self, mode, lv):
+                self.state = {"mode": mode, "liveview": lv}
+
+            def tool(self, name, args):
+                return True, self.state, None
+
+        self.assertTrue(gate_runner.movie_ready(Stub("video", "on"))[0])
+        self.assertTrue(gate_runner.movie_ready(Stub("photo", "off"))[0])
+        self.assertFalse(gate_runner.movie_ready(Stub("photo", "on"))[0])
+        self.assertFalse(gate_runner.movie_ready(Stub("video", "off"))[0])
 
     def test_h04_movie_format_raw_skip_and_busy_restore(self):
         class Stub:
@@ -70,8 +77,8 @@ class GateRunnerFakeTests(unittest.TestCase):
             def tool(self, name, args):
                 if name == "canon_settings_list":
                     return True, {"settings": [{"key": "movie_format", "writable": True}]}, None
-                if name == "camera_mode_get":
-                    return True, {"mode": "video"}, None
+                if name == "camera_state":
+                    return True, {"mode": "video", "liveview": "on"}, None
                 if name == "canon_settings_get":
                     vals = [{"value": self.value}] if args["keys"] == ["movie_format"] else []
                     return True, {"values": vals, "revision": 1}, None
@@ -103,14 +110,17 @@ class GateRunnerFakeTests(unittest.TestCase):
             env["CAMERA_MCP_ARTIFACTS"] = tmp
             s = gate_runner.Session("fake", None, "control", env)
             try:
-                photo = gate_runner.movie_check(s, "fhd-25-all-i").result("fake")
-                self.assertEqual(photo["result"], "fake-fail")
-                s.tool("camera_mode_set", {"mode": "video"})
                 iso = gate_runner.canon_get(s, "iso")
-                gate = gate_runner.movie_check(s, "fhd-25-all-i").result("fake")
-                self.assertEqual(gate["result"], "fake-pass", gate)
-                self.assertEqual(gate["metrics"]["restored"], gate["metrics"]["original"])
+                stills = gate_runner.movie_check(s, "fhd-25-all-i").result("fake")
+                self.assertEqual(stills["result"], "fake-pass", stills)
+                self.assertEqual(stills["metrics"]["restored"], stills["metrics"]["original"])
                 self.assertEqual(gate_runner.canon_get(s, "iso"), iso)
+                s.tool("camera_mode_set", {"mode": "video"})
+                no_lv = gate_runner.movie_check(s, "fhd-25-all-i").result("fake")
+                self.assertEqual(no_lv["result"], "fake-fail")
+                s.tool("liveview_enable", {})
+                movie = gate_runner.movie_check(s, "fhd-25-all-i").result("fake")
+                self.assertEqual(movie["result"], "fake-pass", movie)
             finally:
                 s.close()
 

@@ -135,6 +135,7 @@ typedef struct {
     char digest[65];
     char *result;
     int used;
+    uint32_t seq;
 } mcp_nonce;
 
 void mcp_out_init(mcp_out *o, char *buf, int cap);

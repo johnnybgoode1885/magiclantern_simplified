@@ -583,7 +583,8 @@ int plat_setting_set(const char *key, const char *value)
     int32_t v = 0;
     if (strcmp(key, "movie_format") == 0) {
         uint32_t next[MCP_MOVIE_WORDS];
-        if (plat_is_recording() || strcmp(fake_mode, "video") != 0 || fake_movie_hdr) return -1;
+        int movie = strcmp(fake_mode, "video") == 0;
+        if (plat_is_recording() || (movie ? !fake_lv : fake_lv) || fake_movie_hdr) return -1;
         if (mcp_movie_format_apply(value, fake_movie_block, fake_movie_pal, next) < 0) return -1;
         if (fake_movie_pending) return MCP_SETTING_BUSY;
         if (!memcmp(next, fake_movie_block, sizeof(next))) return 0;

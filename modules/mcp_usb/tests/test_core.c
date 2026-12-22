@@ -1426,14 +1426,19 @@ static void test_movie_format(void)
     expect(strstr(json, "\"key\":\"movie_format\"") != NULL && strstr(json, "\"unit\":\"format\"") != NULL &&
            strstr(json, "\"persistence\":\"canon-property\"") != NULL && strstr(json, "\"writable\":true") != NULL,
            "movie format is listed as a writable Canon property");
+    plat_lv_enable();
     rpc("{\"jsonrpc\":\"2.0\",\"id\":6101,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"movie_format\",\"value\":\"fhd-25-all-i\"},\"_mcp\":{\"op_id\":\"mf0\"}}}", json, sizeof(json));
-    expect(strstr(json, "UNSUPPORTED") != NULL && fake_movie_block[1] == 3, "movie format is refused outside movie mode");
-    plat_mode_set("video");
+    expect(strstr(json, "UNSUPPORTED") != NULL && fake_movie_block[1] == 3, "movie format is refused in stills Live View");
+    plat_lv_disable();
     rpc("{\"jsonrpc\":\"2.0\",\"id\":6102,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"movie_format\",\"value\":\"fhd-25-all-i\"},\"_mcp\":{\"op_id\":\"mf1\"}}}", json, sizeof(json));
     expect(strstr(json, "\"observed\":\"fhd-25-all-i\"") != NULL && strstr(json, "confirmed") != NULL,
-           "4K to FHD 25 ALL-I is confirmed");
+           "4K to FHD 25 ALL-I is confirmed in stills mode with Live View off");
     expect(fake_movie_block[1] == 0 && fake_movie_block[2] == 2500 && fake_movie_block[3] == 1 && fake_movie_block[5] == 1,
            "the fake block holds FHD 25 ALL-I");
+    plat_mode_set("video");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":6113,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"movie_format\",\"value\":\"fhd-25-ipb\"},\"_mcp\":{\"op_id\":\"mf11\"}}}", json, sizeof(json));
+    expect(strstr(json, "UNSUPPORTED") != NULL && fake_movie_block[5] == 1, "movie format is refused in movie mode without Live View");
+    plat_lv_enable();
     rpc("{\"jsonrpc\":\"2.0\",\"id\":6103,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"movie_format\",\"value\":\"fhd-29.97-ipb\"},\"_mcp\":{\"op_id\":\"mf2\"}}}", json, sizeof(json));
     expect(strstr(json, "UNSUPPORTED") != NULL && strstr(json, "not_applied") != NULL, "an NTSC rate is refused in PAL");
     fake_movie_confirm = 0;
@@ -1475,6 +1480,7 @@ static void test_movie_format(void)
     fake_movie_confirm = 1;
     rpc("{\"jsonrpc\":\"2.0\",\"id\":6105,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_get\",\"arguments\":{\"keys\":[\"movie_format\"]}}}", json, sizeof(json));
     expect(strstr(json, "\"value\":\"fhd-25-all-i\"") != NULL, "movie format get reads the block");
+    plat_lv_disable();
     plat_mode_set("photo");
     memcpy(fake_movie_block, start, sizeof(fake_movie_block));
 }
@@ -1711,10 +1717,25 @@ static void test_nonce_kept(void)
     rpc("{\"jsonrpc\":\"2.0\",\"id\":240,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_mkdir\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/NKEEP\"},\"_mcp\":{\"op_id\":\"nkeep\"}}}", json, sizeof(json));
     expect(strstr(json, "\"created\"") != NULL, "last nonce slot still runs");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":241,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_mkdir\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/NNEW\"},\"_mcp\":{\"op_id\":\"nnew\"}}}", json, sizeof(json));
-    expect(strstr(json, "idempotency cache is full") != NULL, "full nonce cache does not run a new mutation");
+    expect(strstr(json, "\"created\"") != NULL, "a full nonce cache drops its oldest entry and runs the mutation");
+    for (i = 0; i < MCP_NONCE; i++) expect(!mcp_nonces[i].used || strcmp(mcp_nonces[i].op_id, "p00") != 0, "the oldest op_id is evicted");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":242,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_mkdir\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/NKEEP\"},\"_mcp\":{\"op_id\":\"nkeep\"}}}", json, sizeof(json));
-    expect(strstr(json, "idempotency cache is full") == NULL, "cached op_id is not evicted");
     expect(strstr(json, "\"created\"") != NULL, "replay returns the first mkdir result");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":243,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_mkdir\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/NNEW\"},\"_mcp\":{\"op_id\":\"nnew\"}}}", json, sizeof(json));
+    expect(strstr(json, "\"created\"") != NULL, "the newest op_id replays after eviction");
+    for (i = 0; i < 2 * MCP_NONCE; i++) {
+        char req[256];
+        int t;
+        for (t = 0; t < 100; t++) plat_now_ms();
+        snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":%d,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_mkdir\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/NNEW\"},\"_mcp\":{\"op_id\":\"nl%02d\"}}}", 300 + i, i);
+        rpc(req, json, sizeof(json));
+        if (!strstr(json, "\"structuredContent\"") || strstr(json, "BUSY")) break;
+    }
+    expect(i == 2 * MCP_NONCE, "a lease keeps accepting mutations past the cache size");
+    for (i = 0; i < 1001; i++) plat_now_ms();
+    plat_fs_remove("B:/NNEW");
+    plat_fs_remove("B:/NKEEP");
+    nonce_reset();
 }
 
 static void test_handle_storage(void)

@@ -359,10 +359,9 @@ def gate_h04(s: Session) -> Gate:
             break
     writable = [x["key"] for x in settings if x.get("writable")]
     readonly = [x["key"] for x in settings if not x.get("writable")]
-    ok, body, _ = s.tool("camera_mode_get", {})
-    if "movie_format" in writable and not (ok and (body or {}).get("mode") == "video"):
+    if "movie_format" in writable and not movie_ready(s)[0]:
         writable.remove("movie_format")
-        g.metrics["skipped"] = ["movie_format: camera is not in movie mode"]
+        g.metrics["skipped"] = ["movie_format: needs movie LV or stills with LV off"]
     original = {k: canon_get(s, k) for k in writable + readonly}
     g.metrics["writable"] = writable
     order = [k for k in writable if k != "wb_mode"] + [k for k in writable if k == "wb_mode"]
@@ -847,11 +846,20 @@ def gate_h15(s: Session, backend: str, volume: str, seconds: float, calls: int, 
     return g
 
 
+def movie_ready(s: Session) -> tuple[bool, object]:
+    """movie_format writes need movie mode with Live View, or stills mode with Live View off."""
+    ok, body, err = s.tool("camera_state", {})
+    if not ok:
+        return False, err
+    mode, lv = (body or {}).get("mode"), (body or {}).get("liveview")
+    return (mode == "video" and lv == "on") or (mode == "photo" and lv == "off"), {"mode": mode, "liveview": lv}
+
+
 def movie_check(s: Session, target: str) -> Gate:
     """Change only movie_format to target, read it back and restore it."""
     g = Gate("MOVIE")
-    ok, body, err = s.tool("camera_mode_get", {})
-    if not g.check("camera in movie mode", ok and (body or {}).get("mode") == "video", body if ok else err):
+    ready, detail = movie_ready(s)
+    if not g.check("movie LV, or stills with LV off", ready, detail):
         return g
     original = canon_get(s, "movie_format")
     g.metrics["original"] = original
