@@ -1,5 +1,6 @@
 """Capture RAW12 from idle 5D4.133 Live View over USB without starting a MOV."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import importlib
 import json
@@ -39,6 +40,21 @@ def progress(cam):
     return result
 
 
+@contextmanager
+def on_exit(action):
+    """Keep a primary capture failure and attach any later cleanup failure."""
+    try:
+        yield
+    except BaseException as primary:
+        try:
+            action()
+        except Exception as cleanup_error:
+            primary.add_note(f"cleanup failed: {cleanup_error}")
+        raise
+    else:
+        action()
+
+
 def record(directory, count, *, lossless=None):
     if not 2 <= count <= 1500:
         raise ValueError("choose 2 to 1500 frames")
@@ -62,24 +78,26 @@ def record(directory, count, *, lossless=None):
         if code != rx.OK:
             raise RuntimeError("idle probe upload rejected")
     cam = rx.PTP({(rx.OP, rx.NEXT+32): (rx.SIZE,)})
-    try:
+    end = None
+
+    def check_cleanup():
+        nonlocal end
+        if cam.broken:
+            raise RuntimeError("PTP lost, restart before loading another probe")
+        end = progress(cam)
+        save("cleanup", end)
+        if end[1] or end[4]:
+            raise RuntimeError(f"probe cleanup failed {end}")
+
+    with on_exit(cam.close):
         if lossless:
             cam.inp.reserve_reads(rx.SIZE, 10)
         state = progress(cam)
         if state[1:] != (1, 0, 0, 0):
             raise RuntimeError(f"probe did not attach cleanly {state}")
-        try:
+        with on_exit(check_cleanup):
             save("start", state)
             report = rx.receive(cam, directory / "take", count, idle=True, lossless=lossless)
-        finally:
-            if cam.broken:
-                raise RuntimeError("PTP lost, restart before loading another probe")
-            end = progress(cam)
-            save("cleanup", end)
-            if end[1] or end[4]:
-                raise RuntimeError(f"probe cleanup failed {end}")
-    finally:
-        cam.close()
     with ctl.session() as request:
         after = inspect(request)
         save("end", after)

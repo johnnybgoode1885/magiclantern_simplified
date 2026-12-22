@@ -52,7 +52,7 @@ def receive(camera, directory, count, *, idle=False, lossless=None):
     issues = []
     previous = None
     filename = 'frames.lj92' if lossless else 'frames.raw'
-    with (directory/filename).open('xb') as raw, (directory/'frames.jsonl').open('x') as log:
+    with (directory/filename).open('xb', buffering=0) as raw, (directory/'frames.jsonl').open('x') as log:
         def prepare(meta, payload):
             if idle and idle_witness(payload) != meta["witness"]:
                 raise RuntimeError("RAW12 camera sample mismatch")
@@ -60,7 +60,21 @@ def receive(camera, directory, count, *, idle=False, lossless=None):
                 payload = lossless(meta, payload)
             return meta, payload, hashlib.sha256(payload).hexdigest()
 
+        # Only the single output worker owns this flag. Queued jobs cannot
+        # append another frame after a payload, manifest or encoder failure.
+        output_failed = False
+
         def save(future):
+            nonlocal output_failed
+            if output_failed:
+                return
+            try:
+                write_prepared(future)
+            except BaseException:
+                output_failed = True
+                raise
+
+        def write_prepared(future):
             meta, payload, digest = future.result()
             if digest in seen:
                 issues.append([meta['index'], 'identical payload'])
@@ -77,7 +91,7 @@ def receive(camera, directory, count, *, idle=False, lossless=None):
                     raise RuntimeError("unexpected slot count")
                 begin = time.monotonic_ns()
                 for i in range(count):
-                    if len(pending) >= (8 if lossless else 4):
+                    if pending and (pending[0].done() or len(pending) >= (8 if lossless else 4)):
                         pending.popleft().result()
                     (seq, tick, slot, wait, send), data = request(NEXT, 5)
                     if seq != i or slot >= slots:
@@ -99,11 +113,11 @@ def receive(camera, directory, count, *, idle=False, lossless=None):
                 if not camera.broken:
                     try:
                         stats, _ = request(STOP, 5)
-                    except RuntimeError:
+                    except Exception:
                         if not camera.broken:
                             try:
                                 stats, _ = request(STATS, 5)
-                            except RuntimeError:
+                            except Exception:
                                 stats = None
                         else:
                             stats = None
@@ -111,7 +125,14 @@ def receive(camera, directory, count, *, idle=False, lossless=None):
                         error.add_note(f"RAW4 final counters {stats}")
                 raise
             else:
-                stats, _ = request(STOP, 5)
+                try:
+                    stats, _ = request(STOP, 5)
+                except Exception:
+                    # An encoder or output job may already have failed before
+                    # STOP ran. Recover its error even when the transfer is over.
+                    for future in pending:
+                        future.result()
+                    raise
             for future in pending:
                 future.result()
         for f in (raw, log):
