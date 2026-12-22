@@ -39,6 +39,9 @@ static int setting_writable(const char *key)
 
 #define BATCH_KEY 32
 #define BATCH_VAL 48
+/* 16 changes, each at most {"key":<31>,"status":"applied","observed":<47>}. */
+#define BATCH_OUTCOMES (16 * 144 + 16)
+#define BATCH_REPORT (BATCH_OUTCOMES + 96)
 
 /* Next {"key","value"} object of a batch, or 0 at the end. Out of line so the
  * parsed object is off the stack while Canon property writes run. */
@@ -310,10 +313,13 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
             if (rc < 0) return -1;
         }
         {
-        char outcomes[700];
-        char report[960];
+        /* Sized for a full 16-change batch; heap so the Canon write path keeps
+         * its stack. The report must never fail after settings were applied. */
+        char *outcomes = plat_alloc(BATCH_OUTCOMES + BATCH_REPORT);
+        char *report = outcomes ? outcomes + BATCH_OUTCOMES : NULL;
         mcp_out oc;
         mcp_out rep;
+        int ret = -1;
         int failed = 0;
         int rolled = 0;
         int rollback_ok = 1;
@@ -325,7 +331,11 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
         int first = 1;
         char failed_key[32];
         failed_key[0] = 0;
-        mcp_out_init(&oc, outcomes, (int)sizeof(outcomes));
+        if (!outcomes) {
+            mcp_err_set(err, "QUOTA_EXCEEDED", "batch report buffer could not be allocated", 1, "not_applied");
+            return -1;
+        }
+        mcp_out_init(&oc, outcomes, BATCH_OUTCOMES);
         mcp_puts(&oc, "[");
         if (changes && changes->type == JV_ARR) {
             char prev_key[16][BATCH_KEY];
@@ -390,18 +400,16 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
             }
         }
         mcp_putc(&oc, ']');
-        mcp_out_init(&rep, report, (int)sizeof(report));
+        mcp_out_init(&rep, report, BATCH_REPORT);
         mcp_puts(&rep, "{\"dry_run\":");
         mcp_puts(&rep, dry ? "true" : "false");
         mcp_puts(&rep, ",\"rolled_back\":");
         mcp_puts(&rep, rolled && rollback_ok ? "true" : "false");
         mcp_puts(&rep, ",\"outcomes\":");
-        mcp_puts(&rep, outcomes);
+        /* Changes are already applied here: drop the per-key list rather than
+         * turn a completed batch into an error. */
+        mcp_puts(&rep, oc.err ? "null,\"outcomes_truncated\":true" : outcomes);
         mcp_putc(&rep, '}');
-        if (oc.err || rep.err) {
-            mcp_err_set(err, "INTERNAL", "batch report exceeded its buffer", 0, "unknown");
-            return -1;
-        }
         if (!dry && failed) {
             if (busy && !touched && !refused)
                 mcp_err_set(err, "BUSY", "an earlier setting change is still in flight", 1, "not_applied");
@@ -410,24 +418,35 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
                             !rollback_ok || unknown ? "unknown" : touched ? "partially_applied" : "not_applied");
             if (failed_key[0]) {
                 mcp_out d;
-                mcp_out_init(&d, err->details, (int)sizeof(err->details));
-                mcp_puts(&d, "{\"failed_key\":");
-                mcp_put_json_str(&d, failed_key);
-                mcp_puts(&d, ",\"rolled_back\":");
-                mcp_puts(&d, rolled && rollback_ok ? "true" : "false");
-                mcp_puts(&d, ",\"report\":");
-                mcp_puts(&d, report);
-                mcp_putc(&d, '}');
+                int pass;
+                /* A full report can exceed the details buffer; keep the failed key. */
+                for (pass = 0; pass < 2; pass++) {
+                    mcp_out_init(&d, err->details, (int)sizeof(err->details));
+                    mcp_puts(&d, "{\"failed_key\":");
+                    mcp_put_json_str(&d, failed_key);
+                    mcp_puts(&d, ",\"rolled_back\":");
+                    mcp_puts(&d, rolled && rollback_ok ? "true" : "false");
+                    if (pass) mcp_puts(&d, ",\"report\":null,\"report_truncated\":true");
+                    else {
+                        mcp_puts(&d, ",\"report\":");
+                        mcp_puts(&d, report);
+                    }
+                    mcp_putc(&d, '}');
+                    if (!d.err) break;
+                }
                 if (d.err) err->details[0] = 0;
             }
             if (!dry) mcp_bump_revision();
-            return -1;
+            goto batch_done;
         }
         if (!dry) mcp_bump_revision();
         mcp_write_ok_prefix(r);
         mcp_puts(r, report);
         mcp_write_ok_suffix(r);
-        return 0;
+        ret = 0;
+batch_done:
+        plat_free(outcomes);
+        return ret;
         }
     }
     if (strcmp(name, "canon_settings_reset") == 0) {
