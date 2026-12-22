@@ -83,7 +83,8 @@ See `docs/HARDWARE.md` for gate definitions and recording a pass.
 ```text
 tools/call camera_info {}
 tools/call fs_list {"volume":"sd","path":"/"}
-tools/call photo_capture {"destination":"card","autofocus":true}
+tools/call photo_capture {"destination":"card","autofocus":false}
+# autofocus defaults to false; autofocus true uses the unvalidated AF-lock capture path
 tools/call canon_settings_get {"keys":["movie_format"]}
 tools/call canon_settings_set {"key":"movie_format","value":"fhd-25-all-i"}   # stills with LV off, or movie mode with LV
 tools/call camera_mode_set {"mode":"video"}   # fake backend; on the body set the movie switch
