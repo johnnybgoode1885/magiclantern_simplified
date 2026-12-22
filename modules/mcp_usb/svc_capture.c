@@ -710,8 +710,23 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
             mcp_video_start_ms = plat_now_ms();
             if (plat_video_start() < 0) {
                 if (plat_is_recording()) {
+                    /* It was idle above, so this is almost surely our start arriving
+                     * after the start poll gave up. Own it: otherwise video_stop
+                     * refuses it, max_duration_s and lease expiry never stop it,
+                     * and it records until the card fills. */
+                    mcp_video_max_s = max_duration;
+                    mcp_video_pending_clip[0] = 0;
+                    mcp_video_stop_unknown = 0;
+                    mcp_recording_owned = 1;
+                    mcp_bump_revision();
                     mcp_err_set(err, "OUTCOME_UNKNOWN",
-                                "recording start failed but the camera reports recording", 1, "unknown");
+                                "recording started late; it is owned as rec-1, so stop it with video_stop",
+                                0, "unknown");
+                    {
+                        mcp_out d;
+                        mcp_out_init(&d, err->details, (int)sizeof(err->details));
+                        mcp_puts(&d, "{\"recording_id\":\"rec-1\",\"recording\":true}");
+                    }
                 } else {
                     mcp_err_set(err, "IO_ERROR", "recording did not start", 1, "not_applied");
                 }
