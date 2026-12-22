@@ -240,6 +240,21 @@ static void test_event_seq_cursor(void)
     expect(strstr(json, "\"events\":[]") != NULL, "a future event cursor does not replay the ring");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":34,\"method\":\"tools/call\",\"params\":{\"name\":\"events_poll\",\"arguments\":{\"cursor\":\"999999999999\"}}}", json, sizeof(json));
     expect(strstr(json, "OUT_OF_RANGE") != NULL, "an overflowing event cursor is rejected");
+    {
+        static uint8_t big[MCP_FRAME_HEADER + 2048 + 1];
+        char text[80];
+        const char *p;
+        int seqs = 0;
+        memset(text, '"', sizeof(text) - 1);
+        text[sizeof(text) - 1] = 0;
+        for (i = 0; i < MCP_EVENTS; i++) mcp_event_push(1, text);
+        expect(mcp_wire(MCP_SUB_POLL_EVENTS, mcp_event_seq - 32, 32, 0, 0, NULL, 0, big, MCP_FRAME_HEADER + 2048,
+                        &out_len, &rc) == 0 && rc == PTP_RC_OK, "an oversized event poll still answers");
+        big[out_len] = 0;
+        for (p = (const char *)big + MCP_FRAME_HEADER; (p = strstr(p, "\"seq\":")) != NULL; p++) seqs++;
+        expect(seqs > 0 && seqs < 32, "an oversized event poll returns the events that fit");
+        expect(mcp_event_overflow == 0, "a delivered poll clears the overflow flag");
+    }
 }
 
 static void test_fs_and_policy(void)
@@ -528,6 +543,11 @@ static void test_batch_rollback(void)
     expect(strstr(json, "string field too long") != NULL || strstr(json, "INVALID_ARGUMENT") != NULL, "a truncated setting value is rejected");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":441,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_get\",\"arguments\":{\"keys\":[\"iso\"]}}}", json, sizeof(json));
     expect(strstr(json, "\"value\":\"180\"") != NULL, "a too-long setting value leaves the previous iso");
+    for (tick = 0; tick < 1001; tick++) plat_now_ms();
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":445,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set_many\",\"arguments\":{\"policy\":\"best_effort\",\"changes\":[{\"key\":\"iso\",\"value\":\"250\"},{\"key\":\"wb_shift_ba\",\"value\":true}]},\"_mcp\":{\"op_id\":\"batchval\"}}}", json, sizeof(json));
+    expect(strstr(json, "batch value must be string or integer") != NULL, "a bad later batch value is rejected");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":446,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_get\",\"arguments\":{\"keys\":[\"iso\"]}}}", json, sizeof(json));
+    expect(strstr(json, "\"value\":\"180\"") != NULL, "a bad later batch value applies nothing");
 }
 
 static void test_observed(void)
@@ -663,6 +683,12 @@ static void test_delete_space(void)
         expect(plat_fs_read("B:/DCIM/TRIM.BIN", 0, grown, 6, &got) == 0 && got == 6, "grown file can be read");
         expect(got == 6 && memcmp(grown, "ORI", 3) == 0 && grown[3] == 0 && grown[4] == 0 && grown[5] == 0, "the extended bytes are zero");
     }
+    expect(grab_etag("/DCIM/TRIM.BIN", etag, sizeof(etag)) == 0, "large grow etag");
+    snprintf(args, sizeof(args), "{\"volume\":\"sd\",\"path\":\"/DCIM/TRIM.BIN\",\"size\":\"20000\",\"expected_etag\":\"%s\"}", etag);
+    make_grant("grow2", "fs_truncate", args, grant);
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":530,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_truncate\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"grow2\",\"grant\":\"%s\"}}}", args, grant);
+    rpc(req, json, sizeof(json));
+    expect(strstr(json, "\"size\":\"20000\"") != NULL, "a truncate larger than one verify chunk succeeds");
     for (tick = 0; tick < 1001; tick++) plat_now_ms();
     nonce_reset();
     plat_fs_write_all("B:/DCIM/COPYSRC.BIN", (const uint8_t *)"COPY", 4);

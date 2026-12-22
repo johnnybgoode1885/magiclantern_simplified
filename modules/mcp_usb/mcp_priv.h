@@ -406,6 +406,8 @@ extern uint32_t mcp_next_id;
 extern mcp_nonce mcp_nonces[MCP_NONCE];
 extern int mcp_keepawake_until;
 extern char mcp_keepawake_id[MCP_ID_MAX];
+extern int mcp_powersave_permit_pending;
+void mcp_apply_powersave_permit(void);
 extern int mcp_watch_interval;
 extern int mcp_watch_last_ms;
 extern int mcp_watch_active;

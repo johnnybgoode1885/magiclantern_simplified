@@ -167,6 +167,15 @@ void mcp_apply_deferred_expired_lock(void)
     }
 }
 
+int mcp_powersave_permit_pending;
+
+void mcp_apply_powersave_permit(void)
+{
+    if (!mcp_powersave_permit_pending) return;
+    mcp_powersave_permit_pending = 0;
+    if (!mcp_keepawake_id[0]) plat_powersave(0);
+}
+
 void mcp_release_owned(void)
 {
     int i;
@@ -197,7 +206,11 @@ void mcp_release_owned(void)
     }
     mcp_watch_active = 0;
     mcp_stream_active = 0;
-    if (mcp_keepawake_id[0]) plat_powersave(0);
+    if (mcp_keepawake_id[0]) {
+        /* PTP-task callers leave the property request to the worker. */
+        if (mcp_stage_defer) mcp_powersave_permit_pending = 1;
+        else plat_powersave(0);
+    }
     mcp_keepawake_until = 0;
     mcp_keepawake_id[0] = 0;
 }

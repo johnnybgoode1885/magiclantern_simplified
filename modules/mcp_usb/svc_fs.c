@@ -622,21 +622,28 @@ static int staged_replace(const char *native, const uint8_t *buf, uint32_t len, 
         mcp_err_set(err, "IO_ERROR", "staging write failed", 0, "not_applied");
         return -1;
     }
-    check = plat_alloc(len ? len : 1);
-    if (!check) {
-        plat_fs_remove(tmp);
-        journal_clear_path(jpath);
-        mcp_err_set(err, "QUOTA_EXCEEDED", "verify buffer failed", 1, "not_applied");
-        return -1;
-    }
-    if (len && (plat_fs_read(tmp, 0, check, len, &got) < 0 || got != len || memcmp(check, buf, len) != 0)) {
+    {
+        /* Verify in chunks so the check never doubles the caller's buffer. */
+        uint32_t step = len < 8192 ? len : 8192, off;
+        check = plat_alloc(step ? step : 1);
+        if (!check) {
+            plat_fs_remove(tmp);
+            journal_clear_path(jpath);
+            mcp_err_set(err, "QUOTA_EXCEEDED", "verify buffer failed", 1, "not_applied");
+            return -1;
+        }
+        for (off = 0; off < len; off += step) {
+            uint32_t want = len - off < step ? len - off : step;
+            if (plat_fs_read(tmp, off, check, want, &got) < 0 || got != want || memcmp(check, buf + off, want) != 0) {
+                plat_free(check);
+                plat_fs_remove(tmp);
+                journal_clear_path(jpath);
+                mcp_err_set(err, "IO_ERROR", "staging verify failed", 0, "not_applied");
+                return -1;
+            }
+        }
         plat_free(check);
-        plat_fs_remove(tmp);
-        journal_clear_path(jpath);
-        mcp_err_set(err, "IO_ERROR", "staging verify failed", 0, "not_applied");
-        return -1;
     }
-    plat_free(check);
     (void)hex;
     if (journal_failpoint(3, tmp, jpath, 0, err) < 0) return -1;
     if (plat_fs_exists(native)) {
@@ -1052,6 +1059,18 @@ static int del_plan_tree(const char *native, int depth, int *files, uint32_t *by
     return del_add_step(steps, nsteps, native, err);
 }
 
+static void mkdir_created_details(mcp_err *err, char made[][120], int made_n)
+{
+    mcp_out d;
+    int k;
+    if (!made_n) return;
+    mcp_out_init(&d, err->details, (int)sizeof(err->details));
+    mcp_puts(&d, "{\"created\":[");
+    for (k = 0; k < made_n; k++)
+        if (mcp_put_list_item(&d, k, made[k], 32) < 0) break;
+    mcp_puts(&d, k < made_n ? "],\"created_truncated\":true}" : "]}");
+}
+
 int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
 {
     char volume[8], logical[MCP_PATH_MAX + 1], native[160];
@@ -1326,15 +1345,7 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
                                 mcp_err_set(err, made_n ? "PARTIAL" : "IO_ERROR",
                                     made_n ? "a later parent directory was not created" : "parent directory create failed",
                                     0, made_n ? "partially_applied" : "not_applied");
-                                if (made_n) {
-                                    mcp_out d;
-                                    int k;
-                                    mcp_out_init(&d, err->details, (int)sizeof(err->details));
-                                    mcp_puts(&d, "{\"created\":[");
-                                    for (k = 0; k < made_n; k++)
-                                        if (mcp_put_list_item(&d, k, made[k], 32) < 0) break;
-                                    mcp_puts(&d, k < made_n ? "],\"created_truncated\":true}" : "]}");
-                                }
+                                mkdir_created_details(err, made, made_n);
                                 return -1;
                             }
                             shown = (acc[1] == ':') ? acc + 2 : acc;
@@ -1353,6 +1364,7 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
             if (made_n >= 8 || plat_fs_mkdir(native) < 0) {
                 mcp_err_set(err, made_n ? "PARTIAL" : "IO_ERROR", "mkdir failed", 0,
                     made_n ? "partially_applied" : "not_applied");
+                mkdir_created_details(err, made, made_n);
                 return -1;
             }
             strncpy(made[made_n], logical, sizeof(made[0]) - 1);

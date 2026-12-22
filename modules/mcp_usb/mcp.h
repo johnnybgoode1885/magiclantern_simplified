@@ -26,8 +26,6 @@
 /* One Live View / preview frame may exceed STAGE_MAX; allocated on the handle blob. */
 #define MCP_LV_FRAME_MAX (2 * 1024 * 1024)
 #define MCP_FILE_STAGE_MAX 1048576
-#define MCP_FS_FILES 64
-#define MCP_FS_DATA 1048576
 #define MCP_LOGS 32
 #define MCP_NONCE 32
 
