@@ -7,7 +7,7 @@ ISO/AE Canon units are `raw_iso` / `raw_ae` until a verified conversion exists. 
 
 | Area | Status | Notes |
 |---|---|---|
-| Native PTP vendor opcode `0xA1EC` | implemented | module `mcpusb.mo`; probe `mcphello.mo` for HELLO only |
+| Native PTP vendor opcode `0xA1EC` | implemented | module `mcpusb.mo` |
 | Host MCP stdio bridge | implemented | `camera-mcp --backend fake\|usb` |
 | Wire HELLO/SUBMIT/FETCH/ACK/bulk/POLL/CANCEL/GOODBYE | implemented | versioned in `protocol/wire.md` |
 | Tool schemas | implemented | 120 tools; generated `protocol/tools.schema.json` |
