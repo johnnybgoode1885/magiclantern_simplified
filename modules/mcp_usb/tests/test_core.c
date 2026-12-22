@@ -3402,6 +3402,28 @@ static void test_svcrev_video_late_start(void)
     mcp_video_max_s = 0;
 }
 
+/* A bracket offset that would push exposure compensation past 32 bits is
+ * refused before any setting changes or the shutter fires. */
+static void test_svcrev_bracket_offset_range(void)
+{
+    char json[2048];
+    char now[16];
+    int tick, before = -1, after = -1;
+    plat_set_profile(4);
+    plat_setting_set("exposure_compensation", "4");
+    for (tick = 0; tick < 1001; tick++) plat_now_ms();
+    plat_shutter_count(&before);
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":9141,\"method\":\"tools/call\",\"params\":{\"name\":\"photo_bracket\",\"arguments\":{\"ev_offsets\":[1,2147483647],\"restore\":true},\"_mcp\":{\"op_id\":\"svcrev-brk1\"}}}", json, sizeof(json));
+    plat_shutter_count(&after);
+    expect(strstr(json, "OUT_OF_RANGE") != NULL && strstr(json, "not_applied") != NULL,
+           "svcrev: an offset past the 32-bit exposure range is refused up front");
+    expect(before == after, "svcrev: a refused bracket does not release the shutter");
+    now[0] = 0;
+    plat_setting_get("exposure_compensation", now, sizeof(now));
+    expect(strcmp(now, "4") == 0, "svcrev: a refused bracket leaves exposure compensation unchanged");
+    expect(mcp_capture_busy == 0, "svcrev: a refused bracket leaves no capture lock");
+}
+
 int main(void)
 {
     test_grant_provisioning();
@@ -3466,6 +3488,7 @@ int main(void)
     test_svcrev_batch_full_report();
     test_svcrev_ml_batch_full_report();
     test_svcrev_video_late_start();
+    test_svcrev_bracket_offset_range();
     mcp_shutdown();
     expect(plat_host_live_allocs() == 0, "unload frees every module allocation");
     if (fails) {
