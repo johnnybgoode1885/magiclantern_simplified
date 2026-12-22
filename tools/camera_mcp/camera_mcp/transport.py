@@ -584,6 +584,11 @@ class UsbTransport:
                             time.sleep(0.02)
                             continue
                         if st2 == 2:
+                            # Free the slot as the non-cancel path does: the camera has only two.
+                            try:
+                                self.call(ACK, rid, 0, 0, 0, b"")
+                            except Exception:
+                                pass
                             raise RuntimeError("cancelled")
                         assembled += payload2
                         offset += plen2
