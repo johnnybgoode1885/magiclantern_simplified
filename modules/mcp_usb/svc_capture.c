@@ -679,6 +679,11 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
     }
     if (strcmp(name, "video_start") == 0) {
         char backend[12], job[MCP_ID_MAX];
+        const char *why = plat_unavailable_reason(name);
+        if (why && why[0]) {
+            mcp_err_set(err, "UNSUPPORTED", why, 0, "not_applied");
+            return -1;
+        }
         if (json_get_str(args, "backend", backend, sizeof(backend), 1, err) < 0) return -1;
         {
             char format_id[32], destination[32];
@@ -793,6 +798,11 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
     if (strcmp(name, "video_stop") == 0) {
         char job[MCP_ID_MAX];
         char recording_id[MCP_ID_MAX];
+        const char *why = plat_unavailable_reason(name);
+        if (why && why[0]) {
+            mcp_err_set(err, "UNSUPPORTED", why, 0, "not_applied");
+            return -1;
+        }
         if (json_get_str(args, "recording_id", recording_id, sizeof(recording_id), 0, err) < 0) return -1;
         if (recording_id[0] && strcmp(recording_id, "rec-1") != 0) {
             mcp_err_set(err, "NOT_FOUND", "recording_id does not match the MCP recording", 0, "not_applied");

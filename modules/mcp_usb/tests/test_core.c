@@ -2736,7 +2736,8 @@ static void test_update_journal_recovery(void)
     mcp_update_used = 0;
     mcp_update_state[0] = 0;
     mcp_update_boot();
-    expect(mcp_update_used == 0, "a journal path outside the install allowlist is ignored");
+    expect(mcp_update_used == 1 && strcmp(mcp_update_state, "RECOVERY_REQUIRED") == 0,
+           "a journal path outside the install allowlist stays in recovery");
     expect(plat_fs_read("B:/DCIM/EVIL.JPG", 0, back, 4, &got) == 0 && got == 4 && memcmp(back, oldmod, 4) == 0,
            "a rejected journal does not delete an unrelated file");
     expect(plat_fs_write_all("B:/ML/MODULES/LUA.MO", newmod, 4) == 0 &&
@@ -2803,6 +2804,66 @@ static void test_update_journal_recovery(void)
         expect(strcmp(mcp_update_state, "ROLLED_BACK") == 0, "recovery finishes when the live file already matches the pre-image");
         expect(plat_fs_read("B:/ML/MODULES/LUA.MO", 0, back, 4, &got) == 0 && got == 4 && memcmp(back, oldmod, 4) == 0,
                "a missing backup does not disturb a live file that already matches");
+        {
+            const char *legacy =
+                "MCPUPD1\nCOMMITTING\nupd-9\nhost-sim\nmodule\n1\nML/MODULES/LUA.MO|1|B:/MCPUPD/B0\n";
+            expect(plat_fs_write_all("B:/ML/MODULES/LUA.MO", newmod, 4) == 0 &&
+                   plat_fs_write_all("B:/MCPUPD/B0", oldmod, 4) == 0,
+                   "legacy journal test plants a replaced module and its backup");
+            expect(plat_fs_write_all("B:/MCPUPD/STATE", (const uint8_t *)legacy, (uint32_t)strlen(legacy)) == 0 &&
+                   plat_fs_write_all("B:/MCPUPD/STATE2", (const uint8_t *)legacy, (uint32_t)strlen(legacy)) == 0,
+                   "previous journal format is stored");
+            mcp_update_used = 0;
+            mcp_update_boot();
+            expect(mcp_update_used == 1 && strcmp(mcp_update_state, "RECOVERY_REQUIRED") == 0,
+                   "a previous journal without a pre-image hash stays in recovery");
+            expect(plat_fs_read("B:/ML/MODULES/LUA.MO", 0, back, 4, &got) == 0 && got == 4 && memcmp(back, newmod, 4) == 0,
+                   "a previous journal does not restore an unverified backup");
+            mcp_update_used = 0;
+            mcp_update_boot();
+            expect(strcmp(mcp_update_state, "RECOVERY_REQUIRED") == 0,
+                   "rewriting that journal does not treat the missing hash as untouched");
+        }
+        {
+            const char *missing =
+                "MCPUPD1\nCOMMITTING\nupd-9\nhost-sim\nmodule\nboot-sim-1\n1\nML/MODULES/LUA.MO|1|B:/MCPUPD/B0|-\n";
+            expect(plat_fs_write_all("B:/ML/MODULES/LUA.MO", newmod, 4) == 0 &&
+                   plat_fs_write_all("B:/MCPUPD/B0", oldmod, 4) == 0,
+                   "missing-hash test plants a replaced module and its backup");
+            expect(plat_fs_write_all("B:/MCPUPD/STATE", (const uint8_t *)missing, (uint32_t)strlen(missing)) == 0 &&
+                   plat_fs_write_all("B:/MCPUPD/STATE2", (const uint8_t *)missing, (uint32_t)strlen(missing)) == 0,
+                   "committing journal with a missing hash is stored");
+            mcp_update_used = 0;
+            mcp_update_boot();
+            expect(strcmp(mcp_update_state, "RECOVERY_REQUIRED") == 0,
+                   "a missing hash does not skip a live file that no longer matches its backup");
+            expect(plat_fs_read("B:/ML/MODULES/LUA.MO", 0, back, 4, &got) == 0 && got == 4 && memcmp(back, newmod, 4) == 0,
+                   "a missing hash does not restore an unverified backup");
+            plat_fs_remove("B:/ML/MODULES/LUA.MO");
+            expect(plat_fs_write_all("B:/MCPUPD/STATE", (const uint8_t *)missing, (uint32_t)strlen(missing)) == 0 &&
+                   plat_fs_write_all("B:/MCPUPD/STATE2", (const uint8_t *)missing, (uint32_t)strlen(missing)) == 0,
+                   "missing-hash journal is stored with the live file gone");
+            mcp_update_used = 0;
+            mcp_update_boot();
+            expect(strcmp(mcp_update_state, "RECOVERY_REQUIRED") == 0 && !plat_fs_exists("B:/ML/MODULES/LUA.MO"),
+                   "a missing hash does not report rollback when the live file is gone");
+            expect(plat_fs_write_all("B:/ML/MODULES/LUA.MO", oldmod, 4) == 0, "matching live file is restored for the next case");
+            expect(plat_fs_write_all("B:/MCPUPD/STATE", (const uint8_t *)missing, (uint32_t)strlen(missing)) == 0 &&
+                   plat_fs_write_all("B:/MCPUPD/STATE2", (const uint8_t *)missing, (uint32_t)strlen(missing)) == 0,
+                   "missing-hash journal is stored with a matching live file");
+            mcp_update_used = 0;
+            mcp_update_boot();
+            expect(strcmp(mcp_update_state, "ROLLED_BACK") == 0, "a missing hash finishes when the live file still matches its backup");
+            expect(plat_fs_write_all("B:/MCPUPD/STATE", (const uint8_t *)"MCPUPD1\n", 8) == 0 &&
+                   plat_fs_write_all("B:/MCPUPD/STATE2", (const uint8_t *)"MCPUPD1\n", 8) == 0,
+                   "a torn journal is stored");
+            mcp_update_used = 0;
+            mcp_update_boot();
+            expect(mcp_update_used == 1 && strcmp(mcp_update_state, "RECOVERY_REQUIRED") == 0,
+                   "a torn journal stays in recovery");
+            expect(plat_fs_read("B:/ML/MODULES/LUA.MO", 0, back, 4, &got) == 0 && got == 4 && memcmp(back, oldmod, 4) == 0,
+                   "a torn journal does not change the live module");
+        }
     }
     plat_fs_remove("B:/ML/MODULES/LUA.MO");
     plat_fs_remove("B:/MCPUPD/B0");

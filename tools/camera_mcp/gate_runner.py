@@ -504,8 +504,8 @@ def gate_h05(s: Session) -> Gate:
             s.tool("camera_mode_set", {"mode": mode0["mode"]})
         else:
             g.check(f"mode set to {other} refused without change", (now or {}).get("mode") == mode0["mode"]
-                    and code(err) in ("UNSUPPORTED", "CONFLICT", "NOT_AVAILABLE_IN_STATE"), err)
-            if code(err) in ("CONFLICT", "NOT_AVAILABLE_IN_STATE"):
+                    and code(err) in ("UNSUPPORTED", "CONFLICT", "NOT_AVAILABLE_IN_STATE", "PHYSICAL_ACTION_REQUIRED"), err)
+            if code(err) in ("CONFLICT", "NOT_AVAILABLE_IN_STATE", "PHYSICAL_ACTION_REQUIRED"):
                 g.notes.append(f"photo/video switch conflict reported: {err.get('message')}")
             else:
                 g.block(f"camera_mode_set {other}: {(err or {}).get('message')}")
@@ -572,6 +572,9 @@ def gate_h06(s: Session, volume: str) -> Gate:
 def gate_h07(s: Session, volume: str, seconds: float) -> Gate:
     g = Gate("H07")
     ok, body, err = s.tool("video_start", {"backend": "canon"})
+    if not ok and code(err) == "UNSUPPORTED":
+        g.block(f"video_start canon: {(err or {}).get('message')}")
+        return g
     if not g.check("video_start canon", ok and (body or {}).get("recording_id"), body or err):
         return g
     rec = body["recording_id"]

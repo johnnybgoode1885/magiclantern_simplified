@@ -16,7 +16,8 @@ Simulator and host tests are **not** hardware evidence. Do not mark a gate `pass
 | H06 | pass | single photo and burst confirmed by the saved file and card space; `photo_bracket` stays unavailable |
 | H08 | partial | snapshot and stream steps passed in movie mode at 25 fps; Live View JPEG is unmapped in other modes |
 | H15 | partial | read-only 600 s soak passed on a body; the capture soak (`--soak-capture N`) and the normal-camera check are open |
-| H01, H05, H07, H11 | open | need a body run |
+| H07 | blocked | body `video_start` did not begin recording; this port leaves `CONFIG_MOVIE` unset, so ML `movie_start` is a no-op |
+| H01, H05, H11 | open | need a body run |
 
 Run the gates on a body and keep the JSON with the private record. Prefer writing a JSON snapshot with:
 
