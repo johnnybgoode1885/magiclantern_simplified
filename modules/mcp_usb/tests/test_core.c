@@ -3321,6 +3321,39 @@ static void test_svcrev_batch_rollback_order(void)
            "svcrev: ML rollback restores the value from before the batch");
 }
 
+/* A full 16-change batch must report what it applied, not fail after the
+ * writes because its outcome list outgrew a stack buffer. */
+static void test_svcrev_batch_full_report(void)
+{
+    static char req[4096];
+    static char json[8192];
+    int n, k, tick, kelvin_hits = 0;
+    const char *p;
+    for (tick = 0; tick < 1001; tick++) plat_now_ms();
+    n = snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":9111,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set_many\",\"arguments\":{\"policy\":\"best_effort\",\"changes\":[");
+    for (k = 0; k < 16; k++)
+        n += snprintf(req + n, sizeof(req) - (size_t)n, "%s{\"key\":\"wb_kelvin\",\"value\":\"%d\"}", k ? "," : "", 5000 + k * 10);
+    snprintf(req + n, sizeof(req) - (size_t)n, "]},\"_mcp\":{\"op_id\":\"svcrev-full1\"}}}");
+    rpc(req, json, sizeof(json));
+    expect(strstr(json, "INTERNAL") == NULL, "svcrev: a full batch does not fail after applying its changes");
+    for (p = json; (p = strstr(p, "\"status\":\"applied\"")) != NULL; p++) kelvin_hits++;
+    expect(kelvin_hits == 16, "svcrev: a full batch reports all 16 applied changes");
+    {
+        char kv[16];
+        kv[0] = 0;
+        plat_setting_get("wb_kelvin", kv, sizeof(kv));
+        expect(strcmp(kv, "5150") == 0, "svcrev: the last change of a full batch is in effect");
+    }
+    for (tick = 0; tick < 1001; tick++) plat_now_ms();
+    n = snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":9112,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set_many\",\"arguments\":{\"policy\":\"best_effort\",\"changes\":[");
+    for (k = 0; k < 15; k++)
+        n += snprintf(req + n, sizeof(req) - (size_t)n, "{\"key\":\"wb_kelvin\",\"value\":\"%d\"},", 5200 + k * 10);
+    snprintf(req + n, sizeof(req) - (size_t)n, "{\"key\":\"iso\",\"value\":\"7\"}]},\"_mcp\":{\"op_id\":\"svcrev-full2\"}}}");
+    rpc(req, json, sizeof(json));
+    expect(strstr(json, "PARTIAL") != NULL, "svcrev: a long batch with a refused change is partial");
+    expect(strstr(json, "\"failed_key\":\"iso\"") != NULL, "svcrev: a long failed batch still names the failed key");
+}
+
 int main(void)
 {
     test_grant_provisioning();
@@ -3382,6 +3415,7 @@ int main(void)
     test_weak_etag();
     test_every_tool_dispatches();
     test_svcrev_batch_rollback_order();
+    test_svcrev_batch_full_report();
     mcp_shutdown();
     expect(plat_host_live_allocs() == 0, "unload frees every module allocation");
     if (fails) {
