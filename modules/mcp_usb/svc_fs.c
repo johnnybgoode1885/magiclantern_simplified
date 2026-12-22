@@ -1441,7 +1441,7 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
                 h = mcp_handle_alloc(1);
             }
             if (!h) {
-                mcp_err_set(err, "QUOTA_EXCEEDED", "no free handles", 1, "not_applied");
+                mcp_err_set(err, "QUOTA_EXCEEDED", "no free handles or transfer memory", 1, "not_applied");
                 return -1;
             }
             strncpy(h->volume, volume, 3);
@@ -1540,7 +1540,7 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         }
         h = mcp_handle_alloc(2);
         if (!h) {
-            mcp_err_set(err, "QUOTA_EXCEEDED", "no free handles", 1, "not_applied");
+            mcp_err_set(err, "QUOTA_EXCEEDED", "no free handles or transfer memory", 1, "not_applied");
             return -1;
         }
         strncpy(h->volume, volume, 3);

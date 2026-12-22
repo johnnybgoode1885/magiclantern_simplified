@@ -12,7 +12,7 @@
 #define MCP_FRAME_HEADER 24
 #define MCP_JSON_NEST 16
 #define MCP_JSON_TOKENS 1024
-#define MCP_SLOTS 4
+#define MCP_SLOTS 2
 #define MCP_JOBS 8
 #define MCP_HANDLES 8
 #define MCP_EVENTS 64
@@ -68,7 +68,7 @@ void mcp_worker_housekeeping(void);
 #ifdef MCP_HOST
 void mcp_worker_poll(void);
 #endif
-int mcp_worker_claim(char *buf, int cap, int *len, int *slot_index);
+int mcp_worker_claim(const char **req, int *len, int *slot_index);
 void mcp_worker_complete(int slot_index, const char *result, int len);
 int mcp_busy(void);
 

@@ -33,6 +33,45 @@ static void jsonrpc_result(char *out, int cap, int *out_len, const char *id_raw,
     *out_len = o.len;
 }
 
+static char payload[MCP_JSON_MAX];
+
+/* Builds the tools/call reply straight into out. Returns the end of the result
+ * object and sets *start to its beginning, or -1 if it does not fit. */
+static int tool_reply(char *out, int cap, int *out_len, const char *id_raw, int id_len,
+                      int is_error, int *start)
+{
+    mcp_out o;
+    int end;
+    mcp_out_init(&o, out, cap);
+    mcp_puts(&o, "{\"jsonrpc\":\"2.0\",\"id\":");
+    if (id_raw && id_len > 0) mcp_putn(&o, id_raw, id_len);
+    else mcp_puts(&o, "null");
+    mcp_puts(&o, ",\"result\":");
+    *start = o.len;
+    mcp_puts(&o, "{\"content\":[{\"type\":\"text\",\"text\":");
+    mcp_put_json_str(&o, payload);
+    mcp_puts(&o, "}],\"structuredContent\":");
+    mcp_puts(&o, payload);
+    mcp_puts(&o, is_error ? ",\"isError\":true}" : ",\"isError\":false}");
+    end = o.len;
+    mcp_putc(&o, '}');
+    if (o.err) return -1;
+    *out_len = o.len;
+    return end;
+}
+
+static int tool_error(char *out, int cap, int *out_len, const char *id_raw, int id_len,
+                      const mcp_err *err, int *start)
+{
+    mcp_out body;
+    int end;
+    mcp_out_init(&body, payload, sizeof(payload));
+    mcp_write_error(&body, err);
+    end = tool_reply(out, cap, out_len, id_raw, id_len, 1, start);
+    if (end < 0) jsonrpc_error(out, cap, out_len, id_raw, id_len, -32603, "result exceeded output limit");
+    return end;
+}
+
 static int tools_list(const jobject *params, char *buf, int cap, mcp_err *err)
 {
     mcp_out o;
@@ -202,8 +241,8 @@ int mcp_jsonrpc(const char *in, int in_len, char *out, int out_cap, int *out_len
     mcp_err err;
     const jfield *id, *method, *p, *a;
     char method_name[40];
-    static char result[MCP_JSON_MAX];
     char id_raw[96];
+    int start = 0, end;
     int id_len = 0;
     memset(&err, 0, sizeof(err));
     *out_len = 0;
@@ -255,18 +294,17 @@ int mcp_jsonrpc(const char *in, int in_len, char *out, int out_cap, int *out_len
         return 0;
     }
     if (strcmp(method_name, "tools/list") == 0) {
-        if (tools_list(p && p->type == JV_OBJ ? &params : NULL, result, sizeof(result), &err) < 0) {
+        if (tools_list(p && p->type == JV_OBJ ? &params : NULL, payload, sizeof(payload), &err) < 0) {
             jsonrpc_error(out, out_cap, out_len, id_raw, id_len, -32602, err.message);
             return 0;
         }
-        jsonrpc_result(out, out_cap, out_len, id_raw, id_len, result);
+        jsonrpc_result(out, out_cap, out_len, id_raw, id_len, payload);
         return 0;
     }
     if (strcmp(method_name, "tools/call") == 0) {
         char name[64];
         const struct mcp_tool_desc *tool;
-        mcp_out body, wrap;
-        static char payload[MCP_JSON_MAX];
+        mcp_out body;
         char digest[65];
         const char *cached = NULL;
         char op_id[48];
@@ -350,15 +388,7 @@ int mcp_jsonrpc(const char *in, int in_len, char *out, int out_cap, int *out_len
         mcp_digest_args(a && a->raw ? a->raw : "{}", a ? a->rawlen : 2, digest);
         if (json_get_str(&env, "op_id", op_id, sizeof(op_id), 0, &err) < 0) {
             if (!tool->read_only) mcp_audit(name, "denied", audit_profile);
-            mcp_out_init(&body, payload, sizeof(payload));
-            mcp_write_error(&body, &err);
-            mcp_out_init(&wrap, result, sizeof(result));
-            mcp_puts(&wrap, "{\"content\":[{\"type\":\"text\",\"text\":");
-            mcp_put_json_str(&wrap, payload);
-            mcp_puts(&wrap, "}],\"structuredContent\":");
-            mcp_puts(&wrap, payload);
-            mcp_puts(&wrap, ",\"isError\":true}");
-            jsonrpc_result(out, out_cap, out_len, id_raw, id_len, result);
+            tool_error(out, out_cap, out_len, id_raw, id_len, &err, &start);
             return 0;
         }
         if (!tool->read_only) {
@@ -370,57 +400,25 @@ int mcp_jsonrpc(const char *in, int in_len, char *out, int out_cap, int *out_len
             }
             if (hit < 0) {
                 mcp_audit(name, "conflict", audit_profile);
-                mcp_out_init(&body, payload, sizeof(payload));
-                mcp_write_error(&body, &err);
-                mcp_out_init(&wrap, result, sizeof(result));
-                mcp_puts(&wrap, "{\"content\":[{\"type\":\"text\",\"text\":");
-                mcp_put_json_str(&wrap, payload);
-                mcp_puts(&wrap, "}],\"structuredContent\":");
-                mcp_puts(&wrap, payload);
-                mcp_puts(&wrap, ",\"isError\":true}");
-                jsonrpc_result(out, out_cap, out_len, id_raw, id_len, result);
+                tool_error(out, out_cap, out_len, id_raw, id_len, &err, &start);
                 return 0;
             }
         }
         if (mcp_reject_unknown_schema(tool, &args, &err) < 0 ||
             mcp_policy_check(tool, &args, &env, digest, &err) < 0) {
             if (!tool->read_only) mcp_audit(name, "denied", audit_profile);
-            mcp_out_init(&body, payload, sizeof(payload));
-            mcp_write_error(&body, &err);
-            mcp_out_init(&wrap, result, sizeof(result));
-            mcp_puts(&wrap, "{\"content\":[{\"type\":\"text\",\"text\":");
-            mcp_put_json_str(&wrap, payload);
-            mcp_puts(&wrap, "}],\"structuredContent\":");
-            mcp_puts(&wrap, payload);
-            mcp_puts(&wrap, ",\"isError\":true}");
-            jsonrpc_result(out, out_cap, out_len, id_raw, id_len, result);
+            tool_error(out, out_cap, out_len, id_raw, id_len, &err, &start);
             return 0;
         }
         if (!tool->read_only && nonce_reserve(op_id, &err) < 0) {
             mcp_audit(name, "denied", audit_profile);
-            mcp_out_init(&body, payload, sizeof(payload));
-            mcp_write_error(&body, &err);
-            mcp_out_init(&wrap, result, sizeof(result));
-            mcp_puts(&wrap, "{\"content\":[{\"type\":\"text\",\"text\":");
-            mcp_put_json_str(&wrap, payload);
-            mcp_puts(&wrap, "}],\"structuredContent\":");
-            mcp_puts(&wrap, payload);
-            mcp_puts(&wrap, ",\"isError\":true}");
-            jsonrpc_result(out, out_cap, out_len, id_raw, id_len, result);
+            tool_error(out, out_cap, out_len, id_raw, id_len, &err, &start);
             return 0;
         }
         hit = nonce_lookup(op_id, name, digest, &cached, &err);
         if (hit < 0) {
             if (!tool->read_only) mcp_audit(name, "conflict", audit_profile);
-            mcp_out_init(&body, payload, sizeof(payload));
-            mcp_write_error(&body, &err);
-            mcp_out_init(&wrap, result, sizeof(result));
-            mcp_puts(&wrap, "{\"content\":[{\"type\":\"text\",\"text\":");
-            mcp_put_json_str(&wrap, payload);
-            mcp_puts(&wrap, "}],\"structuredContent\":");
-            mcp_puts(&wrap, payload);
-            mcp_puts(&wrap, ",\"isError\":true}");
-            jsonrpc_result(out, out_cap, out_len, id_raw, id_len, result);
+            tool_error(out, out_cap, out_len, id_raw, id_len, &err, &start);
             return 0;
         }
         if (hit > 0) {
@@ -435,34 +433,29 @@ int mcp_jsonrpc(const char *in, int in_len, char *out, int out_cap, int *out_len
             mcp_out_init(&body, payload, sizeof(payload));
             mcp_write_error(&body, &err);
         }
-        mcp_out_init(&wrap, result, sizeof(result));
-        mcp_puts(&wrap, "{\"content\":[{\"type\":\"text\",\"text\":");
-        mcp_put_json_str(&wrap, payload);
-        mcp_puts(&wrap, "}],\"structuredContent\":");
-        mcp_puts(&wrap, payload);
-        if (wrap.err || body.err) {
+        if (body.err) {
             mcp_err_set(&err, "INTERNAL", "result exceeded output limit", 0, "unknown");
-            mcp_out_init(&body, payload, sizeof(payload));
-            mcp_write_error(&body, &err);
-            mcp_out_init(&wrap, result, sizeof(result));
-            mcp_puts(&wrap, "{\"content\":[{\"type\":\"text\",\"text\":");
-            mcp_put_json_str(&wrap, payload);
-            mcp_puts(&wrap, "}],\"structuredContent\":");
-            mcp_puts(&wrap, payload);
-            mcp_puts(&wrap, ",\"isError\":true}");
             rc = -1;
+            end = tool_error(out, out_cap, out_len, id_raw, id_len, &err, &start);
         } else {
-            mcp_puts(&wrap, rc < 0 ? ",\"isError\":true}" : ",\"isError\":false}");
+            end = tool_reply(out, out_cap, out_len, id_raw, id_len, rc < 0, &start);
+            if (end < 0) {
+                mcp_err_set(&err, "INTERNAL", "result exceeded output limit", 0, "unknown");
+                rc = -1;
+                end = tool_error(out, out_cap, out_len, id_raw, id_len, &err, &start);
+            }
         }
         if (!tool->read_only) {
             mcp_audit(name, rc < 0 ? "error" : "ok", audit_profile);
-            nonce_commit(op_id, name, digest, result);
+            if (end >= 0) {
+                char c = out[end];
+                out[end] = 0;
+                nonce_commit(op_id, name, digest, out + start);
+                out[end] = c;
+            } else {
+                nonce_commit(op_id, name, digest, "{\"content\":[],\"isError\":true}");
+            }
         }
-        if (!id) {
-            *out_len = 0;
-            return 0;
-        }
-        jsonrpc_result(out, out_cap, out_len, id_raw, id_len, result);
         return 0;
         }
     }

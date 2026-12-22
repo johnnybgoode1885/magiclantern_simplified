@@ -23,7 +23,7 @@ enum {
 };
 
 typedef struct {
-    char key[48];
+    char key[32];
     int type;
     int b;
     int64_t i;
@@ -34,7 +34,7 @@ typedef struct {
 } jfield;
 
 typedef struct {
-    jfield f[48];
+    jfield f[24];
     int n;
     char pool[3072];
     int used;
@@ -225,6 +225,9 @@ void mcp_handle_release(mcp_handle *h);
 void mcp_stage_gc(void);
 void mcp_bulk_service(void);
 void mcp_bulk_reset(void);
+int mcp_bulk_ensure(void);
+void mcp_bulk_trim(int force);
+uint8_t *mcp_bulk_rx(uint32_t len, uint32_t *rc);
 extern int mcp_stage_defer;
 void mcp_id_from_u32(char *dst, const char *prefix, uint32_t id, uint32_t gen);
 int mcp_id_parse(const char *s, const char *prefix, uint32_t *id, uint32_t *gen);

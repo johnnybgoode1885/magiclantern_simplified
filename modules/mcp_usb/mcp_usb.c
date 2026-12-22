@@ -15,7 +15,7 @@ static volatile int worker_executing;
 static volatile int worker_run;
 static volatile int worker_alive;
 extern int mcp_menu_writes;
-static uint8_t rxbuf[MCP_BULK_CHUNK];
+static uint8_t rxbuf[MCP_JSON_MAX];
 static uint8_t txbuf[MCP_FRAME_HEADER + MCP_JSON_MAX];
 
 static int mcp_recv(struct ptp_context *ctx, uint8_t *buf, uint32_t len)
@@ -23,7 +23,7 @@ static int mcp_recv(struct ptp_context *ctx, uint8_t *buf, uint32_t len)
     uint32_t got;
     if (!ctx || !ctx->get_data_size || !ctx->recv_data) return -1;
     got = (uint32_t)ctx->get_data_size(ctx->handle);
-    if (got != len || len > MCP_BULK_CHUNK) return -1;
+    if (got != len) return -1;
     if (ctx->recv_data(ctx->handle, buf, len, 0, 0)) return -1;
     return 0;
 }
@@ -91,15 +91,17 @@ static int mcp_handler(void *unused, struct ptp_context *context, uint32_t opcod
 
     if (p1 == MCP_SUB_SUBMIT || p1 == MCP_SUB_BULK_WRITE) {
         uint32_t n = p1 == MCP_SUB_SUBMIT ? p3 : p5;
-        if (n > sizeof(rxbuf) || mcp_recv(context, rxbuf, n) < 0) {
+        uint32_t rx_rc = PTP_RC_ERROR;
+        uint8_t *in = p1 == MCP_SUB_SUBMIT ? (n <= sizeof(rxbuf) ? rxbuf : NULL) : mcp_bulk_rx(n, &rx_rc);
+        if (!in || mcp_recv(context, in, n) < 0) {
             /* Host already queued an OUT data phase; drain leftovers before the response. */
             mcp_drain(context);
-            response.id = PTP_RC_ERROR;
+            response.id = in ? PTP_RC_ERROR : rx_rc;
             mcp_core_lock = 0;
             handler_busy = 0;
             return context->send_resp(context->handle, &response);
         }
-        wr = mcp_wire_ex(p1, p2, p3, p4, p5, rxbuf, n, txbuf, sizeof(txbuf), &out_len, &reply, &rc);
+        wr = mcp_wire_ex(p1, p2, p3, p4, p5, in, n, txbuf, sizeof(txbuf), &out_len, &reply, &rc);
     } else {
         wr = mcp_wire_ex(p1, p2, p3, p4, p5, NULL, 0, txbuf, sizeof(txbuf), &out_len, &reply, &rc);
         if (wr == 0 && out_len &&
@@ -117,7 +119,6 @@ static int mcp_handler(void *unused, struct ptp_context *context, uint32_t opcod
     return context->send_resp(context->handle, &response);
 }
 
-static char exec_in[MCP_JSON_MAX + 1];
 static char exec_out[MCP_JSON_MAX + 1];
 
 static void mcp_worker(void *arg)
@@ -125,6 +126,7 @@ static void mcp_worker(void *arg)
     (void)arg;
     worker_alive = 1;
     while (worker_run) {
+        const char *req = NULL;
         int slot = -1;
         int len = 0;
         int out_len = 0;
@@ -132,12 +134,12 @@ static void mcp_worker(void *arg)
             worker_in_poll = 1;
             if (!handler_busy) {
                 mcp_worker_housekeeping();
-                if (mcp_worker_claim(exec_in, (int)sizeof(exec_in), &len, &slot)) {
+                if (mcp_worker_claim(&req, &len, &slot)) {
                     /* Raise executing before dropping in_poll: the handler must never
                      * see both clear while a claimed request is about to run. */
                     worker_executing = 1;
                     worker_in_poll = 0;
-                    mcp_jsonrpc(exec_in, len, exec_out, MCP_JSON_MAX, &out_len);
+                    mcp_jsonrpc(req, len, exec_out, MCP_JSON_MAX, &out_len);
                     worker_executing = 0;
                     for (;;) {
                         while (handler_busy) msleep(1);

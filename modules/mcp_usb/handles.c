@@ -16,6 +16,10 @@ mcp_handle *mcp_handle_alloc(int kind)
                 memset(&mcp_handles[i], 0, sizeof(mcp_handles[i]));
                 return NULL;
             }
+            if ((kind == 2 || kind == 3) && mcp_bulk_ensure() < 0) {
+                memset(&mcp_handles[i], 0, sizeof(mcp_handles[i]));
+                return NULL;
+            }
             mcp_handles[i].generation = 1;
             mcp_handles[i].kind = kind;
             return &mcp_handles[i];

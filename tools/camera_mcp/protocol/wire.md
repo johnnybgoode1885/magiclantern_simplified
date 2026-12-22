@@ -43,7 +43,7 @@ The host retrieves the JSON-RPC result with FETCH, then ACK.
 |---|---|
 | JSON request / response page | 16 KiB; assembled response 64 KiB |
 | JSON nesting / tokens | 16 / 1024 |
-| Active request slots / jobs | 4 / 8 |
+| Active request slots / jobs | 2 / 8 |
 | Active bulk handles | 8 |
 | Bulk chunk | 64 KiB |
 | Event ring | 64 records; overflow flag |

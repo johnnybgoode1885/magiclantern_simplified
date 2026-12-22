@@ -198,7 +198,7 @@ int mcp_svc_ram(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         } else {
             mcp_handle *h = mcp_handle_alloc(1);
             if (!h) {
-                mcp_err_set(err, "QUOTA_EXCEEDED", "no free handles", 1, "not_applied");
+                mcp_err_set(err, "QUOTA_EXCEEDED", "no free handles or transfer memory", 1, "not_applied");
                 return -1;
             }
             h->ram_id = m->id;
@@ -247,7 +247,7 @@ int mcp_svc_ram(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         }
         h = mcp_handle_alloc(3);
         if (!h) {
-            mcp_err_set(err, "QUOTA_EXCEEDED", "no free handles", 1, "not_applied");
+            mcp_err_set(err, "QUOTA_EXCEEDED", "no free handles or transfer memory", 1, "not_applied");
             return -1;
         }
         if (mcp_handle_ensure_blob(h, length) < 0) {

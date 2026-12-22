@@ -3,13 +3,52 @@
 static volatile int bulk_state; /* 0 idle, 1 queued, 2 ready, 3 error */
 static int bulk_op; /* 1 read, 2 write */
 static uint32_t bulk_hid, bulk_off, bulk_len, bulk_got, bulk_rc;
-static uint8_t bulk_buf[MCP_BULK_CHUNK];
+/* Allocated only while a file transfer can use it. The PTP handler and the worker
+ * never touch it at the same time: the worker uses it only inside housekeeping,
+ * while worker_in_poll makes the handler refuse every operation. */
+static uint8_t *bulk_buf;
 
 void mcp_bulk_reset(void)
 {
     bulk_state = 0;
     bulk_op = 0;
     bulk_hid = bulk_off = bulk_len = bulk_got = bulk_rc = 0;
+}
+
+int mcp_bulk_ensure(void)
+{
+    if (!bulk_buf) bulk_buf = plat_alloc(MCP_BULK_CHUNK);
+    return bulk_buf ? 0 : -1;
+}
+
+void mcp_bulk_trim(int force)
+{
+    int i;
+    if (!bulk_buf) return;
+    if (!force) {
+        if (bulk_state == 1 || (bulk_state == 2 && bulk_op == 1 && mcp_handle_find_id(bulk_hid))) return;
+        for (i = 0; i < MCP_HANDLES; i++) {
+            const mcp_handle *h = &mcp_handles[i];
+            if (h->used && (h->kind == 2 || h->kind == 3 || (h->kind == 1 && !h->ram_id))) return;
+        }
+    }
+    plat_free(bulk_buf);
+    bulk_buf = NULL;
+    mcp_bulk_reset();
+}
+
+uint8_t *mcp_bulk_rx(uint32_t len, uint32_t *rc)
+{
+    *rc = PTP_RC_ERROR;
+    if (!bulk_buf || len > MCP_BULK_CHUNK) return NULL;
+    if (bulk_state == 1 && bulk_op == 2) {
+        *rc = PTP_RC_BUSY;
+        return NULL;
+    }
+    /* Incoming data replaces a finished read that was never fetched; the host
+     * queues that read again. */
+    if (bulk_state == 2 && bulk_op == 1) bulk_state = 0;
+    return bulk_buf;
 }
 
 #ifndef MCP_HOST
@@ -116,6 +155,12 @@ void mcp_bulk_service(void)
         return;
     }
     if (bulk_op == 1) {
+        if (mcp_bulk_ensure() < 0) {
+            bulk_rc = PTP_RC_BUSY;
+            asm volatile("" ::: "memory");
+            bulk_state = 3;
+            return;
+        }
         if (bulk_file_read_now(h, bulk_off, bulk_len, bulk_buf, &bulk_got, &rc) < 0) {
             bulk_rc = rc ? rc : PTP_RC_ERROR;
             asm volatile("" ::: "memory");
@@ -126,7 +171,7 @@ void mcp_bulk_service(void)
         bulk_state = 2;
         return;
     }
-    if (bulk_op == 2) {
+    if (bulk_op == 2 && bulk_buf) {
         if (bulk_file_write_now(h, bulk_off, bulk_len, bulk_buf, &rc) < 0) {
             bulk_rc = rc ? rc : PTP_RC_ERROR;
             asm volatile("" ::: "memory");
@@ -250,6 +295,7 @@ void mcp_shutdown(void)
     mcp_stage_defer = 0;
     mcp_release_owned();
     mcp_stage_gc();
+    mcp_bulk_trim(1);
     for (i = 0; i < MCP_RAM_OBJS; i++) {
         if (mcp_rams[i].used && mcp_rams[i].data) {
             plat_free(mcp_rams[i].raw ? mcp_rams[i].raw : mcp_rams[i].data);
@@ -312,16 +358,17 @@ void mcp_worker_housekeeping(void)
     }
     mcp_expire_keepawake();
     mcp_stage_gc();
+    mcp_bulk_trim(0);
     if (mcp_watch_active && mcp_watch_until_ms && plat_now_ms() > mcp_watch_until_ms) {
         mcp_watch_active = 0;
         mcp_watch_until_ms = 0;
     }
 }
 
-int mcp_worker_claim(char *buf, int cap, int *len, int *slot_index)
+int mcp_worker_claim(const char **req, int *len, int *slot_index)
 {
     int i;
-    if (!buf || cap < 2 || !len || !slot_index) return 0;
+    if (!req || !len || !slot_index) return 0;
     for (i = 0; i < MCP_SLOTS; i++) {
         mcp_slot *s = &mcp_slots[i];
         if (!s->used || s->state != MCP_ST_PENDING || s->method[0] != 'Q') continue;
@@ -332,13 +379,15 @@ int mcp_worker_claim(char *buf, int cap, int *len, int *slot_index)
             s->method[0] = 'D';
             continue;
         }
-        if (s->payload_len < 0 || s->payload_len >= cap) {
+        if (s->payload_len < 0 || s->payload_len > MCP_JSON_MAX) {
             s->state = MCP_ST_ERROR;
             s->method[0] = 'D';
             continue;
         }
-        memcpy(buf, s->payload, (size_t)s->payload_len);
-        buf[s->payload_len] = 0;
+        /* The request is parsed in place. While it runs the handler accepts only
+         * FETCH and CANCEL, and neither touches the payload. */
+        s->payload[s->payload_len] = 0;
+        *req = s->payload;
         *len = s->payload_len;
         *slot_index = i;
         s->method[0] = 'R';
@@ -365,19 +414,19 @@ void mcp_worker_complete(int slot_index, const char *result, int len)
 
 #ifdef MCP_HOST
 /* Host simulator only: on the camera mcp_worker() in mcp_usb.c runs the
- * queue with its own buffers, and these two 16 KiB statics would only
- * sit unused in the module's BSS. */
+ * queue with its own buffer, and this 16 KiB static would only sit unused
+ * in the module's BSS. */
 void mcp_worker_poll(void)
 {
-    static char inbuf[MCP_JSON_MAX + 1];
     static char outbuf[MCP_JSON_MAX + 1];
+    const char *req = NULL;
     int len = 0;
     int slot = -1;
     int out_len = 0;
     mcp_worker_housekeeping();
-    while (mcp_worker_claim(inbuf, (int)sizeof(inbuf), &len, &slot)) {
+    while (mcp_worker_claim(&req, &len, &slot)) {
         out_len = 0;
-        mcp_jsonrpc(inbuf, len, outbuf, MCP_JSON_MAX, &out_len);
+        mcp_jsonrpc(req, len, outbuf, MCP_JSON_MAX, &out_len);
         mcp_worker_complete(slot, outbuf, out_len);
     }
 }
@@ -458,7 +507,9 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
         mcp_put_u32(&o, camera_time);
         mcp_puts(&o, ",\"unix_time\":");
         mcp_put_u32(&o, camera_time);
-        mcp_puts(&o, ",\"limits\":{\"json\":16384,\"slots\":4,\"jobs\":8,\"handles\":8,\"bulk\":65536}");
+        mcp_puts(&o, ",\"limits\":{\"json\":16384,\"slots\":");
+        mcp_put_i32(&o, MCP_SLOTS);
+        mcp_puts(&o, ",\"jobs\":8,\"handles\":8,\"bulk\":65536}");
         mcp_puts(&o, ",\"features\":{\"bulk\":true,\"events\":true,\"cancel\":true}");
         mcp_puts(&o, ",\"writes_unlocked\":");
         mcp_puts(&o, plat_writes_unlocked() ? "true" : "false");
@@ -625,7 +676,11 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
                 *rc = PTP_RC_BUSY;
                 return -1;
             }
-            memcpy(bulk_buf, in, length);
+            if (!bulk_buf) {
+                *rc = PTP_RC_ERROR;
+                return -1;
+            }
+            if (in != bulk_buf) memcpy(bulk_buf, in, length);
             bulk_op = 2;
             bulk_hid = h->id;
             bulk_off = offset;

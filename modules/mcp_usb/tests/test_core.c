@@ -2938,6 +2938,41 @@ static void test_wire_ram_budget(void)
     expect(p && strtoul(p + 9, NULL, 10) == cursor + (uint32_t)events, "event cursor resumes after the last event sent");
 }
 
+static void test_bulk_buffer(void)
+{
+    mcp_handle *h, *rd;
+    uint32_t rc = 0;
+    int i;
+    for (i = 0; i < MCP_HANDLES; i++) if (mcp_handles[i].used) mcp_handle_release(&mcp_handles[i]);
+    mcp_worker_housekeeping();
+    expect(mcp_bulk_rx(16, &rc) == NULL && rc == PTP_RC_ERROR, "no transfer buffer without a write handle");
+    rd = mcp_handle_alloc(1);
+    expect(rd && mcp_bulk_rx(16, &rc) == NULL, "a read handle does not allocate the transfer buffer");
+    mcp_host_failpoint = 7;
+    mcp_host_fail_skip = 0;
+    h = mcp_handle_alloc(2);
+    expect(h == NULL, "a write handle fails cleanly when the transfer buffer cannot be allocated");
+    mcp_host_failpoint = 0;
+    h = mcp_handle_alloc(2);
+    expect(h && mcp_bulk_rx(16, &rc) != NULL, "a write handle allocates the transfer buffer");
+    expect(mcp_bulk_rx(MCP_BULK_CHUNK + 1, &rc) == NULL && rc == PTP_RC_ERROR, "oversized writes are refused");
+    mcp_handle_release(h);
+    mcp_worker_housekeeping();
+    expect(mcp_bulk_rx(16, &rc) != NULL, "an open file read handle keeps the transfer buffer");
+    mcp_handle_release(rd);
+    mcp_worker_housekeeping();
+    expect(mcp_bulk_rx(16, &rc) == NULL, "the transfer buffer is freed when no handle can use it");
+    {
+        uint8_t hello[2048];
+        char want[32];
+        uint32_t out_len = 0;
+        snprintf(want, sizeof(want), "\"slots\":%d,", MCP_SLOTS);
+        mcp_wire(MCP_SUB_HELLO, 1, 0, 0, 0, NULL, 0, hello, sizeof(hello) - 1, &out_len, &rc);
+        hello[out_len < sizeof(hello) ? out_len : sizeof(hello) - 1] = 0;
+        expect(strstr((const char *)hello + MCP_FRAME_HEADER, want) != NULL, "HELLO advertises the real slot count");
+    }
+}
+
 int main(void)
 {
     test_grant_provisioning();
@@ -2981,6 +3016,7 @@ int main(void)
     test_wire_submit_fetch();
     test_bulk_read_etag();
     test_wire_ram_budget();
+    test_bulk_buffer();
     test_movie_format();
     test_patch_ranges();
     test_module_guard();
