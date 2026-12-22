@@ -162,7 +162,9 @@ int mcp_svc_ml_config(const char *name, const jobject *args, mcp_out *r, mcp_err
     if (strcmp(name, "ml_settings_set_many") == 0) {
         int dry = 0, persist = 0;
         const jfield *changes = json_get(args, "changes");
-        char report[700];
+        /* 16 applied entries of a known key ({"key":<24>,"status":"applied","value":<11>})
+         * plus the trailer. */
+        char report[1280];
         mcp_out rep;
         int failed = 0, rolled = 0, rollback_ok = 1, stop = 0, first = 1, applied = 0;
         char failed_key[48];
@@ -309,8 +311,14 @@ int mcp_svc_ml_config(const char *name, const jobject *args, mcp_out *r, mcp_err
         mcp_puts(&rep, rolled && rollback_ok ? "true" : "false");
         mcp_putc(&rep, '}');
         if (rep.err) {
-            mcp_err_set(err, "INTERNAL", "ML batch report exceeded its buffer", 0, "unknown");
-            return -1;
+            /* Changes are already applied here: drop the per-key list rather
+             * than turn a completed batch into an error. */
+            mcp_out_init(&rep, report, (int)sizeof(report));
+            mcp_puts(&rep, "{\"outcomes\":null,\"outcomes_truncated\":true,\"partial\":");
+            mcp_puts(&rep, failed ? "true" : "false");
+            mcp_puts(&rep, ",\"rolled_back\":");
+            mcp_puts(&rep, rolled && rollback_ok ? "true" : "false");
+            mcp_putc(&rep, '}');
         }
         if (!dry && failed) {
             mcp_err_set(err, applied ? "PARTIAL" : "UNSUPPORTED",
@@ -318,14 +326,22 @@ int mcp_svc_ml_config(const char *name, const jobject *args, mcp_out *r, mcp_err
                         0, rolled && rollback_ok ? "not_applied" : "unknown");
             {
                 mcp_out d;
-                mcp_out_init(&d, err->details, (int)sizeof(err->details));
-                mcp_puts(&d, "{\"failed_key\":");
-                mcp_put_json_str(&d, failed_key);
-                mcp_puts(&d, ",\"rolled_back\":");
-                mcp_puts(&d, rolled && rollback_ok ? "true" : "false");
-                mcp_puts(&d, ",\"report\":");
-                mcp_puts(&d, report);
-                mcp_putc(&d, '}');
+                int pass;
+                /* A full report can exceed the details buffer; keep the failed key. */
+                for (pass = 0; pass < 2; pass++) {
+                    mcp_out_init(&d, err->details, (int)sizeof(err->details));
+                    mcp_puts(&d, "{\"failed_key\":");
+                    mcp_put_json_str(&d, failed_key);
+                    mcp_puts(&d, ",\"rolled_back\":");
+                    mcp_puts(&d, rolled && rollback_ok ? "true" : "false");
+                    if (pass) mcp_puts(&d, ",\"report\":null,\"report_truncated\":true");
+                    else {
+                        mcp_puts(&d, ",\"report\":");
+                        mcp_puts(&d, report);
+                    }
+                    mcp_putc(&d, '}');
+                    if (!d.err) break;
+                }
                 if (d.err) err->details[0] = 0;
             }
             return -1;
