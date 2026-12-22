@@ -3853,12 +3853,17 @@ static void ana_clear(void)
     if (lv && !gui_menu_shown() && !hdmi_code && !RECORDING) redraw();
 }
 
-static void ana_display(struct vram_info *v,const void *src,int mode)
+static void ana_display(struct vram_info *v,const void *src,int mode, uint8_t **scratch)
 {
-    uint8_t *image=malloc(ANA_W*ANA_MAX);
-    if (!image || src!=get_lcd_422_buf())
+    if (src!=get_lcd_422_buf())
     {
-        if (image) free(image);
+        ana_clear();
+        return;
+    }
+    if (!*scratch) *scratch = malloc(ANA_W * ANA_MAX);
+    uint8_t *image = *scratch;
+    if (!image)
+    {
         ana_clear();
         return;
     }
@@ -3881,7 +3886,6 @@ static void ana_display(struct vram_info *v,const void *src,int mode)
             shown=1;
         }
     )
-    free(image);
     if (shown) ana_visible=1;
     else ana_clear();
 }
@@ -3915,7 +3919,7 @@ static void draw_passive_level(void)
 
 /* Called only by the existing low-priority scope path. Stage before taking
  * the bitmap lock and discard the tile if the completed buffer changed. */
-static void draw_lcd_aid(void)
+static void draw_lcd_aid(uint8_t **scratch)
 {
 #ifdef CONFIG_5D4
     if (ana_visible && (aid_large!=2 || lcd_aid<AID_133 || lcd_aid>AID_200 ||
@@ -3941,7 +3945,7 @@ static void draw_lcd_aid(void)
     point=lcd_point;
     if (aid_large==2 && mode>=AID_133 && mode<=AID_200)
     {
-        ana_display(v,src,mode);
+        ana_display(v,src,mode,scratch);
         return;
     }
     if (aid_large && ((mode>=AID_133 && mode<=AID_200) || mode==AID_GHOST || mode==AID_DIFF))
@@ -4046,7 +4050,7 @@ static void draw_lcd_aid(void)
 }
 #endif
 
-void draw_histogram_and_waveform(int allow_play)
+static void draw_scopes(int allow_play, uint8_t **scratch)
 {
 
     if (menu_active_and_not_hidden()) return;
@@ -4129,13 +4133,21 @@ void draw_histogram_and_waveform(int allow_play)
 #ifdef CONFIG_5D4
     if (!allow_play)
     {
-        draw_lcd_aid();
+        draw_lcd_aid(scratch);
         if (level_enabled) draw_passive_level();
     }
     if (hist_draw || waveform_draw) ml_refresh_display_needed = 1;
 #endif
 }
 
+
+/* Menu and playback callers own their temporary storage independently. */
+void draw_histogram_and_waveform(int allow_play)
+{
+    uint8_t *scratch = NULL;
+    draw_scopes(allow_play, &scratch);
+    if (scratch) free(scratch);
+}
 
 static void
 clearscreen_task( void* unused )
@@ -4598,6 +4610,7 @@ uint32_t last_lv_overlays_mode = 0;
 static void
 livev_lopriority_task( void* unused )
 {
+    uint8_t *scratch = NULL;
     msleep(500);
     TASK_LOOP
     {
@@ -4636,13 +4649,22 @@ livev_lopriority_task( void* unused )
         }
         #endif
 
+#ifdef CONFIG_5D4
+        if (scratch && (aid_large != 2 || lcd_aid < AID_133 || lcd_aid > AID_200 ||
+            !zebra_should_run() || gui_menu_shown() || get_halfshutter_pressed() ||
+            RECORDING || hdmi_code))
+        {
+            free(scratch);
+            scratch = NULL;
+        }
+#endif
         loprio_sleep();
         if (!zebra_should_run())
         {
             if (WAVEFORM_FULLSCREEN && liveview_display_idle() && get_global_draw() && !is_zoom_mode_so_no_zebras() && !gui_menu_shown())
             {
                 if (get_halfshutter_pressed()) clrscr();
-                else draw_histogram_and_waveform(0);
+                else draw_scopes(0, &scratch);
             }
             continue;
         }
@@ -4651,7 +4673,7 @@ livev_lopriority_task( void* unused )
 
         if (!gui_menu_shown())
         {
-            draw_histogram_and_waveform(0);
+            draw_scopes(0, &scratch);
         }
     }
 }
