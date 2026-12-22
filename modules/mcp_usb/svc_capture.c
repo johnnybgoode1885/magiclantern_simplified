@@ -65,16 +65,21 @@ static void bracket_stop(mcp_err *err, const char *files, int shot, int n, const
     }
     {
         mcp_out d;
-        mcp_out_init(&d, err->details, (int)sizeof(err->details));
-        mcp_puts(&d, "{\"files\":");
-        mcp_puts(&d, files && files[0] ? files : "[]");
-        mcp_puts(&d, ",\"completed\":");
-        mcp_put_i32(&d, shot);
-        mcp_puts(&d, ",\"not_attempted\":");
-        mcp_put_i32(&d, n - shot - (shot < n ? 1 : 0));
-        mcp_puts(&d, ",\"restored\":");
-        mcp_puts(&d, restored ? "true" : "false");
-        mcp_putc(&d, '}');
+        int pass;
+        for (pass = 0; pass < 2; pass++) {
+            mcp_out_init(&d, err->details, (int)sizeof(err->details));
+            mcp_puts(&d, "{\"files\":");
+            if (pass) mcp_puts(&d, "null,\"files_truncated\":true");
+            else mcp_puts(&d, files && files[0] ? files : "[]");
+            mcp_puts(&d, ",\"completed\":");
+            mcp_put_i32(&d, shot);
+            mcp_puts(&d, ",\"not_attempted\":");
+            mcp_put_i32(&d, n - shot - (shot < n ? 1 : 0));
+            mcp_puts(&d, ",\"restored\":");
+            mcp_puts(&d, restored ? "true" : "false");
+            mcp_putc(&d, '}');
+            if (!d.err) break;
+        }
     }
 }
 
@@ -246,18 +251,22 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
                                 0, "unknown");
                 } else {
                     mcp_out d;
+                    int pass;
                     mcp_err_set(err, "PARTIAL",
                                 missing == 3 ? "burst stopped after a file that exceeds 32-bit size" :
                                 missing == 2 ? "burst stopped after a path that was not on the card" : "burst stopped after a shot whose file was not identified",
                                 0, "partially_applied");
-                    mcp_out_init(&d, err->details, (int)sizeof(err->details));
-                    mcp_puts(&d, "{\"files\":");
-                    mcp_puts(&d, files);
-                    mcp_puts(&d, ",\"completed\":");
-                    mcp_put_i32(&d, i);
-                    mcp_puts(&d, ",\"not_attempted\":");
-                    mcp_put_i32(&d, count - i - 1);
-                    mcp_putc(&d, '}');
+                    for (pass = 0; pass < 2; pass++) {
+                        mcp_out_init(&d, err->details, (int)sizeof(err->details));
+                        mcp_puts(&d, "{\"files\":");
+                        mcp_puts(&d, pass ? "null,\"files_truncated\":true" : files);
+                        mcp_puts(&d, ",\"completed\":");
+                        mcp_put_i32(&d, i);
+                        mcp_puts(&d, ",\"not_attempted\":");
+                        mcp_put_i32(&d, count - i - 1);
+                        mcp_putc(&d, '}');
+                        if (!d.err) break;
+                    }
                 }
                 return -1;
             }

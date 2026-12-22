@@ -37,14 +37,20 @@ challenge, clock, `limits` and `features`, it reports the on-camera menu state:
 `writes_unlocked`, `profile` (0 when locked) and `confirm_each`. Hosts must
 treat missing `profile`/`confirm_each` (older firmware) as unknown.
 
+The camera allocates the request slots at HELLO and frees them at GOODBYE,
+lease release or lease expiry. HELLO answers `PTP_RC_BUSY` (0x2019) without
+opening a lease when that memory is unavailable; hosts retry later.
+
 SUBMIT success means the request was queued, not that the camera operation succeeded.
-The host retrieves the JSON-RPC result with FETCH, then ACK.
+The host retrieves the JSON-RPC result with FETCH, then ACK. Request ids must
+increase within a lease; an id whose data phase failed may be resent.
 
 ## Resource limits (initial)
 
 | Limit | Value |
 |---|---|
-| JSON request / response page | 16 KiB; assembled response 64 KiB |
+| JSON request / response | 16 KiB |
+| Tool result body | 8 KiB (sent as text and as `structuredContent`) |
 | JSON nesting / tokens | 16 / 1024 |
 | Active request slots / jobs | 2 / 8 |
 | Active bulk handles | 8 |
@@ -54,8 +60,28 @@ The host retrieves the JSON-RPC result with FETCH, then ACK.
 | Owned RAM | 64 KiB individual, 256 KiB aggregate |
 | Lease idle timeout | 60 s |
 
+## Bounded reply details
+
+Lists inside a reply never overflow it. When entries do not fit, the reply
+keeps a count and sets a flag instead:
+
+| Reply | Count | Flag |
+|---|---|---|
+| `fs_delete` recursive plan (`error.details`) | `step_count` | `steps_truncated` |
+| `fs_delete` partial removal (`error.details`) | `removed_count` | `removed_truncated` |
+| `fs_mkdir` with `parents` | | `created_truncated` |
+| `photo_burst` / `photo_bracket` partial stop (`error.details`) | | `files_truncated`, with `files` null |
+| `job_get` | | `result_truncated`, with `result` null |
+
+When the job table is full, a new job replaces the oldest finished one
+(including unconfirmed and partial jobs).
+
+Entering playback drops cached Live View, stream and RAW frames, because
+Canon's playback edits need its shoot memory empty. Only one RAW snapshot
+is held at a time; a new `raw_snapshot` releases the previous one first.
+
 ## Retry and idempotency
 
-Mutations require host `op_id`. Identical retry with the same canonical digest returns the cached result; a reused nonce with different input is a conflict. The cache holds the last 32 mutations of the lease; a new mutation drops the oldest entry, so hosts retry only recent operations. Transport retry is allowed only when the outcome is known or the operation is safely replayable. After reboot or detach, handles expire. Ambiguous capture, delete, restart or commit must be reconciled from status, never blindly repeated (`OUTCOME_UNKNOWN`).
+Mutations require host `op_id`. Identical retry with the same canonical digest returns the cached result; a reused nonce with different input is a conflict. The cache holds the last 32 mutations of the lease; a new mutation drops the oldest entry, so hosts retry only recent operations. Grant counters must strictly increase within a lease. Transport retry is allowed only when the outcome is known or the operation is safely replayable. After reboot or detach, handles expire. Ambiguous capture, delete, restart or commit must be reconciled from status, never blindly repeated (`OUTCOME_UNKNOWN`).
 
 File etags are opaque and weak: size, mtime, path, and the first and last 256 bytes. Directory etags mix one paged listing of immediate children. High-integrity replacement uses `sha256`, not a full-file etag read. USB connect retries once after clearing halted bulk endpoints.

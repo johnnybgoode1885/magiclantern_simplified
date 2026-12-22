@@ -2,8 +2,6 @@
 
 volatile int mcp_core_lock;
 volatile int mcp_unloading;
-uint32_t mcp_used_ids[64];
-int mcp_used_n;
 uint32_t mcp_last_req;
 int mcp_watch_until_ms;
 int mcp_menu_profile;
@@ -31,7 +29,7 @@ int mcp_lease_active;
 mcp_ram mcp_rams[MCP_RAM_OBJS];
 mcp_handle mcp_handles[MCP_HANDLES];
 mcp_job mcp_jobs[MCP_JOBS];
-mcp_slot mcp_slots[MCP_SLOTS];
+mcp_slot *mcp_slots;
 mcp_event mcp_events[MCP_EVENTS];
 int mcp_event_head;
 int mcp_event_count;
@@ -209,9 +207,14 @@ void mcp_expire_lease(void)
     int needs_finalize;
     if (mcp_lease_finalize_only) {
         mcp_apply_deferred_expired_lock();
+        if (!mcp_lease_active) mcp_slots_free();
         return;
     }
-    if (!mcp_lease_active) return;
+    /* Runs inside the worker's poll window, so no slot pointer is live here. */
+    if (!mcp_lease_active) {
+        mcp_slots_free();
+        return;
+    }
     if (plat_now_ms() - mcp_lease_last_ms <= 60000) return;
 
     needs_finalize = (mcp_recording_owned && plat_is_recording()) ||
@@ -232,6 +235,7 @@ void mcp_expire_lease(void)
     mcp_release_owned();
     mcp_grant_reset();
     nonce_reset();
+    mcp_slots_free();
     mcp_expired_lock = 1;
     mcp_priv_confirm = 0;
     if (!plat_is_fake()) {
@@ -280,26 +284,42 @@ int mcp_id_parse(const char *s, const char *prefix, uint32_t *id, uint32_t *gen)
     return 0;
 }
 
+static int job_finished(const mcp_job *j)
+{
+    static const char *const done[] = { "succeeded", "failed", "cancelled", "unconfirmed", "partial", 0 };
+    int k;
+    for (k = 0; done[k]; k++)
+        if (strcmp(j->state, done[k]) == 0) return 1;
+    return 0;
+}
+
 int mcp_job_create(const char *state, const char *result, char *id_out)
 {
-    int i;
-    for (i = 0; i < MCP_JOBS; i++) {
-        if (!mcp_jobs[i].used || strcmp(mcp_jobs[i].state, "succeeded") == 0 ||
-            strcmp(mcp_jobs[i].state, "failed") == 0 || strcmp(mcp_jobs[i].state, "cancelled") == 0) {
-            uint32_t id = mcp_alloc_id();
-            memset(&mcp_jobs[i], 0, sizeof(mcp_jobs[i]));
-            mcp_jobs[i].used = 1;
-            mcp_id_from_u32(mcp_jobs[i].id, "job-", id, 1);
-            strncpy(mcp_jobs[i].state, state, sizeof(mcp_jobs[i].state) - 1);
-            if (result) strncpy(mcp_jobs[i].result, result, sizeof(mcp_jobs[i].result) - 1);
-            mcp_jobs[i].created_ms = plat_now_ms();
-            mcp_jobs[i].progress = strcmp(state, "succeeded") == 0 ? 100 : 0;
-            if (id_out) strncpy(id_out, mcp_jobs[i].id, MCP_ID_MAX - 1);
-            mcp_event_push(10, mcp_jobs[i].id);
-            return i;
-        }
-    }
-    return -1;
+    int i, pick = -1;
+    uint32_t id;
+    /* A free slot first, then the oldest finished job. */
+    for (i = 0; i < MCP_JOBS && pick < 0; i++)
+        if (!mcp_jobs[i].used) pick = i;
+    if (pick < 0)
+        for (i = 0; i < MCP_JOBS; i++)
+            if (job_finished(&mcp_jobs[i]) &&
+                (pick < 0 || mcp_jobs[i].created_ms - mcp_jobs[pick].created_ms < 0))
+                pick = i;
+    if (pick < 0) return -1;
+    id = mcp_alloc_id();
+    memset(&mcp_jobs[pick], 0, sizeof(mcp_jobs[pick]));
+    mcp_jobs[pick].used = 1;
+    mcp_id_from_u32(mcp_jobs[pick].id, "job-", id, 1);
+    strncpy(mcp_jobs[pick].state, state, sizeof(mcp_jobs[pick].state) - 1);
+    if (result && strlen(result) < sizeof(mcp_jobs[pick].result))
+        strcpy(mcp_jobs[pick].result, result);
+    else if (result)
+        mcp_jobs[pick].result_truncated = 1;
+    mcp_jobs[pick].created_ms = plat_now_ms();
+    mcp_jobs[pick].progress = strcmp(state, "succeeded") == 0 ? 100 : 0;
+    if (id_out) strncpy(id_out, mcp_jobs[pick].id, MCP_ID_MAX - 1);
+    mcp_event_push(10, mcp_jobs[pick].id);
+    return pick;
 }
 
 mcp_job *mcp_job_find(const char *id)

@@ -104,23 +104,24 @@ typedef struct {
     char id[MCP_ID_MAX];
     char state[20];
     int progress;
-    char result[1024];
-    char error[256];
+    char result[256];
+    int result_truncated;
     int created_ms;
     int cancel;
 } mcp_job;
 
+/* SUBMIT data lands in payload straight from USB: keep it on whole cache lines. */
 typedef struct {
+    char payload[(MCP_JSON_MAX + 1 + 31) & ~31];
     int used;
     uint32_t request_id;
     int state;
     int acked;
     int cancelled;
-    char payload[MCP_JSON_MAX + 1];
     int payload_len;
     char method[32];
     int is_notification;
-} mcp_slot;
+} __attribute__((aligned(32))) mcp_slot;
 
 typedef struct {
     int kind;
@@ -131,10 +132,11 @@ typedef struct {
 
 typedef struct {
     char op_id[48];
-    char tool[64];
-    char digest[65];
-    char *result;
-    int used;
+    const char *tool;   /* registry name; NULL while the mutation runs */
+    uint8_t digest[32];
+    char *result;       /* tool body; the reply envelope is rebuilt on replay */
+    uint8_t used;
+    uint8_t is_error;
     uint32_t seq;
 } mcp_nonce;
 
@@ -142,6 +144,7 @@ void mcp_out_init(mcp_out *o, char *buf, int cap);
 void mcp_putc(mcp_out *o, char c);
 void mcp_puts(mcp_out *o, const char *s);
 void mcp_putn(mcp_out *o, const char *s, int n);
+int mcp_put_list_item(mcp_out *o, int index, const char *s, int reserve);
 void mcp_put_u32(mcp_out *o, uint32_t v);
 void mcp_put_i32(mcp_out *o, int32_t v);
 void mcp_put_u64s(mcp_out *o, uint64_t v);
@@ -171,11 +174,9 @@ void sha256(const uint8_t *data, uint32_t len, uint8_t out[32]);
 int hmac_sha256(const uint8_t *key, uint32_t key_len, const uint8_t *data, uint32_t len, uint8_t out[32]);
 void nonce_reset(void);
 int nonce_reserve(const char *op_id, mcp_err *err);
-void nonce_commit(const char *op_id, const char *tool, const char *digest, const char *result);
+void nonce_commit(const char *op_id, const char *tool, const char *digest, const char *result, int is_error);
 extern volatile int mcp_core_lock;
 extern volatile int mcp_unloading;
-extern uint32_t mcp_used_ids[64];
-extern int mcp_used_n;
 extern uint32_t mcp_last_req;
 extern int mcp_menu_profile;
 extern int mcp_priv_confirm;
@@ -186,10 +187,12 @@ extern char mcp_video_pending_clip[80];
 extern int mcp_watch_until_ms;
 char plat_drive_letter(const char *volume);
 void mcp_fs_recover(void);
+void mcp_fs_sweep_staging(void);
 void mcp_etag_of_path(const char *native, char *out, int cap);
 const char *mcp_common_unavailable(const char *tool);
 void mcp_clear_capture_state(void);
 void mcp_liveview_reset_owned(void);
+void mcp_liveview_drop_frames(void);
 #ifdef MCP_HOST
 extern int mcp_host_failpoint;
 extern int mcp_host_fail_skip;
@@ -362,6 +365,8 @@ int plat_focus_drive(int near, int steps);
 int plat_powersave(int prohibit);
 int plat_standby(void);
 int plat_wake(void);
+int plat_raw_frame_size(void);
+int plat_playback_active(void);
 int plat_raw_copy(uint8_t *buf, int cap, int *len, int *w, int *h, int *pitch, int *bpp, int *truncated);
 int plat_raw_meta(int *black, int *white, uint32_t *cfa, int area[4]);
 int plat_ml_setting_count(void);
@@ -388,7 +393,11 @@ extern int mcp_lease_active;
 extern mcp_ram mcp_rams[MCP_RAM_OBJS];
 extern mcp_handle mcp_handles[MCP_HANDLES];
 extern mcp_job mcp_jobs[MCP_JOBS];
-extern mcp_slot mcp_slots[MCP_SLOTS];
+/* Allocated at HELLO and freed when the lease ends; NULL while no host is connected. */
+extern mcp_slot *mcp_slots;
+void mcp_slots_free(void);
+int mcp_schema_expand(const char *src, char *dst, int cap);
+void mcp_put_schema(mcp_out *o, const char *src);
 extern mcp_event mcp_events[MCP_EVENTS];
 extern int mcp_event_head;
 extern int mcp_event_count;

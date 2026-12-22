@@ -152,6 +152,39 @@ void mcp_fs_recover(void)
     }
 }
 
+/* At load no handle can own a staging file, so leftover uploads (U*) and
+ * replace temporaries (T*) are orphans. Backups (B*) may hold the only copy
+ * of user data and are kept. */
+static int del_join(char *out, int cap, const char *base, const char *name);
+
+void mcp_fs_sweep_staging(void)
+{
+    const char *drives = "AB";
+    int di;
+    for (di = 0; drives[di]; di++) {
+        char dir[16];
+        int skips = 0, steps = 0;
+        dir[0] = drives[di];
+        dir[1] = ':';
+        memcpy(dir + 2, "/MCPSTG", 8);
+        if (!plat_fs_exists(dir)) continue;
+        while (steps < 256 && skips < 256) {
+            char name[64];
+            char child[96];
+            int child_dir = 0;
+            uint32_t csz = 0, cmt = 0;
+            int lrc = plat_fs_list(dir, skips, name, (int)sizeof(name), &child_dir, &csz, &cmt);
+            steps++;
+            if (lrc < 0) { skips++; continue; }
+            if (lrc == 0) break;
+            if (child_dir || (name[0] != 'U' && name[0] != 'u' && name[0] != 'T' && name[0] != 't') ||
+                del_join(child, (int)sizeof(child), dir, name) < 0 ||
+                plat_fs_remove(child) < 0 || plat_fs_exists(child))
+                skips++;
+        }
+    }
+}
+
 /* FAT 8.3 names may be returned in mixed case by directory enumeration. */
 static int grant_key_path(const char *logical)
 {
@@ -345,15 +378,21 @@ static void etag_of_file(const char *native, uint32_t size, uint32_t mtime, int 
     mcp_out o;
     mix_bytes(&mix, (const uint8_t *)native, (int)strlen(native));
     if (is_dir) {
-        char names[32][128];
-        int isdirs[32];
-        uint32_t sizes[32], mtimes[32];
+        struct etag_page { char names[32][128]; int isdirs[32]; uint32_t sizes[32], mtimes[32]; };
+        struct etag_small { char names[8][128]; int isdirs[8]; uint32_t sizes[8], mtimes[8]; } small;
+        struct etag_page *big = plat_alloc(sizeof(*big));
+        char *names = big ? &big->names[0][0] : &small.names[0][0];
+        int *isdirs = big ? big->isdirs : small.isdirs;
+        uint32_t *sizes = big ? big->sizes : small.sizes;
+        uint32_t *mtimes = big ? big->mtimes : small.mtimes;
+        int page = big ? 32 : 8;
         int start = 0, filled, i, has_more = 0;
-        /* One walk per page. Per-index plat_fs_list restarts FindFirst and stalls the body. */
+        /* One walk per page. Per-index plat_fs_list restarts FindFirst and stalls the body.
+         * Entries are mixed one by one, so the page size does not change the etag. */
         while (start < 4096) {
-            int want = 32;
+            int want = page;
             if (start + want > 4096) want = 4096 - start;
-            filled = plat_fs_list_page(native, start, want, &names[0][0], 128,
+            filled = plat_fs_list_page(native, start, want, names, 128,
                                        isdirs, sizes, mtimes, &has_more);
             if (filled < 0) {
                 mix ^= 0xA5A5A5A5u ^ (uint32_t)start;
@@ -361,7 +400,8 @@ static void etag_of_file(const char *native, uint32_t size, uint32_t mtime, int 
             }
             if (filled == 0) break;
             for (i = 0; i < filled; i++) {
-                mix_bytes(&mix, (const uint8_t *)names[i], (int)strlen(names[i]));
+                const char *name = names + i * 128;
+                mix_bytes(&mix, (const uint8_t *)name, (int)strlen(name));
                 mix ^= sizes[i] * 131u;
                 mix ^= mtimes[i];
                 if (isdirs[i]) mix ^= 0x80000000u;
@@ -371,6 +411,7 @@ static void etag_of_file(const char *native, uint32_t size, uint32_t mtime, int 
         }
         if (start == 4096 && has_more) mix ^= 0x33333333u;
         mix ^= (uint32_t)start * 17u;
+        if (big) plat_free(big);
     } else if (size) {
         /* Weak etag: size/mtime/path plus first and last 256 bytes.
          * Full-file mix reopens FIO for every chunk and stalls list/stat on the body.
@@ -914,7 +955,6 @@ static int refuse_protected_native(const char *native, mcp_err *err)
 {
     char logical[MCP_PATH_MAX];
     char norm[MCP_PATH_MAX];
-    mcp_err nerr;
     int i = 0;
     if (!native || native[1] != ':' || native[2] != '/') {
         mcp_err_set(err, "INVALID_ARGUMENT", "delete path is not a volume path", 0, "not_applied");
@@ -925,8 +965,7 @@ static int refuse_protected_native(const char *native, mcp_err *err)
         i++;
     }
     logical[i] = 0;
-    memset(&nerr, 0, sizeof(nerr));
-    if (mcp_path_normalize("sd", logical, norm, sizeof(norm), &nerr) < 0) {
+    if (mcp_path_normalize("sd", logical, norm, sizeof(norm), err) < 0) {
         mcp_err_set(err, "PERMISSION_DENIED", "protected path", 0, "not_applied");
         return -1;
     }
@@ -937,90 +976,80 @@ static int refuse_protected_native(const char *native, mcp_err *err)
     return 0;
 }
 
-/* Collect delete steps: files first within each directory, then the directory itself. */
+static int del_add_step(char steps[][176], int *nsteps, const char *path, mcp_err *err)
+{
+    int k = 0;
+    if (*nsteps >= MCP_DEL_STEPS) {
+        mcp_err_set(err, "OUT_OF_RANGE", "delete plan is too large", 0, "not_applied");
+        return -1;
+    }
+    while (path[k] && k + 1 < 176) {
+        steps[*nsteps][k] = path[k];
+        k++;
+    }
+    steps[*nsteps][k] = 0;
+    (*nsteps)++;
+    return 0;
+}
+
+/* Collect delete steps: files first within each directory, then the directory itself.
+ * Entries are re-read by index so each level keeps only one name on the worker stack. */
 static int del_plan_tree(const char *native, int depth, int *files, uint32_t *bytes,
                         char steps[][176], int *nsteps, mcp_err *err)
 {
-    char names[MCP_DEL_FILES][128];
-    int isdir[MCP_DEL_FILES];
-    uint32_t sizes[MCP_DEL_FILES];
+    char name[128];
+    char child[176];
     int n = 0, i, child_dir = 0, lrc;
     uint32_t csz = 0, cmt = 0;
-    char extra[128];
     if (depth > MCP_DEL_DEPTH) {
         mcp_err_set(err, "UNSUPPORTED", "directory nesting exceeds the delete plan", 0, "not_applied");
         return -1;
     }
     if (refuse_protected_native(native, err) < 0) return -1;
-    while (n < MCP_DEL_FILES) {
-        lrc = plat_fs_list(native, n, names[n], (int)sizeof(names[n]), &child_dir, &csz, &cmt);
+    for (;;) {
+        lrc = plat_fs_list(native, n, name, (int)sizeof(name), &child_dir, &csz, &cmt);
         if (lrc < 0) {
             mcp_err_set(err, "OUT_OF_RANGE", "directory entry name exceeds list buffer", 0, "not_applied");
             return -1;
         }
         if (lrc == 0) break;
-        isdir[n] = child_dir;
-        sizes[n] = csz;
-        n++;
-    }
-    lrc = plat_fs_list(native, n, extra, (int)sizeof(extra), &child_dir, &csz, &cmt);
-    if (lrc < 0) {
-        mcp_err_set(err, "OUT_OF_RANGE", "directory entry name exceeds list buffer", 0, "not_applied");
-        return -1;
-    }
-    if (lrc > 0) {
-        mcp_err_set(err, "OUT_OF_RANGE", "directory has more than 16 direct entries", 0, "not_applied");
-        return -1;
+        if (++n > MCP_DEL_FILES) {
+            mcp_err_set(err, "OUT_OF_RANGE", "directory has more than 16 direct entries", 0, "not_applied");
+            return -1;
+        }
     }
     for (i = 0; i < n; i++) {
-        char child[176];
-        if (del_join(child, (int)sizeof(child), native, names[i]) < 0) {
+        lrc = plat_fs_list(native, i, name, (int)sizeof(name), &child_dir, &csz, &cmt);
+        if (lrc <= 0) {
+            mcp_err_set(err, "CONFLICT", "directory changed while planning the delete", 1, "not_applied");
+            return -1;
+        }
+        if (del_join(child, (int)sizeof(child), native, name) < 0) {
             mcp_err_set(err, "OUT_OF_RANGE", "delete path does not fit", 0, "not_applied");
             return -1;
         }
         if (refuse_protected_native(child, err) < 0) return -1;
-        if (isdir[i]) {
+        if (child_dir) {
+            if (depth + 1 > MCP_DEL_DEPTH) {
+                mcp_err_set(err, "UNSUPPORTED", "directory nesting exceeds the delete plan", 0, "not_applied");
+                return -1;
+            }
             if (del_plan_tree(child, depth + 1, files, bytes, steps, nsteps, err) < 0) return -1;
         } else {
             if (*files >= MCP_DEL_FILES) {
                 mcp_err_set(err, "OUT_OF_RANGE", "recursive delete accepts at most 16 files", 0, "not_applied");
                 return -1;
             }
-            if (*nsteps >= MCP_DEL_STEPS) {
-                mcp_err_set(err, "OUT_OF_RANGE", "delete plan is too large", 0, "not_applied");
-                return -1;
-            }
-            if (*bytes + sizes[i] < *bytes) {
+            if (*bytes + csz < *bytes) {
                 mcp_err_set(err, "OUT_OF_RANGE", "directory contents exceed the delete plan", 0, "not_applied");
                 return -1;
             }
-            {
-                int k = 0;
-                while (child[k] && k + 1 < 176) {
-                    steps[*nsteps][k] = child[k];
-                    k++;
-                }
-                steps[*nsteps][k] = 0;
-            }
-            (*nsteps)++;
+            if (del_add_step(steps, nsteps, child, err) < 0) return -1;
             (*files)++;
-            *bytes += sizes[i];
+            *bytes += csz;
         }
     }
-    if (*nsteps >= MCP_DEL_STEPS) {
-        mcp_err_set(err, "OUT_OF_RANGE", "delete plan is too large", 0, "not_applied");
-        return -1;
-    }
-    {
-        int k = 0;
-        while (native[k] && k + 1 < 176) {
-            steps[*nsteps][k] = native[k];
-            k++;
-        }
-        steps[*nsteps][k] = 0;
-    }
-    (*nsteps)++;
-    return 0;
+    return del_add_step(steps, nsteps, native, err);
 }
 
 int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
@@ -1302,11 +1331,9 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
                                     int k;
                                     mcp_out_init(&d, err->details, (int)sizeof(err->details));
                                     mcp_puts(&d, "{\"created\":[");
-                                    for (k = 0; k < made_n; k++) {
-                                        if (k) mcp_putc(&d, ',');
-                                        mcp_put_json_str(&d, made[k]);
-                                    }
-                                    mcp_puts(&d, "]}");
+                                    for (k = 0; k < made_n; k++)
+                                        if (mcp_put_list_item(&d, k, made[k], 32) < 0) break;
+                                    mcp_puts(&d, k < made_n ? "],\"created_truncated\":true}" : "]}");
                                 }
                                 return -1;
                             }
@@ -2287,84 +2314,69 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
             return -1;
         }
         if (is_dir && recursive) {
-            int confirm = 0;
-            if (json_get_bool(args, "confirm_plan", &confirm, 0, 0, err) < 0) return -1;
-            if (confirm) {
-                char steps[MCP_DEL_STEPS][176];
-                int nsteps = 0, files = 0, i;
-                uint32_t bytes = 0;
-                if (del_plan_tree(native, 0, &files, &bytes, steps, &nsteps, err) < 0) return -1;
-                for (i = 0; i < nsteps; i++) {
-                    if (plat_fs_remove(steps[i]) < 0) {
-                        mcp_err_set(err, i ? "PARTIAL" : "IO_ERROR",
-                                    i ? "some paths were removed; the delete plan stopped" : "delete plan failed on the first path",
-                                    0, i ? "partially_applied" : "not_applied");
-                        if (i) {
-                            mcp_out d;
-                            int k;
-                            mcp_out_init(&d, err->details, (int)sizeof(err->details));
-                            mcp_puts(&d, "{\"removed\":[");
-                            for (k = 0; k < i && k < 8; k++) {
-                                if (k) mcp_putc(&d, ',');
-                                mcp_put_json_str(&d, steps[k]);
-                            }
-                            mcp_puts(&d, "]}");
-                        }
-                        return -1;
-                    }
-                }
-                mcp_bump_revision();
-                if (mcp_job_create("succeeded", logical, job) < 0) job[0] = 0;
-                mcp_write_ok_prefix(r);
-                mcp_puts(r, "{\"job_id\":");
-                mcp_put_job_id(r, job);
-                mcp_puts(r, ",\"state\":\"succeeded\",\"affected\":");
-                mcp_put_i32(r, nsteps);
-                mcp_puts(r, ",\"files\":");
-                mcp_put_i32(r, files);
-                mcp_puts(r, ",\"bytes\":");
-                mcp_put_u64s(r, bytes);
-                mcp_puts(r, ",\"directory_removed\":true}");
-                mcp_write_ok_suffix(r);
-                return 0;
-            }
-            {
-            char steps[MCP_DEL_STEPS][176];
-            int nsteps = 0, files = 0, i, first = 1;
+            int confirm = 0, nsteps = 0, files = 0, i, rc = -1;
             uint32_t bytes = 0;
-            mcp_err perr;
-            memset(&perr, 0, sizeof(perr));
-            if (del_plan_tree(native, 0, &files, &bytes, steps, &nsteps, &perr) < 0) {
-                mcp_err_set(err, perr.code[0] ? perr.code : "APPROVAL_REQUIRED",
-                            perr.message[0] ? perr.message : "recursive delete requires confirm_plan",
-                            0, "not_applied");
-                if (perr.details[0]) {
-                    strncpy(err->details, perr.details, sizeof(err->details) - 1);
-                    err->details[sizeof(err->details) - 1] = 0;
-                }
+            char (*steps)[176];
+            if (json_get_bool(args, "confirm_plan", &confirm, 0, 0, err) < 0) return -1;
+            /* Off the worker stack: the plan recursion already uses most of it. */
+            steps = plat_alloc(MCP_DEL_STEPS * 176);
+            if (!steps) {
+                mcp_err_set(err, "QUOTA_EXCEEDED", "delete plan buffer could not be allocated", 1, "not_applied");
                 return -1;
             }
-            mcp_err_set(err, "APPROVAL_REQUIRED", "recursive delete requires confirm_plan", 0, "not_applied");
-            {
+            if (del_plan_tree(native, 0, &files, &bytes, steps, &nsteps, err) < 0) goto del_done;
+            if (!confirm) {
                 mcp_out plan;
-                plan.buf = err->details;
-                plan.cap = (int)sizeof(err->details);
-                plan.len = 0;
-                plan.err = 0;
+                mcp_err_set(err, "APPROVAL_REQUIRED", "recursive delete requires confirm_plan", 0, "not_applied");
+                mcp_out_init(&plan, err->details, (int)sizeof(err->details));
                 mcp_puts(&plan, "{\"files\":");
                 mcp_put_i32(&plan, files);
                 mcp_puts(&plan, ",\"bytes\":");
                 mcp_put_u64s(&plan, bytes);
+                mcp_puts(&plan, ",\"step_count\":");
+                mcp_put_i32(&plan, nsteps);
                 mcp_puts(&plan, ",\"steps\":[");
-                for (i = 0; i < nsteps; i++) {
-                    if (!first) mcp_putc(&plan, ',');
-                    first = 0;
-                    mcp_put_json_str(&plan, steps[i]);
+                for (i = 0; i < nsteps; i++)
+                    if (mcp_put_list_item(&plan, i, steps[i], 32) < 0) break;
+                mcp_puts(&plan, i < nsteps ? "],\"steps_truncated\":true}" : "]}");
+                goto del_done;
+            }
+            for (i = 0; i < nsteps; i++) {
+                if (plat_fs_remove(steps[i]) < 0) {
+                    mcp_err_set(err, i ? "PARTIAL" : "IO_ERROR",
+                                i ? "some paths were removed; the delete plan stopped" : "delete plan failed on the first path",
+                                0, i ? "partially_applied" : "not_applied");
+                    if (i) {
+                        mcp_out d;
+                        int k;
+                        mcp_out_init(&d, err->details, (int)sizeof(err->details));
+                        mcp_puts(&d, "{\"removed_count\":");
+                        mcp_put_i32(&d, i);
+                        mcp_puts(&d, ",\"removed\":[");
+                        for (k = 0; k < i; k++)
+                            if (mcp_put_list_item(&d, k, steps[k], 32) < 0) break;
+                        mcp_puts(&d, k < i ? "],\"removed_truncated\":true}" : "]}");
+                    }
+                    goto del_done;
                 }
-                mcp_puts(&plan, "]}");
             }
-            return -1;
-            }
+            mcp_bump_revision();
+            if (mcp_job_create("succeeded", logical, job) < 0) job[0] = 0;
+            mcp_write_ok_prefix(r);
+            mcp_puts(r, "{\"job_id\":");
+            mcp_put_job_id(r, job);
+            mcp_puts(r, ",\"state\":\"succeeded\",\"affected\":");
+            mcp_put_i32(r, nsteps);
+            mcp_puts(r, ",\"files\":");
+            mcp_put_i32(r, files);
+            mcp_puts(r, ",\"bytes\":");
+            mcp_put_u64s(r, bytes);
+            mcp_puts(r, ",\"directory_removed\":true}");
+            mcp_write_ok_suffix(r);
+            rc = 0;
+del_done:
+            plat_free(steps);
+            return rc;
         }
         if (is_dir) {
             char nm[128];

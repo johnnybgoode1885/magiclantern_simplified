@@ -290,54 +290,14 @@ static int file_size32(const char *native, uint32_t *size)
     return 0;
 }
 
-static uint32_t file_mtime_from_parent(const char *native)
-{
-    char parent[160];
-    const char *base;
-    struct fio_file *file;
-    struct fio_dirent *dir;
-    int n = 0;
-    if (!native) return 0;
-    base = strrchr(native, '/');
-    if (!base || !base[1]) return 0;
-    while (native[n] && native + n < base && n + 1 < (int)sizeof(parent)) {
-        parent[n] = native[n];
-        n++;
-    }
-    parent[n] = 0;
-    if (!parent[0]) return 0;
-    file = alloc_fio_file();
-    if (!file) return 0;
-    dir = FIO_FindFirstEx(parent, file);
-    if (!dir || IS_ERROR(dir)) {
-        plat_free(file);
-        return 0;
-    }
-    {
-        int walked = 0;
-        do {
-            struct file_info info = convert_fio_file_info(file);
-            if (strcmp(info.name, base + 1) == 0) {
-                uint32_t mt = (uint32_t)info.timestamp;
-                FIO_FindClose(dir);
-                plat_free(file);
-                return mt;
-            }
-            walked++;
-        } while (walked < 4096 && FIO_FindNextEx(dir, file) == 0);
-    }
-    FIO_FindClose(dir);
-    plat_free(file);
-    return 0;
-}
-
+/* The 5D4 fio_file timestamp offset is unverified (that word holds the file
+ * size), so modification times are reported as unknown. */
 int plat_fs_stat(const char *native, int *isdir, uint32_t *size, uint32_t *mtime, uint32_t *attr)
 {
     uint32_t sz = 0;
     int src;
     if (is_dir(native)) {
-        /* Directory mtime from the parent listing when FIO reports it. */
-        *isdir = 1; *size = 0; *mtime = file_mtime_from_parent(native); *attr = 0x10;
+        *isdir = 1; *size = 0; *mtime = 0; *attr = 0x10;
         return 0;
     }
     src = file_size32(native, &sz);
@@ -346,7 +306,7 @@ int plat_fs_stat(const char *native, int *isdir, uint32_t *size, uint32_t *mtime
     if (src < 0 && file_size32(native, &sz) == -2) return -2;
     *isdir = 0;
     *size = sz;
-    *mtime = file_mtime_from_parent(native);
+    *mtime = 0;
     *attr = 0x20;
     return 0;
 }
@@ -395,7 +355,7 @@ int plat_fs_list_page(const char *native, int start, int limit,
         slot[ncap - 1] = 0;
         di = (info.mode & 0x10) ? 1 : 0;
         sz = info.size;
-        mt = (uint32_t)info.timestamp;
+        mt = 0;
         if (!di) {
             char child[128];
             uint32_t fsz = 0;
@@ -1050,6 +1010,66 @@ static int dcim_logical_file(const char *prefix, int number, const char *const *
     return found ? 0 : -1;
 }
 
+/* Find XXXX####.EXT in the DCIM folder for any four-character prefix: user-set
+ * file names (e.g. IMGL) and Adobe RGB (_MG_) replace IMG_. Earlier extensions win. */
+static int dcim_numbered_file(int number, const char *const *exts, char *out, int cap)
+{
+    const char *dcim = get_dcim_dir();
+    const char *drive_end;
+    struct fio_file *file;
+    struct fio_dirent *dir;
+    char name[32];
+    int best_rank = -1, n = 0, k;
+    char num[5];
+    int v = number % 10000;
+    if (!out || cap < 2 || !exts || number < 1 || !dcim || !dcim[0]) return -1;
+    out[0] = 0;
+    name[0] = 0;
+    num[0] = (char)('0' + (v / 1000) % 10);
+    num[1] = (char)('0' + (v / 100) % 10);
+    num[2] = (char)('0' + (v / 10) % 10);
+    num[3] = (char)('0' + (v % 10));
+    num[4] = 0;
+    file = alloc_fio_file();
+    if (!file) return -1;
+    dir = FIO_FindFirstEx(dcim, file);
+    if (!dir || IS_ERROR(dir)) {
+        plat_free(file);
+        return -1;
+    }
+    do {
+        struct file_info info = convert_fio_file_info(file);
+        const char *dot = strrchr(info.name, '.');
+        int e;
+        if ((info.mode & 0x10) || !dot || dot - info.name != 8 || strncmp(info.name + 4, num, 4) != 0)
+            continue;
+        for (e = 0; exts[e]; e++) {
+            if (strcmp(dot, exts[e]) != 0) continue;
+            if (best_rank < 0 || e < best_rank) {
+                best_rank = e;
+                strncpy(name, info.name, sizeof(name) - 1);
+                name[sizeof(name) - 1] = 0;
+            }
+            break;
+        }
+    } while (FIO_FindNextEx(dir, file) == 0);
+    FIO_FindClose(dir);
+    plat_free(file);
+    if (best_rank < 0) return -1;
+    drive_end = strchr(dcim, ':');
+    drive_end = drive_end ? drive_end + 1 : dcim;
+    if (*drive_end != '/') return -1;
+    while (drive_end[n] && n + 1 < cap) { out[n] = drive_end[n]; n++; }
+    if (n > 0 && out[n - 1] != '/' && n + 1 < cap) out[n++] = '/';
+    for (k = 0; name[k] && n + 1 < cap; k++) out[n++] = name[k];
+    out[n] = 0;
+    if (name[k]) {
+        out[0] = 0;
+        return -1;
+    }
+    return 0;
+}
+
 int plat_photo_capture(int autofocus, char *file_out, int fcap)
 {
     struct card_info *card = get_shooting_card();
@@ -1065,8 +1085,9 @@ int plat_photo_capture(int autofocus, char *file_out, int fcap)
         waited += 50;
     }
     /* Only bind a DCIM path when the file counter advanced for this shot. */
-    if (file_out && fcap > 24 && card && before >= 0 && card->file_number > before)
-        (void)dcim_logical_file("IMG_", card->file_number, exts, file_out, fcap);
+    if (file_out && fcap > 24 && card && before >= 0 && card->file_number > before &&
+        dcim_logical_file("IMG_", card->file_number, exts, file_out, fcap) < 0)
+        (void)dcim_numbered_file(card->file_number, exts, file_out, fcap);
     return 0;
 }
 
@@ -1103,6 +1124,8 @@ void plat_last_clip(char *out, int cap)
                                       video_last_clip, (int)sizeof(video_last_clip)) == 0)
                     break;
             }
+            if (!video_last_clip[0])
+                (void)dcim_numbered_file(card->file_number, exts, video_last_clip, (int)sizeof(video_last_clip));
         }
     }
     if (!video_last_clip[0]) return;
@@ -1135,13 +1158,21 @@ int plat_video_stop(void)
                                   video_last_clip, (int)sizeof(video_last_clip)) == 0)
                 break;
         }
+        if (!video_last_clip[0])
+            (void)dcim_numbered_file(card->file_number, exts, video_last_clip, (int)sizeof(video_last_clip));
     }
     return 0;
 }
 int plat_lv_enable(void)
 {
+    int waited = 0;
     if (get_halfshutter_pressed()) return -1;
     force_liveview();
+    /* Frames are mapped some time after the LV flag rises. */
+    while (waited < 3000 && (!lv || plat_lv_geometry(0, 0, 0, 0, 0) < 0)) {
+        msleep(50);
+        waited += 50;
+    }
     return 0;
 }
 int plat_lv_disable(void) { close_liveview(); return 0; }
@@ -1265,6 +1296,11 @@ int plat_wake(void)
     if (!lv_paused) return 0;
     return ResumeLiveView() ? 0 : -1;
 }
+int plat_raw_frame_size(void)
+{
+    return raw_info.buffer ? raw_info.frame_size : 0;
+}
+int plat_playback_active(void) { return is_play_or_qr_mode(); }
 int plat_raw_copy(uint8_t *buf, int cap, int *len, int *w, int *h, int *pitch, int *bpp, int *truncated)
 {
     int n;

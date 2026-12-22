@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import os
 from pathlib import Path
 
@@ -227,6 +228,48 @@ def c_escape(s: str) -> str:
     return s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
 
+SCHEMA_TOKEN_MAX = 31
+_PROP_RE = re.compile(r'"[A-Za-z_]+":\{"type":"[a-z]+"(?:,"[A-Za-z]+":(?:-?[0-9]+|\[[^\]]*\]|"[^"]*"))*\}')
+_STRUCT = (
+    '{"type":"object","properties":{', ',"additionalProperties":false', ',"required":["',
+    '{"type":"string","maxLength":', '{"type":"integer","minimum":', ',"maximum":',
+    '{"type":"boolean"}', '"type":"', ',"maxLength":', '{"type":"array","items":',
+    ',"maximum":4294967295}', ',"maximum":2147483647}', '"enum":["', ',"pattern":"^[0-9]+$"}',
+)
+
+
+def schema_tokens(schemas):
+    """Pick repeated fragments greedily. Bytes 1..31 never occur in compact JSON,
+    so each token expands to exactly one fragment and decoding needs no nesting."""
+    texts = sorted(set(schemas))
+    cands = set(_STRUCT)
+    for t in texts:
+        cands.update(m.group() for m in _PROP_RE.finditer(t))
+    picked = []
+    while len(picked) < SCHEMA_TOKEN_MAX:
+        best = None
+        for c in sorted(cands):
+            gain = sum(t.count(c) for t in texts) * (len(c) - 1) - (len(c) + 1)
+            if gain > 0 and (best is None or gain > best[0]):
+                best = (gain, c)
+        if not best:
+            break
+        picked.append(best[1])
+        cands.discard(best[1])
+        texts = [t.replace(best[1], chr(len(picked))) for t in texts]
+    return picked
+
+
+def compact_schema(schema, tokens):
+    for i, frag in enumerate(tokens, 1):
+        schema = schema.replace(frag, chr(i))
+    return schema
+
+
+def c_escape_compact(s: str) -> str:
+    return "".join("\\%03o" % ord(ch) if ord(ch) < 32 else ch for ch in c_escape(s))
+
+
 def main() -> None:
     names = [t["name"] for t in TOOLS]
     assert len(names) == len(set(names)), "duplicate tool names"
@@ -250,6 +293,9 @@ def main() -> None:
     }
     (ROOT / "errors.json").write_text(json.dumps(errors, indent=2) + "\n", encoding="utf-8")
 
+    schemas = [json.dumps(t["inputSchema"], separators=(",", ":")) for t in TOOLS]
+    tokens = schema_tokens(schemas)
+    schema_max = (max(len(x) for x in schemas) + 1 + 63) // 64 * 64
     h = [
         "#ifndef MCP_SCHEMA_GEN_H",
         "#define MCP_SCHEMA_GEN_H",
@@ -266,19 +312,26 @@ def main() -> None:
         "};",
         "extern const struct mcp_tool_desc mcp_tools[];",
         "extern const int mcp_tool_count;",
+        "/* Schemas are stored compact: byte N in 1..31 stands for mcp_schema_tokens[N]. */",
+        "extern const char *const mcp_schema_tokens[];",
+        "extern const int mcp_schema_token_count;",
+        "#define MCP_SCHEMA_MAX %d" % schema_max,
         "#endif",
         "",
     ]
     (MOD / "schema_gen.h").write_text("\n".join(h), encoding="utf-8")
-    c = ['#include "schema_gen.h"', "", "const struct mcp_tool_desc mcp_tools[] = {"]
+    c = ['#include "schema_gen.h"', "", "const char *const mcp_schema_tokens[] = {", "    0,"]
+    c += ['    "%s",' % c_escape(frag) for frag in tokens]
+    c += ["};", "const int mcp_schema_token_count = %d;" % (len(tokens) + 1), ""]
+    c.append("const struct mcp_tool_desc mcp_tools[] = {")
     for t in TOOLS:
-        schema = json.dumps(t["inputSchema"], separators=(",", ":"))
+        schema = compact_schema(json.dumps(t["inputSchema"], separators=(",", ":")), tokens)
         c.append(
             '    {"%s", "%s", "%s", %d, %d, %d, %d, %d, %d},'
             % (
                 t["name"],
                 c_escape(t["description"]),
-                c_escape(schema),
+                c_escape_compact(schema),
                 RISK_N[t["risk"]],
                 t["profile"],
                 1 if t["host"] else 0,

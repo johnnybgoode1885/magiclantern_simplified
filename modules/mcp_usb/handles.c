@@ -80,7 +80,8 @@ int mcp_handle_ensure_blob(mcp_handle *h, uint32_t need)
 }
 
 int mcp_stage_defer;
-#define MCP_STAGE_PENDING 16
+/* One per handle; the PTP task releases at most every open handle before the worker sweeps. */
+#define MCP_STAGE_PENDING MCP_HANDLES
 static char mcp_stage_pending[MCP_STAGE_PENDING][160];
 static int mcp_stage_pending_n;
 

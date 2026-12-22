@@ -2,6 +2,7 @@
 
 static uint32_t lv_still_id;
 static uint32_t lv_stream_id;
+static uint32_t lv_raw_id;
 static int stream_have_copy;
 static int stream_last_ms;
 static int stream_interval_ms = 500;
@@ -13,7 +14,7 @@ static void release_preview(uint32_t id)
     mcp_handle *h;
     if (!id) return;
     h = mcp_handle_find_id(id);
-    if (h && h->kind == 4) mcp_handle_release(h);
+    if (h && (h->kind == 4 || h->kind == 5)) mcp_handle_release(h);
 }
 
 /* Prefer a full-frame heap blob when geometry exceeds MCP_STAGE_MAX. */
@@ -46,12 +47,26 @@ static int fill_lv_handle(mcp_handle *handle, int *len, int *w, int *h,
     return 0;
 }
 
+void mcp_liveview_drop_frames(void)
+{
+    if (!lv_still_id && !lv_stream_id && !lv_raw_id) return;
+    release_preview(lv_still_id);
+    release_preview(lv_stream_id);
+    release_preview(lv_raw_id);
+    lv_still_id = 0;
+    lv_stream_id = 0;
+    lv_raw_id = 0;
+    stream_have_copy = 0;
+}
+
 void mcp_liveview_reset_owned(void)
 {
     release_preview(lv_still_id);
     release_preview(lv_stream_id);
+    release_preview(lv_raw_id);
     lv_still_id = 0;
     lv_stream_id = 0;
+    lv_raw_id = 0;
     stream_have_copy = 0;
     stream_last_ms = 0;
     stream_interval_ms = 500;
@@ -472,6 +487,7 @@ int mcp_svc_liveview(const char *name, const jobject *args, mcp_out *r, mcp_err 
     if (strcmp(name, "raw_snapshot") == 0) {
         char source[16];
         int len = 0, w = 0, h = 0, pitch = 0, bpp = 0, truncated = 0;
+        uint32_t need;
         mcp_handle *handle;
         if (json_get_str(args, "source", source, sizeof(source), 1, err) < 0) return -1;
         if (strcmp(source, "photo_raw") != 0 && strcmp(source, "liveview_raw") != 0) {
@@ -491,12 +507,25 @@ int mcp_svc_liveview(const char *name, const jobject *args, mcp_out *r, mcp_err 
             mcp_err_set(err, "UNSUPPORTED", "photo RAW is not mapped separately from Live View RAW", 0, "not_applied");
             return -1;
         }
+        {
+            int frame = plat_raw_frame_size();
+            if (frame <= 0) {
+                mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "RAW buffer is not mapped", 1, "not_applied");
+                return -1;
+            }
+            need = frame > MCP_LV_FRAME_MAX ? MCP_LV_FRAME_MAX : (uint32_t)frame;
+        }
+        /* One RAW copy at a time, even if the new copy then fails: frames over
+         * 512 KiB come from Canon's shoot memory, which must be empty before some
+         * playback operations. */
+        release_preview(lv_raw_id);
+        lv_raw_id = 0;
         handle = mcp_handle_alloc(5);
         if (!handle) {
             mcp_err_set(err, "QUOTA_EXCEEDED", "no free handles", 1, "not_applied");
             return -1;
         }
-        if (mcp_handle_ensure_blob(handle, MCP_LV_FRAME_MAX) < 0) {
+        if (mcp_handle_ensure_blob(handle, need) < 0) {
             mcp_handle_release(handle);
             mcp_err_set(err, "QUOTA_EXCEEDED", "RAW frame buffer could not be allocated", 1, "not_applied");
             return -1;
@@ -511,6 +540,7 @@ int mcp_svc_liveview(const char *name, const jobject *args, mcp_out *r, mcp_err 
         if ((uint32_t)len > mcp_handle_cap(handle)) len = (int)mcp_handle_cap(handle);
         handle->size = (uint32_t)len;
         handle->received = (uint32_t)len;
+        lv_raw_id = handle->id;
         mcp_write_ok_prefix(r);
         mcp_puts(r, "{\"object_id\":");
         {
