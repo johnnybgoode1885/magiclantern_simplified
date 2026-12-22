@@ -167,6 +167,7 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
                     mcp_handle_release(&mcp_handles[hi]);
             }
             mcp_update_used = 0;
+            mcp_update_bytes = 0;
             if (strcmp(mcp_update_state, "STAGING") == 0 || strcmp(mcp_update_state, "VERIFIED") == 0)
                 strncpy(mcp_update_state, "ABORTED", sizeof(mcp_update_state) - 1);
         }

@@ -267,6 +267,8 @@ static void test_fs_and_policy(void)
     plat_set_profile(4);
     rpc("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_mkdir\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/TMP\"},\"_mcp\":{\"op_id\":\"op2\"}}}", json, sizeof(json));
     expect(strstr(json, "created") != NULL || strstr(json, "TMP") != NULL, "fs_mkdir");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_stat\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM/README.TXT\"},\"_mcp\":{\"op_id\":\"op2\"}}}", json, sizeof(json));
+    expect(strstr(json, "etag") && !strstr(json, "CONFLICT"), "read-only tool ignores a mutation's op_id");
 }
 
 static uint32_t test_grant_counter = 1;
