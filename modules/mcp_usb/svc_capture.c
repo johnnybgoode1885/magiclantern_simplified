@@ -6,19 +6,6 @@ static int shot_count(int *count)
     return plat_shutter_count_per_shot() && plat_shutter_count(count) == 0;
 }
 
-static int parse_i32(const char *s)
-{
-    int sign = 1;
-    int v = 0;
-    if (!s || !s[0]) return 0;
-    if (*s == '-') { sign = -1; s++; }
-    while (*s >= '0' && *s <= '9') {
-        v = v * 10 + (*s - '0');
-        s++;
-    }
-    return v * sign;
-}
-
 static int saved_file_bytes(const char *logical, uint32_t *size)
 {
     char dest[8];
@@ -367,7 +354,7 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
     }
     if (strcmp(name, "photo_bracket") == 0) {
         const jfield *ev;
-        int32_t offsets[9];
+        int32_t offsets[9], ev_base = 0;
         int n = 0, k, restore = 1, shot = 0;
         int shutter_before = 0, shutter_after = 0, have_before = 0;
         int rem_before = 0, rem_after = 0, have_rem_before = 0;
@@ -427,7 +414,20 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
             return -1;
         }
         cur[0] = 0;
-        plat_setting_get("exposure_compensation", cur, sizeof(cur));
+        /* Offsets are relative to the current value, and restore writes it back:
+         * without it the bracket would set values it cannot undo. */
+        if (plat_setting_get("exposure_compensation", cur, sizeof(cur)) < 0 ||
+            mcp_parse_i32(cur, &ev_base) < 0) {
+            mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "current exposure compensation is not readable", 1, "not_applied");
+            return -1;
+        }
+        for (k = 0; k < n; k++) {
+            int64_t target = (int64_t)ev_base + offsets[k];
+            if (target < -2147483648LL || target > 2147483647LL) {
+                mcp_err_set(err, "OUT_OF_RANGE", "bracket offset moves exposure compensation out of range", 0, "not_applied");
+                return -1;
+            }
+        }
         {
             const jfield *base = json_get(args, "base_settings");
             if (base) {
@@ -456,7 +456,7 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
             mcp_out vo;
             file[0] = 0;
             mcp_out_init(&vo, val, sizeof(val));
-            mcp_put_i32(&vo, parse_i32(cur) + offsets[k]);
+            mcp_put_i32(&vo, (int32_t)((int64_t)ev_base + offsets[k]));
             if (plat_setting_set("exposure_compensation", val) < 0) {
                 mcp_putc(&fo, ']');
                 bracket_stop(err, files, shot, n, cur, restore, 1);
