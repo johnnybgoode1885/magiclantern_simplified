@@ -32,6 +32,20 @@ GATES = ("H03", "H04", "H05", "H06", "H07", "H08", "H09", "H10", "H11", "H13", "
 PROFILE = {"H03": "destructive", "H04": "control", "H05": "control", "H06": "control", "H07": "control",
            "H08": "control", "H09": "debug-ram", "H10": "read-only", "H11": "destructive", "H13": "destructive",
            "H15": "read-only"}
+RANK = {"read-only": 0, "control": 1, "destructive": 2, "maintenance": 3, "debug-ram": 4}
+_REG = json.loads((ROOT / "protocol" / "registry.json").read_text())
+TOOL_PROFILE = {t["name"]: t["profile"] for t in (_REG["tools"] if isinstance(_REG, dict) else _REG)}
+
+
+def arm_local_confirm(name: str) -> None:
+    """The body requires 'MCP confirm next' armed by hand for each profile 2+ or overwrite call."""
+    try:
+        with open("/dev/tty", "r+") as tty:
+            tty.write(f"Arm 'MCP confirm next' on the camera for {name}, then press Enter: ")
+            tty.flush()
+            tty.readline()
+    except OSError:
+        pass
 
 
 class Session:
@@ -40,6 +54,7 @@ class Session:
         if backend == "usb":
             cmd += ["--path", path]
         self.backend = backend
+        self.profile = profile
         self.env = env
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, text=True, bufsize=1, env=env)
@@ -70,6 +85,20 @@ class Session:
         return json.loads(line)
 
     def tool(self, name: str, args: dict) -> tuple[bool, object, dict | None]:
+        tp = TOOL_PROFILE.get(name, 0)
+        needs_arm = self.backend == "usb" and (tp >= 2 or args.get("overwrite") is True) \
+            and RANK.get(self.profile, 0) >= tp
+        if needs_arm:
+            arm_local_confirm(name)
+        for attempt in range(2):
+            ok, body, err = self._tool(name, args)
+            if not (needs_arm and attempt == 0 and (err or {}).get("code") == "APPROVAL_REQUIRED"
+                    and "local confirmation" in str((err or {}).get("message"))):
+                break
+            arm_local_confirm(name)
+        return ok, body, err
+
+    def _tool(self, name: str, args: dict) -> tuple[bool, object, dict | None]:
         # The dispatcher allows 40 calls per second; the fake clock only advances per call.
         for _ in range(400):
             reply = self._call("tools/call", {"name": name, "arguments": args})
