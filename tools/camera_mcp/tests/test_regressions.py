@@ -136,6 +136,35 @@ class RegressionTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(lines[-1]["result"], {})
 
+    def test_unhashable_cancel_id_keeps_reader_alive(self):
+        proc, lines = run_mcp([
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": [1]}},
+            {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": {"a": 1}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "ping"},
+        ])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(lines[-1], {"jsonrpc": "2.0", "id": 2, "result": {}})
+
+    def test_cancel_reaches_queued_call_but_not_finished_one(self):
+        proc, lines = run_mcp([
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            # id 3 waits in the inbox while id 2 runs on the simulator.
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "camera_state", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "camera_info", "arguments": {}}},
+            {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 3}},
+            # A cancel for an id that never ran must not poison a later call with that id.
+            {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 9}},
+            {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "camera_info", "arguments": {}}},
+        ])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        by_id = {x["id"]: x for x in lines}
+        self.assertFalse(by_id[2]["result"]["isError"], by_id[2])
+        self.assertEqual(by_id[3]["result"]["structuredContent"]["error"]["code"], "CANCELLED")
+        self.assertFalse(by_id[9]["result"]["isError"], by_id[9])
+
     def test_persist_setting_gets_grant(self):
         proc, lines = run_mcp([
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}},
