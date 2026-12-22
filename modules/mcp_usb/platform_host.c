@@ -16,10 +16,6 @@ typedef struct {
 static fake_file files[MCP_FS_FILES];
 static int writes_unlocked = 1;
 static int profile = 4;
-static uint8_t session_key[32] = {
-    '5','d','4','-','m','c','p','-','d','e','v','-','s','e','s','s',
-    'i','o','n','-','k','e','y','-','0','0','0','1','x','x','x','x'
-};
 static int fake_lv;
 static int fake_recording;
 static int fake_clip_n;
@@ -40,12 +36,14 @@ static int fake_wb_ba;
 static int fake_autosleep_s = 30;
 static int fake_shot = 1;
 static int fake_display = 1;
-static int ml_vals[8];
-static const char *ml_keys[8] = {
-    "module.autoload", "module.console", "mcp.writes", "mcp.profile",
-    "battery.drain", "card.test", "cf.workaround", "mcp.enabled"
+#define ML_KEYS 5
+/* Mirrors ml_allow in platform_ml.c; MCP policy keys are never host-settable. */
+static int ml_vals[ML_KEYS];
+static const char *ml_keys[ML_KEYS] = {
+    "module.autoload", "module.console", "battery.drain.rate.rev", "card.test",
+    "cf.workaround"
 };
-static int ml_defs[8] = {0, 0, 0, 0, 108, 1, 0, 1};
+static int ml_defs[ML_KEYS] = {0, 0, 108, 1, 0};
 static int modules_en[4] = {1, 1, 0, 1};
 static const char *module_names[4] = {"mcpusb", "rawusb", "lua", "mlv_lite"};
 static uint32_t media_gen = 1;
@@ -194,7 +192,21 @@ int plat_writes_unlocked(void) { return writes_unlocked; }
 void plat_set_writes_unlocked(int on) { writes_unlocked = on; }
 int plat_profile(void) { return profile; }
 void plat_set_profile(int p) { profile = p; }
-const uint8_t *plat_session_key(void) { return session_key; }
+int plat_read_grant_key(uint8_t *dst)
+{
+    const char *hex = getenv("CAMERA_MCP_SIM_KEY");
+    if (!hex || strlen(hex) != 2 * MCP_GRANT_KEY_SIZE) return -1;
+    for (unsigned i = 0; i < 2 * MCP_GRANT_KEY_SIZE; i++) {
+        int c = hex[i];
+        if (c >= '0' && c <= '9') c -= '0';
+        else if (c >= 'a' && c <= 'f') c = c - 'a' + 10;
+        else return -1;
+        if ((i & 1) == 0) dst[i / 2] = (uint8_t)(c << 4);
+        else dst[i / 2] |= (uint8_t)c;
+    }
+    return MCP_GRANT_KEY_SIZE;
+}
+
 
 char plat_drive_letter(const char *volume)
 {
@@ -456,6 +468,8 @@ void plat_host_mark_oversize(const char *native)
 }
 int plat_fs_exists(const char *native) { return find_file(native) != NULL; }
 
+static int host_live_allocs;
+
 void *plat_alloc(uint32_t n)
 {
     if (mcp_host_failpoint == 7) {
@@ -465,33 +479,50 @@ void *plat_alloc(uint32_t n)
             return NULL;
         }
     }
-    return malloc(n ? n : 1);
+    {
+        void *p = malloc(n ? n : 1);
+        if (p) host_live_allocs++;
+        return p;
+    }
 }
-void plat_free(void *p) { free(p); }
+void plat_free(void *p)
+{
+    if (p) host_live_allocs--;
+    free(p);
+}
+int plat_host_live_allocs(void) { return host_live_allocs; }
 
-int plat_setting_count(void) { return 19; }
+/* 4K 25p MJPEG, PAL. Tests may replace the block and the video system. */
+uint32_t fake_movie_block[MCP_MOVIE_WORDS] = {0, 3, 2500, 1, 0, 4, 0, 0};
+int fake_movie_pal = 1;
+int fake_movie_confirm = 1;
+/* Set after an unconfirmed change; later changes are busy until a test clears it. */
+int fake_movie_pending = 0;
+int fake_movie_hdr = 0;
+
+int plat_setting_count(void) { return 20; }
 int plat_setting_desc(int i, char *key, int kcap, char *group, int gcap, char *type, int tcap, int *writable)
 {
     static const char *keys[] = {
         "iso", "aperture", "shutter", "exposure_compensation", "wb_kelvin", "drive",
         "picture_style", "picture_style_contrast", "picture_style_sharpness", "picture_style_saturation", "picture_style_color_tone",
         "wb_mode", "wb_shift_gm", "wb_shift_ba",
-        "image_quality", "movie_audio", "file_destination", "exposure_simulation", "clock"
+        "image_quality", "movie_audio", "file_destination", "exposure_simulation", "clock", "movie_format"
     };
     static const char *groups[] = {
         "exposure", "exposure", "exposure", "exposure", "wb", "drive",
         "picture", "picture", "picture", "picture", "picture",
         "wb", "wb", "wb",
-        "image", "audio", "card", "exposure", "clock"
+        "image", "audio", "card", "exposure", "clock", "movie"
     };
     static const char *types[] = {
         "integer", "integer", "integer", "integer", "integer", "integer",
         "string", "integer", "integer", "integer", "integer",
         "string", "integer", "integer",
-        "string", "string", "string", "integer", "string"
+        "string", "string", "string", "integer", "string", "string"
     };
-    static const int wr[] = {1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0};
-    if (i < 0 || i >= 19) return -1;
+    static const int wr[] = {1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1};
+    if (i < 0 || i >= 20) return -1;
     strncpy(key, keys[i], (size_t)kcap - 1);
     strncpy(group, groups[i], (size_t)gcap - 1);
     strncpy(type, types[i], (size_t)tcap - 1);
@@ -521,6 +552,7 @@ int plat_setting_get(const char *key, char *value, int vcap)
     if (strcmp(key, "movie_audio") == 0) { strncpy(value, "on", (size_t)vcap - 1); value[vcap - 1] = 0; return 0; }
     if (strcmp(key, "file_destination") == 0) { strncpy(value, "sd", (size_t)vcap - 1); value[vcap - 1] = 0; return 0; }
     if (strcmp(key, "exposure_simulation") == 0) { mcp_puts(&o, "0"); return 0; }
+    if (strcmp(key, "movie_format") == 0) return mcp_movie_format_name(fake_movie_block, value, vcap);
     if (strcmp(key, "clock") == 0) {
         time_t t = time(NULL);
         struct tm *now = localtime(&t);
@@ -549,11 +581,40 @@ int plat_setting_get(const char *key, char *value, int vcap)
 int plat_setting_set(const char *key, const char *value)
 {
     int32_t v = 0;
+    if (strcmp(key, "movie_format") == 0) {
+        uint32_t next[MCP_MOVIE_WORDS];
+        if (plat_is_recording() || strcmp(fake_mode, "video") != 0 || fake_movie_hdr) return -1;
+        if (mcp_movie_format_apply(value, fake_movie_block, fake_movie_pal, next) < 0) return -1;
+        if (fake_movie_pending) return MCP_SETTING_BUSY;
+        if (!memcmp(next, fake_movie_block, sizeof(next))) return 0;
+        if (!fake_movie_confirm) {
+            fake_movie_pending = 1;
+            return MCP_SETTING_UNKNOWN;
+        }
+        memcpy(fake_movie_block, next, sizeof(next));
+        return 0;
+    }
     if (strcmp(key, "wb_mode") != 0 && mcp_parse_i32(value, &v) < 0) return -1;
-    if (strcmp(key, "iso") == 0) { fake_iso = v; return 0; }
-    if (strcmp(key, "exposure_compensation") == 0) { fake_ae = v; return 0; }
-    if (strcmp(key, "aperture") == 0) { fake_aperture = v; return 0; }
-    if (strcmp(key, "shutter") == 0) { fake_shutter = v; return 0; }
+    if (strcmp(key, "iso") == 0) {
+        if (v != 0 && (v < 50 || v > 102400)) return -1;
+        fake_iso = v;
+        return 0;
+    }
+    if (strcmp(key, "exposure_compensation") == 0) {
+        if (v < -40 || v > 40) return -1;
+        fake_ae = v;
+        return 0;
+    }
+    if (strcmp(key, "aperture") == 0) {
+        if (v < 100 || v > 3200) return -1;
+        fake_aperture = v;
+        return 0;
+    }
+    if (strcmp(key, "shutter") == 0) {
+        if (v < 16 || v > 8000) return -1;
+        fake_shutter = v;
+        return 0;
+    }
     if (strcmp(key, "wb_kelvin") == 0) {
         if (v < 1500 || v > 15000) return -1;
         fake_kelvin = v;
@@ -696,32 +757,36 @@ int plat_lv_geometry(int *w, int *h, int *pitch, char *fmt, int fcap)
     if (!fake_lv) return -1;
     if (w) *w = 64;
     if (h) *h = 48;
-    if (pitch) *pitch = 0;
+    if (pitch) *pitch = 128;
     if (fmt && fcap > 1) {
-        strncpy(fmt, "jpeg", (size_t)fcap - 1);
+        strncpy(fmt, "yuv", (size_t)fcap - 1);
         fmt[fcap - 1] = 0;
     }
     return 0;
 }
+/* Same contract as the camera: UYVY rows, truncated to whole rows that fit in cap. */
 int plat_lv_frame(uint8_t *buf, int cap, int *len, int *w, int *h, char *fmt, int fcap, int *truncated, int *pitch)
 {
-    static const uint8_t jpeg[] = {
-#include "fake_lv_jpeg.inc"
-    };
-    int n = (int)sizeof(jpeg);
-    if (n > cap) {
-        if (truncated) *truncated = 1;
-        n = cap;
-    } else if (truncated) {
-        *truncated = 0;
+    const int width = 64, height = 48, row = width * 2;
+    int rows = cap / row, x, y;
+    if (!buf || cap < 2 || rows < 1) return -1;
+    if (rows > height) rows = height;
+    for (y = 0; y < rows; y++) {
+        for (x = 0; x < width; x += 2) {
+            uint8_t *p = buf + y * row + x * 2;
+            p[0] = (uint8_t)(128 + x);
+            p[1] = (uint8_t)(16 + y * 4);
+            p[2] = (uint8_t)(128 - y);
+            p[3] = (uint8_t)(16 + y * 4 + 2);
+        }
     }
-    if (buf && n > 0) memcpy(buf, jpeg, (size_t)n);
-    *len = n;
-    *w = 64;
-    *h = 48;
-    strncpy(fmt, "jpeg", (size_t)fcap - 1);
+    *len = rows * row;
+    *w = width;
+    *h = rows;
+    if (truncated) *truncated = rows < height;
+    strncpy(fmt, "yuv", (size_t)fcap - 1);
     fmt[fcap - 1] = 0;
-    if (pitch) *pitch = 0;
+    if (pitch) *pitch = row;
     return 0;
 }
 int plat_display_set(int enabled) { fake_display = enabled; return 0; }
@@ -791,10 +856,10 @@ int plat_raw_meta(int *black, int *white, uint32_t *cfa, int area[4])
     for (i = 0; area && i < 4; i++) area[i] = -1;
     return 0;
 }
-int plat_ml_setting_count(void) { return 8; }
+int plat_ml_setting_count(void) { return ML_KEYS; }
 int plat_ml_setting_desc(int i, char *key, int kcap, int *value, int *defv)
 {
-    if (i < 0 || i >= 8) return -1;
+    if (i < 0 || i >= ML_KEYS) return -1;
     strncpy(key, ml_keys[i], (size_t)kcap - 1);
     *value = ml_vals[i];
     *defv = ml_defs[i];
@@ -803,13 +868,13 @@ int plat_ml_setting_desc(int i, char *key, int kcap, int *value, int *defv)
 int plat_ml_setting_get(const char *key, int *value)
 {
     int i;
-    for (i = 0; i < 8; i++) if (strcmp(ml_keys[i], key) == 0) { *value = ml_vals[i]; return 0; }
+    for (i = 0; i < ML_KEYS; i++) if (strcmp(ml_keys[i], key) == 0) { *value = ml_vals[i]; return 0; }
     return -1;
 }
 int plat_ml_setting_set(const char *key, int value)
 {
     int i;
-    for (i = 0; i < 8; i++) if (strcmp(ml_keys[i], key) == 0) { ml_vals[i] = value; return 0; }
+    for (i = 0; i < ML_KEYS; i++) if (strcmp(ml_keys[i], key) == 0) { ml_vals[i] = value; return 0; }
     return -1;
 }
 int plat_ml_setting_save(void) { return 0; }

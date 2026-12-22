@@ -139,7 +139,7 @@ class CameraSession:
         if not self.stream_id:
             opened = self.call_tool("liveview_stream_open", {"max_fps": 5})
             if not opened["ok"]:
-                # Camera accepts only yuv (or omitted); jpeg is host-fake payload format.
+                # Camera and fake accept only yuv (or omitted).
                 fr = self.call_tool("liveview_frame", {})
                 if not fr["ok"]:
                     raise RuntimeError(str(fr["error"]))

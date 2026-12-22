@@ -22,11 +22,18 @@ USB is a physical access boundary, not authentication.
 - Host approval is outside model control (`CAMERA_MCP_APPROVE` is test-only with `CAMERA_MCP_TEST`).
 - Artifact access uses opaque IDs in a restricted local store.
 - Protected paths include `autoexec.bin`, `ML/MODULES`, `ML/SETTINGS`, `ML/MCP` and `.FIR` files.
-- Development grants use HMAC-SHA-256 with a local development key (weaker than enrolled pairing).
+- Grants use HMAC-SHA-256 with an operator-provisioned 32-byte key. Firmware reads it once on module load. Missing, unreadable, all-zero or incorrectly sized files disable grant verification. The simulator generates a fresh key on startup.
 - Register/execute and firmware RAM region tools stay `UNSUPPORTED` until allowlisted.
 - MCP stdio and optional `--listen` TCP are local-only; no public network listener by default.
 - RawUSB GUI and MCP USB must not share the PTP interface concurrently.
 - Firmware keeps a 32-record audit ring (`diag_logs`) with time, tool, outcome and profile. Host keeps a 256-record ring; optional `CAMERA_MCP_AUDIT` is a bounded JSONL file. Logs omit arguments, RAW bytes and secrets.
+
+## Provision a camera for grants
+
+1. On the trusted operator host, choose a private directory outside the repository and the MCP artifact store. In that directory run `(umask 077 && python3 -c 'from pathlib import Path; import secrets; Path("MCP.KEY").open("xb").write(secrets.token_bytes(32))')`. This creates a new binary key and refuses to overwrite an existing file.
+2. With the camera off, use a card reader to copy the file to `ML/SETTINGS/MCP.KEY` on the SD card. Use a separate key per camera. Treat the card and any backups as credentials. Other software with direct card access can read the file.
+3. Set `CAMERA_MCP_GRANT_KEY_FILE` in the operator host environment to the absolute path of the matching private file. Start the camera and the MCP server. The existing local write profile and operation confirmation still apply.
+4. To rotate the key, replace both copies using the same offline procedure and restart the camera. To revoke it, remove the SD copy while the camera is off. Read-only use requires no key.
 
 ## Non-goals
 

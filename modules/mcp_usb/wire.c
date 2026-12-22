@@ -164,7 +164,7 @@ static uint32_t get_u32(const uint8_t *p)
 static int write_frame(uint8_t *out, uint32_t cap, uint32_t *out_len, uint32_t state,
                        uint32_t total, uint32_t offset, const char *payload, uint32_t plen)
 {
-    if (cap < 24 + plen) return -1;
+    if (cap < MCP_FRAME_HEADER + plen) return -1;
     out[0] = 'M'; out[1] = 'L'; out[2] = 'M'; out[3] = 'P';
     put_u16(out + 4, MCP_WIRE_MAJOR);
     put_u16(out + 6, MCP_WIRE_MINOR);
@@ -172,8 +172,8 @@ static int write_frame(uint8_t *out, uint32_t cap, uint32_t *out_len, uint32_t s
     put_u32(out + 12, total);
     put_u32(out + 16, offset);
     put_u32(out + 20, plen);
-    if (plen) memcpy(out + 24, payload, plen);
-    *out_len = 24 + plen;
+    if (plen && payload != (const char *)out + MCP_FRAME_HEADER) memcpy(out + MCP_FRAME_HEADER, payload, plen);
+    *out_len = MCP_FRAME_HEADER + plen;
     return 0;
 }
 
@@ -203,6 +203,7 @@ static mcp_slot *slot_alloc(uint32_t request_id)
 
 void mcp_init(void)
 {
+    mcp_load_grant_key();
     mcp_reset();
     mcp_fs_recover();
 }
@@ -219,7 +220,7 @@ void mcp_reset(void)
     memset(mcp_jobs, 0, sizeof(mcp_jobs));
     memset(mcp_slots, 0, sizeof(mcp_slots));
     memset(mcp_events, 0, sizeof(mcp_events));
-    memset(mcp_nonces, 0, sizeof(mcp_nonces));
+    nonce_reset();
     mcp_event_head = mcp_event_count = mcp_event_overflow = 0;
     mcp_next_id = 1;
     mcp_state_revision = 1;
@@ -243,6 +244,8 @@ void mcp_reset(void)
 
 void mcp_shutdown(void)
 {
+    nonce_reset();
+    mcp_clear_grant_key();
     int i;
     mcp_stage_defer = 0;
     mcp_release_owned();
@@ -385,9 +388,18 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
              uint8_t *out, uint32_t out_cap, uint32_t *out_len,
              uint32_t *rc)
 {
+    return mcp_wire_ex(sub, p2, p3, p4, p5, in, in_len, out, out_cap, out_len, NULL, rc);
+}
+
+int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
+                const uint8_t *in, uint32_t in_len,
+                uint8_t *out, uint32_t out_cap, uint32_t *out_len,
+                const uint8_t **reply, uint32_t *rc)
+{
     (void)p5;
     *out_len = 0;
     *rc = PTP_RC_OK;
+    if (reply) *reply = out;
     if (sub == MCP_SUB_HELLO) {
         char json[1024];
         mcp_out o;
@@ -413,7 +425,7 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
         mcp_event_head = mcp_event_count = mcp_event_overflow = 0;
         memset(mcp_slots, 0, sizeof(mcp_slots));
         memset(mcp_jobs, 0, sizeof(mcp_jobs));
-        memset(mcp_nonces, 0, sizeof(mcp_nonces));
+        nonce_reset();
         mcp_update_used = 0;
         mcp_update_bytes = 0;
         mcp_watch_active = 0;
@@ -625,10 +637,14 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
             return -1;
 #endif
         }
+        if (!h->blob || h->size > h->blob_cap) {
+            *rc = PTP_RC_ERROR;
+            return -1;
+        }
         if (offset != h->received) {
             if (length <= MCP_STAGE_MAX && offset <= MCP_STAGE_MAX - length &&
                 offset + length <= h->received &&
-                memcmp(h->stage + offset, in, length) == 0) {
+                memcmp(h->blob + offset, in, length) == 0) {
                 return 0;
             }
             *rc = PTP_RC_PARAM;
@@ -642,7 +658,7 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
             *rc = PTP_RC_PARAM;
             return -1;
         }
-        memcpy(h->stage + offset, in, length);
+        memcpy(h->blob + offset, in, length);
         h->received = offset + length;
         if (strcmp(h->mode, "update") == 0) mcp_update_bytes = h->received;
         return 0;
@@ -662,7 +678,7 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
             *rc = PTP_RC_ERROR;
             return -1;
         }
-        if (length > MCP_BULK_CHUNK || length > out_cap) {
+        if (length > MCP_BULK_CHUNK || (!reply && length > out_cap)) {
             *rc = PTP_RC_PARAM;
             return -1;
         }
@@ -677,7 +693,8 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
                 return -1;
             }
             if (length > h->size - offset) length = h->size - offset;
-            memcpy(out, bytes + offset, length);
+            if (reply) *reply = bytes + offset;
+            else memcpy(out, bytes + offset, length);
             *out_len = length;
             return 0;
         }
@@ -689,7 +706,8 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
                         *rc = PTP_RC_PARAM;
                         return -1;
                     }
-                    memcpy(out, mcp_rams[i].data + h->offset + offset, length);
+                    if (reply) *reply = mcp_rams[i].data + h->offset + offset;
+                    else memcpy(out, mcp_rams[i].data + h->offset + offset, length);
                     *out_len = length;
                     return 0;
                 }
@@ -699,13 +717,18 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
         }
         if (h->kind == 1) {
 #ifdef MCP_HOST
+            if (length > out_cap) {
+                *rc = PTP_RC_PARAM;
+                return -1;
+            }
             if (bulk_file_read_now(h, offset, length, out, &got, rc) < 0) return -1;
             *out_len = got;
             return 0;
 #else
             if (bulk_state == 2 && bulk_match(1, h->id, offset, length)) {
                 asm volatile("" ::: "memory");
-                memcpy(out, bulk_buf, bulk_got);
+                if (reply) *reply = bulk_buf;
+                else memcpy(out, bulk_buf, bulk_got);
                 *out_len = bulk_got;
                 bulk_state = 0;
                 return 0;
@@ -734,7 +757,6 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
         return -1;
     }
     if (sub == MCP_SUB_POLL_EVENTS) {
-        static char json[MCP_JSON_MAX];
         mcp_out o;
         uint32_t cursor = p2;
         uint32_t maxe = p3 ? p3 : 16;
@@ -745,7 +767,12 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
             int start = mcp_event_first(cursor, &gap);
             uint32_t next = cursor;
             if (mcp_event_overflow) gap = 1;
-            mcp_out_init(&o, json, sizeof(json));
+            if (out_cap < MCP_FRAME_HEADER) {
+                *rc = PTP_RC_ERROR;
+                return -1;
+            }
+            mcp_out_init(&o, (char *)out + MCP_FRAME_HEADER,
+                         out_cap - MCP_FRAME_HEADER < MCP_JSON_MAX ? (int)(out_cap - MCP_FRAME_HEADER) : MCP_JSON_MAX);
             mcp_puts(&o, "{\"events\":[");
             if (start >= 0) {
                 for (i = (uint32_t)start; i < (uint32_t)mcp_event_count && emitted < maxe; i++) {
@@ -769,7 +796,7 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
             if (gap) mcp_event_overflow = 0;
         }
         mcp_putc(&o, '}');
-        if (write_frame(out, out_cap, out_len, MCP_ST_COMPLETE, (uint32_t)o.len, 0, json, (uint32_t)o.len) < 0) {
+        if (o.err || write_frame(out, out_cap, out_len, MCP_ST_COMPLETE, (uint32_t)o.len, 0, o.buf, (uint32_t)o.len) < 0) {
             *rc = PTP_RC_ERROR;
             return -1;
         }
@@ -793,7 +820,7 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
         mcp_stage_defer = 0;
         needs_finalize = (mcp_recording_owned && plat_is_recording()) ||
                          mcp_video_pending_clip[0] || mcp_video_stop_unknown;
-        memset(mcp_nonces, 0, sizeof(mcp_nonces));
+        nonce_reset();
         memset(mcp_slots, 0, sizeof(mcp_slots));
         memset(mcp_jobs, 0, sizeof(mcp_jobs));
         mcp_used_n = 0;

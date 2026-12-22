@@ -9,11 +9,18 @@ import time
 
 _grant_counter = secrets.randbelow(1_000_000_000) + 1
 
-DEV_KEY = b"5d4-mcp-dev-session-key-0001xxxx"
-
-
 def session_key() -> bytes:
-    return DEV_KEY
+    path = os.environ.get("CAMERA_MCP_GRANT_KEY_FILE")
+    if not path:
+        raise ValueError("Set CAMERA_MCP_GRANT_KEY_FILE to the operator key file")
+    try:
+        with open(path, "rb") as stream:
+            key = stream.read(33)
+    except OSError:
+        raise ValueError("Cannot read the operator grant key file") from None
+    if len(key) != 32 or not any(key):
+        raise ValueError("Expected a nonzero 32-byte operator grant key")
+    return key
 
 
 def digest_args(raw: bytes) -> str:
@@ -69,5 +76,5 @@ def make_grant(
         f"{boot_id}|{lease_id}|{op_id}|{tool}|{digest}|{int(challenge)}|{int(profile)}"
         f"|{expiry}|{counter}"
     ).encode("utf-8")
-    mac = hmac.new(key or session_key(), msg, hashlib.sha256).hexdigest()
+    mac = hmac.new(session_key() if key is None else key, msg, hashlib.sha256).hexdigest()
     return f"{mac}:{expiry}:{counter}"

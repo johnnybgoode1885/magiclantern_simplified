@@ -282,7 +282,7 @@ int mcp_svc_device(const char *name, const jobject *args, mcp_out *r, mcp_err *e
             /* Same as idle-expiry: keep lease for video_stop; do not drop mid-recording. */
             mcp_release_owned();
             mcp_grant_reset();
-            memset(mcp_nonces, 0, sizeof(mcp_nonces));
+            nonce_reset();
             mcp_priv_confirm = 0;
             mcp_lease_finalize_only = 1;
             mcp_touch_lease();
@@ -296,7 +296,7 @@ int mcp_svc_device(const char *name, const jobject *args, mcp_out *r, mcp_err *e
         mcp_lease_active = 0;
         mcp_lease_finalize_only = 0;
         mcp_release_owned();
-        memset(mcp_nonces, 0, sizeof(mcp_nonces));
+        nonce_reset();
         mcp_priv_confirm = 0;
         plat_set_profile(0);
         mcp_host_profile = -1;

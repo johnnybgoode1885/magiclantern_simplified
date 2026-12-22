@@ -13,12 +13,13 @@ Against `~/5d4_133/5d4_magic_lantern_mcp_design.md` required artifacts:
 | Test vectors | `protocol/test_vectors/` | done |
 | CI tests | `tools/camera_mcp/ci.sh` | green |
 | udev/install | `udev/70-5d4-mcp.rules`, `docs/INSTALL.md` | done |
-| Hardware validation | `docs/HARDWARE.md` + `hw_gates.py` H01–H15 | **blocked** (no Canon USB) |
+| Hardware validation | `docs/HARDWARE.md` + `hw_gates.py` H01–H15 | **pending** (body gates not passed) |
 | Threat model | `docs/SECURITY.md` | done |
 | Recovery | `docs/RECOVERY.md` | done |
 | Operator usage | `docs/USAGE.md` + Qt `camera-gui` (RawUSB default) | done |
 | Unavailable honesty | `docs/CAPABILITIES.md` / `FEATURES.md` | done |
-| Review cycles | five adversarial passes + HIGH/MEDIUM fixes (etag, video_stop, cancel, GUI device, photo unconfirmed, free_space_check, RAW prefer) | software only |
+| Review cycles | adversarial passes through review#16 plus a slow `fs_list` follow-up; #12 fixed schema property prefix match (`size` vs `size_bytes`), patch ranges via `json_parse_object` (no string-embedded key false hits), H12 gate notes distinguish software UNSUPPORTED; adversarial follow-up fail-closed empty etag, int64 revision, nested arrays, string buffers, abort id, list filters, handle reclaim; #13 fail-closed `_mcp` envelope, per-call profile, grant type errors, tools/list limit, protected `/ML` and recursive-delete descendants; #14 volume-root delete join, path-tagged `fs_list` cursors, 64-char artifact IDs, `fs_read.length` 256, USB serial fail-closed; host schema check and H02 `camera_info` probe | software only |
+| Contract follow-up | little-endian golden vectors, clang ASan/UBSan in CI, official MCP SDK client test, bounded audit logs, wire limits/retry text | software only |
 
 Goal is **not complete** until H01–H15 run on a body (or each gate is explicitly waived by the operator with recorded reason).
 

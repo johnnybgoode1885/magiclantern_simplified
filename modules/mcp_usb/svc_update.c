@@ -157,6 +157,12 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
                         0, "not_applied");
             return -1;
         }
+        /* Reserve the replacement payload before releasing an older update. */
+        uint8_t *staging = plat_alloc(expect);
+        if (!staging) {
+            mcp_err_set(err, "QUOTA_EXCEEDED", "update staging allocation failed", 1, "not_applied");
+            return -1;
+        }
         if (mcp_update_used) {
             int hi;
             for (hi = 0; hi < MCP_HANDLES; hi++) {
@@ -166,9 +172,12 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
         }
         h = mcp_handle_alloc(2);
         if (!h) {
+            plat_free(staging);
             mcp_err_set(err, "QUOTA_EXCEEDED", "no free handles", 1, "not_applied");
             return -1;
         }
+        h->blob = staging;
+        h->blob_cap = expect;
         h->size = expect;
         h->offset = expect;
         strncpy(h->mode, "update", sizeof(h->mode) - 1);
@@ -251,7 +260,7 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
             return -1;
         }
         strncpy(mcp_update_state, "VERIFIED", sizeof(mcp_update_state) - 1);
-        sha256_hex(h->stage, h->received, mcp_update_plan);
+        sha256_hex(h->blob, h->received, mcp_update_plan);
         if (mcp_job_create("succeeded", mcp_update_plan, job) < 0) job[0] = 0;
         mcp_write_ok_prefix(r);
         mcp_puts(r, "{\"job_id\":");

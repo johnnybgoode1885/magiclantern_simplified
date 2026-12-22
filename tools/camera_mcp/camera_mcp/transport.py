@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import secrets
 import struct
 import subprocess
 import time
@@ -54,8 +56,10 @@ class SimTransport:
         exe = Path(binary or SIM)
         if not exe.exists():
             raise FileNotFoundError(f"simulator missing: {exe}")
+        self.grant_key = secrets.token_bytes(32)
         self.proc = subprocess.Popen(
             [str(exe)],
+            env={**os.environ, "CAMERA_MCP_SIM_KEY": self.grant_key.hex()},
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

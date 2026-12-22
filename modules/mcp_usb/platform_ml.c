@@ -21,13 +21,10 @@
 #include "picstyle.h"
 
 extern int lv_paused;
+extern volatile int video_mode_fps_x1000;
 
 static int writes_unlocked;
 static int profile;
-static uint8_t session_key[32] = {
-    '5','d','4','-','m','c','p','-','d','e','v','-','s','e','s','s',
-    'i','o','n','-','k','e','y','-','0','0','0','1','x','x','x','x'
-};
 static int display_enabled = 1;
 
 int plat_now_ms(void) { return get_ms_clock(); }
@@ -219,7 +216,25 @@ int plat_writes_unlocked(void) { return writes_unlocked; }
 void plat_set_writes_unlocked(int on) { writes_unlocked = on; }
 int plat_profile(void) { return profile; }
 void plat_set_profile(int p) { profile = p; }
-const uint8_t *plat_session_key(void) { return session_key; }
+int plat_read_grant_key(uint8_t *dst)
+{
+    char path[] = "B:" MCP_GRANT_KEY_PATH;
+    path[0] = plat_drive_letter("sd");
+    FILE *file = FIO_OpenFile(path, O_RDONLY | O_SYNC);
+    if (!file) return -1;
+    /* One open and one read. An extra byte distinguishes oversized files. */
+    uint8_t *buf = fio_malloc(MCP_GRANT_KEY_SIZE + 1);
+    int n = -1;
+    if (buf) {
+        n = FIO_ReadFile(file, buf, MCP_GRANT_KEY_SIZE + 1);
+        if (n == MCP_GRANT_KEY_SIZE) memcpy(dst, buf, MCP_GRANT_KEY_SIZE);
+        volatile uint8_t *wipe = buf;
+        for (unsigned i = 0; i <= MCP_GRANT_KEY_SIZE; i++) wipe[i] = 0;
+        fio_free(buf);
+    }
+    FIO_CloseFile(file);
+    return n;
+}
 
 static const char *drive_of(const char *volume)
 {
@@ -567,29 +582,29 @@ int plat_fs_exists(const char *native)
 void *plat_alloc(uint32_t n) { return __mem_malloc(n, 0, "mcp", 0); }
 void plat_free(void *p) { __mem_free(p); }
 
-int plat_setting_count(void) { return 21; }
+int plat_setting_count(void) { return 22; }
 int plat_setting_desc(int i, char *key, int kcap, char *group, int gcap, char *type, int tcap, int *writable)
 {
     static const char *keys[] = {
         "iso", "aperture", "shutter", "exposure_compensation", "wb_kelvin", "drive", "af_mode", "metering",
         "picture_style", "picture_style_contrast", "picture_style_sharpness", "picture_style_saturation", "picture_style_color_tone",
         "wb_mode", "wb_shift_gm", "wb_shift_ba",
-        "image_quality", "movie_audio", "file_destination", "exposure_simulation", "clock"
+        "image_quality", "movie_audio", "file_destination", "exposure_simulation", "clock", "movie_format"
     };
     static const char *groups[] = {
         "exposure", "exposure", "exposure", "exposure", "wb", "drive", "af", "exposure",
         "picture", "picture", "picture", "picture", "picture",
         "wb", "wb", "wb",
-        "image", "audio", "card", "exposure", "clock"
+        "image", "audio", "card", "exposure", "clock", "movie"
     };
     static const char *types[] = {
         "integer", "integer", "integer", "integer", "integer", "integer", "integer", "integer",
         "string", "integer", "integer", "integer", "integer",
         "string", "integer", "integer",
-        "string", "string", "string", "integer", "string"
+        "string", "string", "string", "integer", "string", "string"
     };
-    static const int wr[] = {1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0};
-    if (i < 0 || i >= 21) return -1;
+    static const int wr[] = {1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1};
+    if (i < 0 || i >= 22) return -1;
     strncpy(key, keys[i], (size_t)kcap - 1);
     strncpy(group, groups[i], (size_t)gcap - 1);
     strncpy(type, types[i], (size_t)tcap - 1);
@@ -657,6 +672,93 @@ static void put_raw_quality(char *value, int vcap, unsigned q)
     value[12] = 0;
 }
 
+/* 5D4 1.3.3 movie format. The recorder copy changes only after Canon delivers
+ * PROP_VIDEO_MODE; Canon's setter cache changes when the request is sent. */
+#define MOVIE_DELIVERED ((const volatile uint32_t *)0x364B4)
+#define MOVIE_CANON_SET 0xFE4B1458
+#define MOVIE_CANON_GET 0xFE4B147A
+#define MOVIE_LITERALS 0xFE4B1748
+#define CANON_GUI_MODE 0xFE4A8F92
+#define CANON_VIDEO_SYSTEM 0xFE4AEC8E
+/* Canon's HDR movie setter caches PROP 0x8002002E here; word 0 is on/off. */
+#define MOVIE_HDR_SET 0xFE4B09E2
+#define MOVIE_HDR_LITERALS 0xFE4B0C40
+#define MOVIE_HDR_CACHE ((const volatile uint32_t *)0x44804)
+
+/* Check each entry and literal pool against its 1.3.3 window. */
+static int movie_rom_ok(void)
+{
+    return ML5D4_CHECK(MOVIE_CANON_SET, 0x67c47f44u) &&
+           ML5D4_CHECK(MOVIE_CANON_GET, 0x6f2f3e7cu) &&
+           ML5D4_CHECK(MOVIE_LITERALS, 0x1b8beb16u) &&
+           ML5D4_CHECK(CANON_GUI_MODE, 0xabf5f4c9u) &&
+           ML5D4_CHECK(CANON_VIDEO_SYSTEM, 0xd43b2498u) &&
+           ML5D4_CHECK(MOVIE_HDR_SET, 0x64960cb3u) &&
+           ML5D4_CHECK(MOVIE_HDR_LITERALS, 0x777a5f4cu);
+}
+
+static int movie_same(const uint32_t *a, const uint32_t *b)
+{
+    int i;
+    for (i = 0; i < MCP_MOVIE_WORDS; i++) if (a[i] != b[i]) return 0;
+    return 1;
+}
+
+/* Needs two equal reads and the core's view of the same delivery. */
+static int movie_delivered(uint32_t *b)
+{
+    uint32_t again[MCP_MOVIE_WORDS];
+    int i, tries;
+    for (tries = 0; tries < 3; tries++) {
+        for (i = 0; i < MCP_MOVIE_WORDS; i++) b[i] = MOVIE_DELIVERED[i];
+        msleep(1);
+        for (i = 0; i < MCP_MOVIE_WORDS; i++) again[i] = MOVIE_DELIVERED[i];
+        if (movie_same(b, again)) break;
+    }
+    if (tries == 3) return -1;
+    if (b[1] != (uint32_t)video_mode_resolution || b[2] * 10 != (uint32_t)video_mode_fps_x1000) return -1;
+    return 0;
+}
+
+static int movie_settled(const uint32_t *cur)
+{
+    void (*const canon_get)(uint32_t *) = (void *)(MOVIE_CANON_GET | 1);
+    unsigned (*const canon_gui_mode)(void) = (void *)(CANON_GUI_MODE | 1);
+    uint32_t canon[MCP_MOVIE_WORDS];
+    if (!is_movie_mode() || !lv || lv_paused || RECORDING || ml_shutdown_requested ||
+        gui_menu_shown() || canon_gui_mode() > 1 || MOVIE_HDR_CACHE[0] != 0) return -1;
+    canon_get(canon);
+    return movie_same(canon, cur) ? 0 : MCP_SETTING_BUSY;
+}
+
+static int movie_format_set(const char *value)
+{
+    void (*const canon_set)(const uint32_t *) = (void *)(MOVIE_CANON_SET | 1);
+    unsigned (*const canon_video_system)(unsigned) = (void *)(CANON_VIDEO_SYSTEM | 1);
+    uint32_t cur[MCP_MOVIE_WORDS], now[MCP_MOVIE_WORDS], next[MCP_MOVIE_WORDS];
+    int pal = video_system_pal, rc, i, t0;
+    if (!movie_rom_ok()) return -1;
+    if ((pal != 0 && pal != 1) || canon_video_system(5) != (unsigned)pal) return -1;
+    if (movie_delivered(cur) < 0) return -1;
+    if (mcp_movie_format_apply(value, cur, pal, next) < 0) return -1;
+    /* The ML menu hosts the core HDR switch, which changes two properties.
+     * Its HDR property is not visible here, so the state must hold still. */
+    for (i = 0; i < 10; i++) {
+        if ((rc = movie_settled(cur)) != 0) return rc;
+        if (movie_delivered(now) < 0 || !movie_same(now, cur)) return MCP_SETTING_BUSY;
+        msleep(20);
+    }
+    if (movie_same(next, cur)) return 0;
+    if ((rc = movie_settled(cur)) != 0) return rc;
+    canon_set(next);
+    t0 = get_ms_clock();
+    while (get_ms_clock() - t0 < 2000) {
+        msleep(20);
+        if (movie_delivered(now) == 0 && movie_same(now, next)) return 0;
+    }
+    return MCP_SETTING_UNKNOWN;
+}
+
 static int put_bounded(char *value, int vcap, int v, int lo, int hi)
 {
     mcp_out o;
@@ -709,6 +811,11 @@ int plat_setting_get(const char *key, char *value, int vcap)
         return 0;
     }
     if (strcmp(key, "exposure_simulation") == 0) return put_bounded(value, vcap, get_expsim(), -999999, 999999);
+    if (strcmp(key, "movie_format") == 0) {
+        uint32_t block[MCP_MOVIE_WORDS];
+        if (movie_delivered(block) < 0) return -1;
+        return mcp_movie_format_name(block, value, vcap);
+    }
     if (strcmp(key, "clock") == 0) {
         struct tm now;
         LoadCalendarFromRTC(&now);
@@ -750,14 +857,32 @@ int plat_setting_get(const char *key, char *value, int vcap)
     return -1;
 }
 
+#ifndef FASTEST_SHUTTER_SPEED_RAW
+#define FASTEST_SHUTTER_SPEED_RAW 160 /* 5D4 1/8000 s; platform consts.h is not visible to modules */
+#endif
+
 int plat_setting_set(const char *key, const char *value)
 {
     int32_t v = 0;
+    if (strcmp(key, "movie_format") == 0) return movie_format_set(value);
     if (strcmp(key, "wb_mode") != 0 && mcp_parse_i32(value, &v) < 0) return -1;
-    if (strcmp(key, "iso") == 0) return lens_set_rawiso(v) ? 0 : -1;
-    if (strcmp(key, "aperture") == 0) return lens_set_rawaperture(v) ? 0 : -1;
-    if (strcmp(key, "shutter") == 0) return lens_set_rawshutter(v) ? 0 : -1;
-    if (strcmp(key, "exposure_compensation") == 0) return lens_set_ae(v) ? 0 : -1;
+    /* ML's raw setters coerce into range and would apply a value other than the request. */
+    if (strcmp(key, "iso") == 0) {
+        if (v != 0 && (v < MIN_ISO || v > MAX_ISO)) return -1;
+        return lens_set_rawiso(v) ? 0 : -1;
+    }
+    if (strcmp(key, "aperture") == 0) {
+        if (!lens_info.raw_aperture_min || v < lens_info.raw_aperture_min || v > lens_info.raw_aperture_max) return -1;
+        return lens_set_rawaperture(v) ? 0 : -1;
+    }
+    if (strcmp(key, "shutter") == 0) {
+        if (v < 16 || v > FASTEST_SHUTTER_SPEED_RAW) return -1;
+        return lens_set_rawshutter(v) ? 0 : -1;
+    }
+    if (strcmp(key, "exposure_compensation") == 0) {
+        if (v < -40 || v > 40 || round_expo_comp(v) != v) return -1;
+        return lens_set_ae(v) ? 0 : -1;
+    }
     if (strcmp(key, "wb_kelvin") == 0) {
         if (v < 1500 || v > 15000) return -1;
         lens_set_kelvin(v);

@@ -1,35 +1,54 @@
 # Hardware validation report
 
-Status: **not run on camera hardware.** Last check via `python3 tools/camera_mcp/hw_gates.py --check`.
+This file defines the hardware gates and how to run them. Body results are
+recorded privately, outside this repository.
 
 Simulator and host tests are **not** hardware evidence. Do not mark a gate `pass` from `ci.sh` alone.
 
-## Current results
+## Known limits
 
-| ID | Result | Notes |
+| ID | Status | Notes |
 |---|---|---|
-| H01 | blocked | service-off baseline not executed |
-| H02 | blocked | native HELLO on selected camera not executed (host sim has 100-cycle reconnect stress in `tests/test_reconnect_stress.py`; not a HW pass) |
-| H03 | blocked | media CRUD not executed on camera |
-| H04 | blocked | Canon property set/readback not executed |
-| H05 | blocked | mode/LV confirmation not executed |
-| H06 | blocked | photo capture not executed |
-| H07 | blocked | video start/stop not executed |
-| H08 | blocked | preview path unverified |
-| H09 | blocked | owned RAM CRUD not executed on camera |
-| H10 | blocked | sensor sampling not executed on camera |
-| H11 | blocked | ML settings persistence not executed |
-| H12 | blocked | `ml_update_commit` / rollback unimplemented (not only absent camera) |
-| H13 | blocked | `power_standby`/`wake` return UNSUPPORTED; keep-awake unrun on body |
-| H14 | blocked | host/sim lock+grant tests exist; body unattached |
-| H15 | blocked | soak test not executed |
+| H12 | blocked | `ml_update_commit` / rollback return UNSUPPORTED (software gap, not only a missing camera) |
+| H13 | partial | `power_standby` / `wake` return UNSUPPORTED; keep-awake must be checked on a body |
+| H01–H11, H14, H15 | open | need a body run |
 
-Update this table only from a body run. Prefer writing a JSON snapshot with:
+Run the gates on a body and keep the JSON with the private record. Prefer writing a JSON snapshot with:
 
 ```sh
 python3 tools/camera_mcp/hw_gates.py --json /tmp/mcp-hw-gates.json
 # after mcphello/mcpusb loaded and USB claimed:
 python3 tools/camera_mcp/hw_gates.py --try-hello --json /tmp/mcp-hw-gates.json
+# --try-hello only proves one camera_info over USB; H02 still needs 100 reconnects
+```
+
+`gate_runner.py` scripts H03–H11 and H13–H15. Run it from an operator terminal
+so the `/dev/tty` approval prompts work. Unlock the matching profile in the
+on-camera MCP USB menu and set `CAMERA_MCP_GRANT_KEY_FILE` first. Each gate
+uses the lowest profile that covers it:
+
+- read-only: H10, H14 (its destructive refusals use a second session), H15
+- control: H04–H08
+- destructive: H03, H11, H13
+- debug-ram: H09
+
+Each gate restores what it changes:
+
+- H03 creates and then removes `/MCPGATE/<run>` on the chosen volume.
+- H04 restores every Canon setting it changes.
+- H11 changes `card.test` and writes a state file. Check the persisted value
+  after a reboot with `--h11-verify --h11-state FILE`.
+
+A gate reports `pass`, `fail`, `blocked` (an advertised prerequisite is
+UNSUPPORTED, for example H08 JPEG), or `pending-reboot`. Steps the runner
+cannot observe are listed under `manual`. `--backend fake` runs the same steps
+in CI; its results are labelled `fake-…` and are not hardware evidence.
+
+```sh
+python3 tools/camera_mcp/gate_runner.py --backend usb --path BUS:ADDR --gates H10,H14 --json /tmp/mcp-gates.json
+python3 tools/camera_mcp/gate_runner.py --backend usb --path BUS:ADDR --gates H03,H04,H09,H11 --volume sd --json /tmp/mcp-gates-rw.json
+python3 tools/camera_mcp/gate_runner.py --backend usb --path BUS:ADDR --gates H11 --h11-verify --h11-state /tmp/mcp-h11.json
+python3 tools/camera_mcp/gate_runner.py --backend usb --path BUS:ADDR --gates H15 --soak-seconds 3600 --json /tmp/mcp-soak.json
 ```
 
 ## Gate definitions (normative)
@@ -65,10 +84,9 @@ Copied from the design for operator convenience:
 
 ## Recording a pass
 
-For each gate that passes on a body, append under `~/5d4_133/docs/evidence/YYYY-MM-DD-mcp-hw/`:
+For each gate that passes on a body, keep in a private evidence folder:
 
 - conditions (FW, ML build, modules, card types)
 - command transcript / JSON from `hw_gates.py`
 - ROM/hash or build identity from HELLO
 - failures and limits
-- update this table and `docs/knowledge/records.tsv`

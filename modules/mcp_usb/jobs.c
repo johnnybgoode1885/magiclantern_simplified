@@ -220,7 +220,7 @@ void mcp_expire_lease(void)
          * latch the write-lock until the recording/pending clip is cleared. */
         mcp_release_owned();
         mcp_grant_reset();
-        memset(mcp_nonces, 0, sizeof(mcp_nonces));
+        nonce_reset();
         mcp_priv_confirm = 0;
         mcp_lease_finalize_only = 1;
         mcp_touch_lease();
@@ -230,7 +230,7 @@ void mcp_expire_lease(void)
     mcp_lease_active = 0;
     mcp_release_owned();
     mcp_grant_reset();
-    memset(mcp_nonces, 0, sizeof(mcp_nonces));
+    nonce_reset();
     mcp_expired_lock = 1;
     mcp_priv_confirm = 0;
     if (!plat_is_fake()) {

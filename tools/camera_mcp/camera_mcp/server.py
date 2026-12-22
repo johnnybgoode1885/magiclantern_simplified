@@ -277,16 +277,21 @@ class Server:
                 or name == "ml_settings_save"
             ):
                 raw_args = json.dumps(arguments, separators=(",", ":")).encode("utf-8")
-                envelope["grant"] = make_grant(
-                    self.hello.get("boot_id", ""),
-                    self.hello.get("lease_id", ""),
-                    op_id,
-                    name,
-                    digest_args(raw_args),
-                    int(self.hello.get("challenge", 0)),
-                    PROFILES.get(self.profile, 0),
-                    now=camera_now(self.hello, self.hello_mono),
-                )
+                try:
+                    envelope["grant"] = make_grant(
+                        self.hello.get("boot_id", ""),
+                        self.hello.get("lease_id", ""),
+                        op_id,
+                        name,
+                        digest_args(raw_args),
+                        int(self.hello.get("challenge", 0)),
+                        PROFILES.get(self.profile, 0),
+                        key=self.tx.grant_key if self.backend == "fake" else None,
+                        now=camera_now(self.hello, self.hello_mono),
+                    )
+                except ValueError as exc:
+                    self._error(mid, -32000, str(exc))
+                    return
             try:
                 self.inflight[mid] = getattr(self.tx, "req", 0)
                 self.tx.cancel_check = lambda mid=mid: mid in self.cancel_ids

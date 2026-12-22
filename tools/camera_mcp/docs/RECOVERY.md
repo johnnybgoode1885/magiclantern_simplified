@@ -9,5 +9,6 @@ All MCP service state is RAM-only except explicit file writes performed by appro
 5. Do not cut power during unsupported writes on valuable media.
 
 6. If PTP is stuck after an unclean host exit, unplug USB, power-cycle the camera, and ensure only one host claims the interface (MCP bridge **or** RawUSB GUI, never both).
+7. `movie_format` is a Canon property and survives restarts. If a change returned `OUTCOME_UNKNOWN` and later changes keep returning `BUSY`, Canon's setter cache differs from the delivered mode. Read `movie_format`, then pick the wanted size in the Canon menu (Movie rec. size), or restart the camera, and read it again.
 
 Automatic boot rollback is not advertised. There is no independent recovery bootstrap.
