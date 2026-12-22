@@ -15,6 +15,7 @@ static volatile int worker_executing;
 static volatile int worker_run;
 static volatile int worker_alive;
 static CONFIG_INT("mcp.usb.writes", mcp_menu_writes, 0);
+static CONFIG_INT("mcp.usb.confirm", mcp_menu_confirm, 1);
 static uint8_t rxbuf[MCP_JSON_MAX];
 static uint8_t txbuf[MCP_FRAME_HEADER + MCP_JSON_MAX];
 
@@ -80,6 +81,7 @@ static int mcp_handler(void *unused, struct ptp_context *context, uint32_t opcod
     mcp_core_lock = 1;
     /* The menu profile is saved and stays in force; lease expiry only drops grants and owned resources. */
     mcp_expired_lock = 0;
+    mcp_confirm_each = mcp_menu_confirm ? 1 : 0;
     plat_set_writes_unlocked(mcp_menu_writes > 0 ? 1 : 0);
     plat_set_profile(mcp_menu_writes);
     mcp_menu_profile = plat_profile();
@@ -160,6 +162,7 @@ static MENU_SELECT_FUNC(mcp_toggle_writes)
     mcp_menu_writes = (mcp_menu_writes + 1) % 5;
     mcp_expired_lock = 0;
     plat_set_writes_unlocked(mcp_menu_writes > 0);
+    mcp_confirm_each = mcp_menu_confirm ? 1 : 0;
     plat_set_profile(mcp_menu_writes);
 }
 
@@ -167,6 +170,21 @@ static MENU_UPDATE_FUNC(mcp_update_writes)
 {
     MENU_SET_VALUE(mcp_menu_writes == 0 ? "OFF" : mcp_menu_writes == 1 ? "WRITE" : mcp_menu_writes == 2 ? "DELETE" : mcp_menu_writes == 3 ? "MAINT" : "RAM");
     MENU_SET_HELP("Local MCP profile, saved with ML settings. WRITE, DELETE, MAINT and RAM are separate.");
+}
+
+static MENU_SELECT_FUNC(mcp_toggle_confirm_each)
+{
+    (void)priv;
+    mcp_menu_confirm = !mcp_menu_confirm;
+    mcp_confirm_each = mcp_menu_confirm;
+    mcp_priv_confirm = 0;
+}
+
+static MENU_UPDATE_FUNC(mcp_update_confirm_each)
+{
+    MENU_SET_VALUE(mcp_menu_confirm ? "ON" : "OFF");
+    MENU_SET_HELP(mcp_menu_confirm ? "Each destructive MCP call needs MCP confirm next. Saved."
+                                   : "Destructive MCP calls need only host approval and a grant. Saved.");
 }
 
 static MENU_SELECT_FUNC(mcp_confirm_priv)
@@ -196,6 +214,13 @@ static struct menu_entry mcp_menu[] = {
         .update = mcp_update_confirm,
         .help = "Local confirmation for the next privileged operation.",
     },
+    {
+        .name = "MCP confirm each",
+        .priv = &mcp_menu_confirm,
+        .select = mcp_toggle_confirm_each,
+        .update = mcp_update_confirm_each,
+        .help = "Require MCP confirm next for every destructive call.",
+    },
 };
 
 static unsigned int mcpusb_init(void)
@@ -211,7 +236,7 @@ static unsigned int mcpusb_init(void)
     registered = (result == 0 && handler == mcp_handler) ||
                  (result == 25 && ptp_5d4_add_operation(MCP_OPCODE, mcp_handler, 0) == 0);
     if (!registered) { mcp_clear_grant_key(); return 1; }
-    menu_add("MCP", mcp_menu, 2);
+    menu_add("MCP", mcp_menu, COUNT(mcp_menu));
     worker_run = 1;
     /* The deepest worker path (mcp_svc_fs -> etag_of_file) needs about 17.5 KB before Canon FIO frames. */
     task_create("mcp_worker", 0x1c, 0x8000, mcp_worker, 0);
@@ -237,7 +262,7 @@ static unsigned int mcpusb_deinit(void)
     if (registered && ptp_5d4_find_operation(MCP_OPCODE, &handler) == 0 && handler == mcp_handler)
         ptp_5d4_remove_operation(MCP_OPCODE, 0);
     registered = 0;
-    menu_remove("MCP", mcp_menu, 2);
+    menu_remove("MCP", mcp_menu, COUNT(mcp_menu));
     mcp_release_owned();
     mcp_shutdown();
     return 0;
@@ -250,4 +275,5 @@ MODULE_INFO_END()
 
 MODULE_CONFIGS_START()
     MODULE_CONFIG(mcp_menu_writes)
+    MODULE_CONFIG(mcp_menu_confirm)
 MODULE_CONFIGS_END()

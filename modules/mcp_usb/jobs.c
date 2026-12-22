@@ -8,6 +8,7 @@ uint32_t mcp_last_req;
 int mcp_watch_until_ms;
 int mcp_menu_profile;
 int mcp_priv_confirm;
+int mcp_confirm_each = 1;
 int mcp_recording_owned;
 int mcp_video_stop_unknown;
 char mcp_video_pending_clip[80];

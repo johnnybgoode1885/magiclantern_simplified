@@ -40,10 +40,13 @@ sessions and restarts; set it back to OFF when done. Older builds started each
 boot at OFF and relocked writes 60 s after a session went idle while the menu
 still showed the old value; select the item again on those builds.
 
-Every profile 2+ call and every overwrite also needs `MCP confirm next` armed
-by hand on the camera. The runner prints "Arm 'MCP confirm next'…" before each
-such call; arm it, press Enter, then answer the approval prompt. One arm covers
-one successful call.
+With `MCP confirm each` ON (default), every profile 2+ call and every
+overwrite also needs `MCP confirm next` armed by hand on the camera. When the
+camera refuses a call for that reason the runner prints "Arm 'MCP confirm
+next'…"; arm it, press Enter and approve the retry. One arm covers one
+successful call. `MCP confirm each` OFF drops the per-call press; host approval
+and the signed grant still apply. Both menu values are saved, and HELLO reports
+`profile` and `confirm_each`.
 
 Each gate restores what it changes:
 

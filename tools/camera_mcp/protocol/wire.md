@@ -32,7 +32,10 @@ u32 payload_len
 payload bytes
 ```
 
-HELLO returns bounded JSON in a single IN data phase.
+HELLO returns bounded JSON in a single IN data phase. Besides identity, lease,
+challenge, clock, `limits` and `features`, it reports the on-camera menu state:
+`writes_unlocked`, `profile` (0 when locked) and `confirm_each`. Hosts must
+treat missing `profile`/`confirm_each` (older firmware) as unknown.
 
 SUBMIT success means the request was queued, not that the camera operation succeeded.
 The host retrieves the JSON-RPC result with FETCH, then ACK.

@@ -179,6 +179,7 @@ extern int mcp_used_n;
 extern uint32_t mcp_last_req;
 extern int mcp_menu_profile;
 extern int mcp_priv_confirm;
+extern int mcp_confirm_each;
 extern int mcp_recording_owned;
 extern int mcp_video_stop_unknown;
 extern char mcp_video_pending_clip[80];

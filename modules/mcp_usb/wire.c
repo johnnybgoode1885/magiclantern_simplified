@@ -514,6 +514,10 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
         mcp_puts(&o, ",\"features\":{\"bulk\":true,\"events\":true,\"cancel\":true}");
         mcp_puts(&o, ",\"writes_unlocked\":");
         mcp_puts(&o, plat_writes_unlocked() ? "true" : "false");
+        mcp_puts(&o, ",\"profile\":");
+        mcp_put_i32(&o, plat_writes_unlocked() ? plat_profile() : 0);
+        mcp_puts(&o, ",\"confirm_each\":");
+        mcp_puts(&o, mcp_confirm_each ? "true" : "false");
         mcp_putc(&o, '}');
         if ((uint32_t)o.len > out_cap) {
             *rc = PTP_RC_ERROR;
