@@ -49,36 +49,27 @@ mcp_handle *mcp_handle_find_str(const char *id)
 uint8_t *mcp_handle_bytes(mcp_handle *h)
 {
     if (!h) return NULL;
-    return h->blob ? h->blob : h->stage;
+    return h->blob;
 }
 
 uint32_t mcp_handle_cap(const mcp_handle *h)
 {
     if (!h) return 0;
-    return h->blob ? h->blob_cap : (uint32_t)MCP_STAGE_MAX;
+    return h->blob_cap;
 }
 
 int mcp_handle_ensure_blob(mcp_handle *h, uint32_t need)
 {
     uint8_t *p;
     if (!h || need == 0) return -1;
-    if (need <= MCP_STAGE_MAX) {
-        if (h->blob) {
-            plat_free(h->blob);
-            h->blob = NULL;
-            h->blob_cap = 0;
-        }
-        return 0;
-    }
     if (need > MCP_LV_FRAME_MAX) return -1;
-    if (h->blob && h->blob_cap >= need) return 0;
-    if (h->blob) {
-        plat_free(h->blob);
-        h->blob = NULL;
-        h->blob_cap = 0;
-    }
-    p = (uint8_t *)plat_alloc(need);
+    if (h->blob_cap >= need) return 0;
+    p = plat_alloc(need);
     if (!p) return -1;
+    if (h->blob) {
+        memcpy(p, h->blob, h->blob_cap);
+        plat_free(h->blob);
+    }
     h->blob = p;
     h->blob_cap = need;
     return 0;

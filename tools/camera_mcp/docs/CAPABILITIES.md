@@ -1,6 +1,6 @@
 # Capability report
 
-Grade: host and simulator tests unless a hardware gate identifies a separate body test.
+Grade: host/simulator unless marked otherwise. Body gates are listed in [HARDWARE.md](HARDWARE.md).
 ISO/AE Canon units are `raw_iso` / `raw_ae` until a verified conversion exists. `power_standby` / `power_wake` stay `UNSUPPORTED` (PauseLiveView is not standby).
 
 ## Available on host (fake) and implemented for camera where noted
@@ -11,8 +11,9 @@ ISO/AE Canon units are `raw_iso` / `raw_ae` until a verified conversion exists. 
 | Host MCP stdio bridge | implemented | `camera-mcp --backend fake\|usb` |
 | Wire HELLO/SUBMIT/FETCH/ACK/bulk/POLL/CANCEL/GOODBYE | implemented | versioned in `protocol/wire.md` |
 | Tool schemas | implemented | 120 tools; generated `protocol/tools.schema.json` |
-| Filesystem CRUD (ordinary files) | host tested | journaled overwrite; protected paths refused; full-file conflict checks |
+| Filesystem CRUD (ordinary files) | host tested | journaled overwrite; protected paths refused; weak etag from size/mtime/ends |
 | Canon setting get/set (allowlisted) | host tested | picture style read-only; clock read-only |
+| Movie format (`movie_format`) | host tested; QEMU path tested with a modelled MPU reply | e.g. `fhd-25-all-i`; MOV 4K MJPEG and FHD ALL-I/IPB in the current video system, from a listed format only; 24.00p only from 24.00p; `BUSY` while an earlier change is undelivered; persistent Canon property; H07 unrun |
 | Photo / burst / bracket / focus stack | host tested | under-confirmed shutter → `partial`; `job_cancel` cannot rewrite finished jobs |
 | Video start/stop / max duration | host tested | clip path kept after auto-stop |
 | Live View enable/disable/frame/stream | host tested | full-frame heap blob up to 2 MiB when geometry exceeds 64 KiB stage |
@@ -49,7 +50,7 @@ See [FEATURES.md](FEATURES.md) for the full operator request map and [SIDECHANNE
 | Camera mode set (still/movie selector) | body: `PHYSICAL_ACTION_REQUIRED`; fake: succeeds | physical switch on camera; host sim toggles state | local action; H05 |
 | Autosleep setter | `UNSUPPORTED` | property not on 5D4 write allowlist | allowlist evidence + H13 |
 | ML RAW recording | `UNSUPPORTED` on hardware | pipeline not validated | ML RAW control proof + H07 |
-| Video format catalog | partial | only current movie mode observed | enumerate validated modes + H07 |
+| Video format catalog | partial | `movie_format` refuses HD 100/119.88, MP4, IPB Light, HDR and time-lapse; unlisted blocks read as `raw:` words | body evidence per mode + H07 |
 | Photo `timeout_ms` wait | reported unused | does not fire a second shutter | optional AF/shutter wait + H06 |
 | Stream `timeout_ms` wait | waits for frame interval only | does not invent a later `after_seq`; waits up to timeout for the pull interval | H08 |
 | Photo result path on hardware | best-effort `/DCIM/.../IMG_####.*` | waits for `file_number` then probes CR2/JPG/JPEG/CR3 under `get_dcim_dir()`; still `OUTCOME_UNKNOWN` if missing | H06 |
@@ -57,7 +58,7 @@ See [FEATURES.md](FEATURES.md) for the full operator request map and [SIDECHANNE
 | Battery percent | null on hardware | getter not exported | export or alternate source + H10 |
 | Audio meters as dB | not claimed | unvalidated on 5D4 | calibration + H10 |
 | >=4 GiB files | refused | `FIO_GetFileSize64` then 32-bit seek/bulk offsets | matching autoexec export + H03 |
-| Enrolled device keys | development HMAC only | no verified key store | pairing + H14 |
+| Enrolled device keys | offline-provisioned SD/host key | host tests and ARM build | physical validation |
 
 ## Hardware validation
 

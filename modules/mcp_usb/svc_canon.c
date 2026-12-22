@@ -84,8 +84,11 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
             else if (strcmp(key, "exposure_simulation") == 0) mcp_puts(r, "\"raw\"");
             else if (strcmp(key, "clock") == 0) mcp_puts(r, "\"local-rtc\"");
             else if (strcmp(key, "wb_shift_gm") == 0 || strcmp(key, "wb_shift_ba") == 0) mcp_puts(r, "\"step\"");
+            else if (strcmp(key, "movie_format") == 0) mcp_puts(r, "\"format\"");
             else mcp_puts(r, "null");
-            mcp_puts(r, ",\"persistence\":\"runtime\",\"availability\":\"experimental\",\"backend\":\"ml\"}");
+            mcp_puts(r, ",\"persistence\":");
+            mcp_puts(r, strcmp(key, "movie_format") == 0 ? "\"canon-property\"" : "\"runtime\"");
+            mcp_puts(r, ",\"availability\":\"experimental\",\"backend\":\"ml\"}");
             emitted++;
         }
         mcp_puts(r, "],\"next_cursor\":");
@@ -155,9 +158,20 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
         char key[32], value[48], observed[48];
         if (json_get_str(args, "key", key, sizeof(key), 1, err) < 0) return -1;
         if (parse_value_text(args, "value", value, sizeof(value), err) < 0) return -1;
-        if (plat_setting_set(key, value) < 0) {
-            mcp_err_set(err, "UNSUPPORTED", "setting cannot be changed through a validated setter", 0, "not_applied");
-            return -1;
+        {
+            int rc = plat_setting_set(key, value);
+            if (rc == MCP_SETTING_UNKNOWN) {
+                mcp_err_set(err, "OUTCOME_UNKNOWN", "camera did not confirm the setting change", 0, "unknown");
+                return -1;
+            }
+            if (rc == MCP_SETTING_BUSY) {
+                mcp_err_set(err, "BUSY", "an earlier change of this setting is still undelivered", 1, "not_applied");
+                return -1;
+            }
+            if (rc < 0) {
+                mcp_err_set(err, "UNSUPPORTED", "setting cannot be changed through a validated setter", 0, "not_applied");
+                return -1;
+            }
         }
         if (plat_setting_get(key, observed, sizeof(observed)) < 0) {
             mcp_err_set(err, "OUTCOME_UNKNOWN", "setting write lacked readback", 0, "unknown");
@@ -256,6 +270,10 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
         int failed = 0;
         int rolled = 0;
         int rollback_ok = 1;
+        int unknown = 0;
+        int busy = 0;
+        int touched = 0;
+        int refused = 0;
         int stop = 0;
         int first = 1;
         char failed_key[32];
@@ -351,6 +369,7 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
                         mcp_puts(&oc, stop ? ",\"status\":\"skipped\"}" : ",\"status\":\"planned\"}");
                     } else if (!key[0] || plat_setting_get(key, observed, (int)sizeof(observed)) < 0) {
                         failed = 1;
+                        refused = 1;
                         strncpy(failed_key, key, sizeof(failed_key) - 1);
                         mcp_puts(&oc, ",\"status\":\"unsupported\"}");
                         if (strcmp(policy, "rollback_on_failure") == 0 && prev_n) {
@@ -365,19 +384,30 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
                         }
                         stop = 1;
                     } else {
+                        int pushed = 0;
                         if (prev_n < 16) {
+                            pushed = 1;
                             strncpy(prev_key[prev_n], key, 31);
                             prev_key[prev_n][31] = 0;
                             strncpy(prev_val[prev_n], observed, 47);
                             prev_val[prev_n][47] = 0;
                             prev_n++;
                         } else rollback_ok = 0;
-                        if (plat_setting_set(key, value) < 0 ||
+                        int src = plat_setting_set(key, value);
+                        if (src < 0 ||
                             plat_setting_get(key, observed, (int)sizeof(observed)) < 0 ||
                             strcmp(observed, value) != 0) {
                             failed = 1;
                             strncpy(failed_key, key, sizeof(failed_key) - 1);
-                            mcp_puts(&oc, ",\"status\":\"failed\"}");
+                            if (src == MCP_SETTING_UNKNOWN) unknown = 1;
+                            if (src == MCP_SETTING_BUSY) busy = 1;
+                            /* A refused or busy write left this key unchanged. */
+                            if (src == -1 || src == MCP_SETTING_BUSY) {
+                                if (pushed) prev_n--;
+                                if (src == -1) refused = 1;
+                            } else touched = 1;
+                            mcp_puts(&oc, src == MCP_SETTING_UNKNOWN ? ",\"status\":\"unknown\"}" :
+                                          src == MCP_SETTING_BUSY ? ",\"status\":\"busy\"}" : ",\"status\":\"failed\"}");
                             if (strcmp(policy, "rollback_on_failure") == 0) {
                                 int rbi;
                                 rolled = 1;
@@ -390,6 +420,7 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
                                 stop = 1;
                             }
                         } else {
+                            touched = 1;
                             mcp_puts(&oc, ",\"status\":\"applied\",\"observed\":");
                             mcp_put_json_str(&oc, observed);
                             mcp_putc(&oc, '}');
@@ -415,7 +446,11 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
             return -1;
         }
         if (!dry && failed) {
-            mcp_err_set(err, "PARTIAL", failed_key[0] ? "batch change failed" : "one or more setting changes failed", 0, rollback_ok ? "partially_applied" : "unknown");
+            if (busy && !touched && !refused)
+                mcp_err_set(err, "BUSY", "an earlier setting change is still in flight", 1, "not_applied");
+            else
+                mcp_err_set(err, "PARTIAL", failed_key[0] ? "batch change failed" : "one or more setting changes failed", 0,
+                            !rollback_ok || unknown ? "unknown" : touched ? "partially_applied" : "not_applied");
             if (failed_key[0]) {
                 mcp_out d;
                 mcp_out_init(&d, err->details, (int)sizeof(err->details));

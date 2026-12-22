@@ -250,6 +250,11 @@ int mcp_svc_ram(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
             mcp_err_set(err, "QUOTA_EXCEEDED", "no free handles", 1, "not_applied");
             return -1;
         }
+        if (mcp_handle_ensure_blob(h, length) < 0) {
+            mcp_handle_release(h);
+            mcp_err_set(err, "QUOTA_EXCEEDED", "RAM upload staging allocation failed", 1, "not_applied");
+            return -1;
+        }
         h->ram_id = m->id;
         h->ram_gen = m->generation;
         h->offset = offset;
@@ -282,7 +287,7 @@ int mcp_svc_ram(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
             mcp_err_set(err, "INVALID_ARGUMENT", "upload incomplete", 0, "not_applied");
             return -1;
         }
-        sha256_hex(h->stage, h->received, hex);
+        sha256_hex(h->blob, h->received, hex);
         if (strcmp(hex, sha) != 0) {
             mcp_err_set(err, "CHECKSUM_MISMATCH", "staged digest mismatch", 0, "not_applied");
             return -1;
@@ -292,7 +297,7 @@ int mcp_svc_ram(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
             mcp_handle_release(h);
             return -1;
         }
-        memcpy(m->data + h->offset, h->stage, h->received);
+        memcpy(m->data + h->offset, h->blob, h->received);
         m->generation++;
         sha256_hex(m->data + h->offset, h->received, hex);
         {

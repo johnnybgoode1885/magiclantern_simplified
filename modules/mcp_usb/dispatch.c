@@ -100,7 +100,30 @@ static int tools_list(const jobject *params, char *buf, int cap, mcp_err *err)
     return 0;
 }
 
-static int nonce_lookup(const char *op_id, const char *tool, const char *digest, char *cached, int cap, mcp_err *err)
+/* One guaranteed reply buffer covers allocation failure after a mutation.
+ * Before another mutation can run, move that reply into owned storage. */
+static char emergency_reply[MCP_JSON_MAX];
+static mcp_nonce *emergency_owner;
+
+void nonce_reset(void)
+{
+    for (int i = 0; i < MCP_NONCE; i++) {
+        char *reply = mcp_nonces[i].result;
+        if (reply && reply != emergency_reply) plat_free(reply);
+    }
+    emergency_owner = NULL;
+    memset(mcp_nonces, 0, sizeof(mcp_nonces));
+}
+
+static char *copy_reply(const char *result)
+{
+    size_t bytes = strlen(result) + 1;
+    char *copy = plat_alloc(bytes);
+    if (copy) memcpy(copy, result, bytes);
+    return copy;
+}
+
+static int nonce_lookup(const char *op_id, const char *tool, const char *digest, const char **cached, mcp_err *err)
 {
     int i;
     if (!op_id || !op_id[0]) return 0;
@@ -111,8 +134,7 @@ static int nonce_lookup(const char *op_id, const char *tool, const char *digest,
                 mcp_err_set(err, "CONFLICT", "op_id reused with different input", 0, "not_applied");
                 return -1;
             }
-            strncpy(cached, mcp_nonces[i].result, (size_t)cap - 1);
-            cached[cap - 1] = 0;
+            *cached = mcp_nonces[i].result;
             return 1;
         }
     }
@@ -125,6 +147,15 @@ int nonce_reserve(const char *op_id, mcp_err *err)
     if (!op_id || !op_id[0]) return 0;
     for (i = 0; i < MCP_NONCE; i++) {
         if (mcp_nonces[i].used && strcmp(mcp_nonces[i].op_id, op_id) == 0) return 0;
+    }
+    if (emergency_owner) {
+        char *copy = copy_reply(emergency_reply);
+        if (!copy) {
+            mcp_err_set(err, "BUSY", "cannot reserve replay storage", 1, "not_applied");
+            return -1;
+        }
+        emergency_owner->result = copy;
+        emergency_owner = NULL;
     }
     for (i = 0; i < MCP_NONCE; i++) {
         if (!mcp_nonces[i].used) {
@@ -147,7 +178,12 @@ void nonce_commit(const char *op_id, const char *tool, const char *digest, const
         if (mcp_nonces[i].used && strcmp(mcp_nonces[i].op_id, op_id) == 0) {
             strncpy(mcp_nonces[i].tool, tool, sizeof(mcp_nonces[i].tool) - 1);
             strncpy(mcp_nonces[i].digest, digest, 64);
-            strncpy(mcp_nonces[i].result, result, sizeof(mcp_nonces[i].result) - 1);
+            mcp_nonces[i].result = copy_reply(result);
+            if (!mcp_nonces[i].result) {
+                memcpy(emergency_reply, result, strlen(result) + 1);
+                mcp_nonces[i].result = emergency_reply;
+                emergency_owner = &mcp_nonces[i];
+            }
             return;
         }
     }
@@ -225,7 +261,7 @@ int mcp_jsonrpc(const char *in, int in_len, char *out, int out_cap, int *out_len
         mcp_out body, wrap;
         static char payload[MCP_JSON_MAX];
         char digest[65];
-        static char cached[MCP_JSON_MAX];
+        const char *cached = NULL;
         char op_id[48];
         int rc, hit;
         if (json_get_str(&params, "name", name, sizeof(name), 1, &err) < 0) {
@@ -319,7 +355,7 @@ int mcp_jsonrpc(const char *in, int in_len, char *out, int out_cap, int *out_len
             return 0;
         }
         if (!tool->read_only) {
-            hit = nonce_lookup(op_id, name, digest, cached, sizeof(cached), &err);
+            hit = nonce_lookup(op_id, name, digest, &cached, &err);
             if (hit > 0) {
                 mcp_audit(name, "replay", audit_profile);
                 jsonrpc_result(out, out_cap, out_len, id_raw, id_len, cached);
@@ -366,7 +402,7 @@ int mcp_jsonrpc(const char *in, int in_len, char *out, int out_cap, int *out_len
             jsonrpc_result(out, out_cap, out_len, id_raw, id_len, result);
             return 0;
         }
-        hit = nonce_lookup(op_id, name, digest, cached, sizeof(cached), &err);
+        hit = nonce_lookup(op_id, name, digest, &cached, &err);
         if (hit < 0) {
             if (!tool->read_only) mcp_audit(name, "conflict", audit_profile);
             mcp_out_init(&body, payload, sizeof(payload));

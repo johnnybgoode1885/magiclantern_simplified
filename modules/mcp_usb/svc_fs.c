@@ -152,6 +152,18 @@ void mcp_fs_recover(void)
     }
 }
 
+/* FAT 8.3 names may be returned in mixed case by directory enumeration. */
+static int grant_key_path(const char *logical)
+{
+    const char *expected = MCP_GRANT_KEY_PATH;
+    while (*expected) {
+        char c = *logical++;
+        if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+        if (c != *expected++) return 0;
+    }
+    return *logical == 0;
+}
+
 int mcp_path_normalize(const char *volume, const char *path, char *out, int cap, mcp_err *err)
 {
     int i, o = 0;
@@ -167,8 +179,10 @@ int mcp_path_normalize(const char *volume, const char *path, char *out, int cap,
         mcp_err_set(err, "INVALID_ARGUMENT", "path traversal or drive prefix rejected", 0, "not_applied");
         return -1;
     }
-    /* Not valid in FAT names; a wildcard could also match a protected entry. */
-    if (strpbrk(path, "*?\"<>|")) {
+    /* Not valid in FAT names; a wildcard could also match a protected entry.
+     * strchr only: the 5D4 core does not export strpbrk to modules. */
+    if (strchr(path, '*') || strchr(path, '?') || strchr(path, '"') ||
+        strchr(path, '<') || strchr(path, '>') || strchr(path, '|')) {
         mcp_err_set(err, "INVALID_ARGUMENT", "wildcard or reserved character rejected", 0, "not_applied");
         return -1;
     }
@@ -221,6 +235,10 @@ int mcp_path_normalize(const char *volume, const char *path, char *out, int cap,
                 }
             }
         }
+    }
+    if (grant_key_path(out)) {
+        mcp_err_set(err, "PERMISSION_DENIED", "private configuration", 0, "not_applied");
+        return -1;
     }
     return 0;
 }
@@ -354,32 +372,15 @@ static void etag_of_file(const char *native, uint32_t size, uint32_t mtime, int 
         if (start == 4096 && has_more) mix ^= 0x33333333u;
         mix ^= (uint32_t)start * 17u;
     } else if (size) {
-        /* Full-file mix so expected_etag is a real conflict check for delete/replace/truncate. */
-        uint8_t local[256];
-        uint32_t cap = 0, off = 0;
-        uint8_t *buf = io_buf(local, sizeof(local), &cap);
-        while (off < size) {
-            uint32_t n = size - off, got = 0;
-            if (n > cap) n = cap;
-            if (cap > 256 && plat_fs_read(native, off, buf, n, &got) == 0 && got == n) {
-                /* Same digest as mixing it 256 bytes at a time. */
-                mix_bytes(&mix, buf, (int)n);
-                off += n;
-                continue;
-            }
-            /* Failed, short or no big buffer: redo this stretch in 256-byte
-             * spans so failure markers land exactly where they always did. */
-            {
-                uint32_t end = off + n;
-                while (off < end) {
-                    uint32_t m = end - off;
-                    if (m > 256) m = 256;
-                    mix_span(native, off, m, &mix);
-                    off += m;
-                }
-            }
+        /* Weak etag: size/mtime/path plus first and last 256 bytes.
+         * Full-file mix reopens FIO for every chunk and stalls list/stat on the body.
+         * High-integrity replacement still uses sha256. */
+        uint32_t n = size > 256 ? 256 : size;
+        mix_span(native, 0, n, &mix);
+        if (size > 256) {
+            uint32_t tail = size > 512 ? 256 : size - 256;
+            mix_span(native, size - tail, tail, &mix);
         }
-        io_buf_free(buf, local);
     }
     mcp_out_init(&o, out, cap);
     mcp_puts(&o, "e");
@@ -1163,7 +1164,6 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
                 int is_dir = isdirs[i];
                 uint32_t size = sizes[i], mtime = mtimes[i];
                 const char *nm = names[i];
-                if (emitted) mcp_putc(r, ',');
                 while (native[cn] && cn + 1 < (int)sizeof(child)) {
                     child[cn] = native[cn];
                     cn++;
@@ -1174,6 +1174,8 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
                     while (nm[ni] && cn + 1 < (int)sizeof(child)) child[cn++] = nm[ni++];
                 }
                 child[cn] = 0;
+                if (grant_key_path(child + 2)) continue;
+                if (emitted) mcp_putc(r, ',');
                 if (cn > 127 || (int)strlen(nm) >= MCP_PATH_MAX) {
                     /* Keep emitting other entries; omit etag when the join cannot be addressed. */
                     mcp_puts(r, "{\"name\":");
@@ -1230,7 +1232,7 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
                 int wr = 0;
                 plat_fs_space(volume, &fb, &tb, &wr, &gen);
                 mcp_out_init(&co, cbuf, sizeof(cbuf));
-                mcp_put_i32(&co, start + emitted);
+                mcp_put_i32(&co, start + filled);
                 mcp_putc(&co, ':');
                 mcp_put_u32(&co, gen);
                 mcp_putc(&co, ':');

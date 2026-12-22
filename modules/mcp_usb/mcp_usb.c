@@ -16,7 +16,7 @@ static volatile int worker_run;
 static volatile int worker_alive;
 extern int mcp_menu_writes;
 static uint8_t rxbuf[MCP_BULK_CHUNK];
-static uint8_t txbuf[MCP_JSON_ASSEMBLED];
+static uint8_t txbuf[MCP_FRAME_HEADER + MCP_JSON_MAX];
 
 static int mcp_recv(struct ptp_context *ctx, uint8_t *buf, uint32_t len)
 {
@@ -60,6 +60,7 @@ static int mcp_handler(void *unused, struct ptp_context *context, uint32_t opcod
     };
     uint32_t out_len = 0;
     uint32_t rc = PTP_RC_OK;
+    const uint8_t *reply = txbuf;
     int wr;
     (void)unused;
     (void)opcode;
@@ -98,12 +99,12 @@ static int mcp_handler(void *unused, struct ptp_context *context, uint32_t opcod
             handler_busy = 0;
             return context->send_resp(context->handle, &response);
         }
-        wr = mcp_wire(p1, p2, p3, p4, p5, rxbuf, n, txbuf, sizeof(txbuf), &out_len, &rc);
+        wr = mcp_wire_ex(p1, p2, p3, p4, p5, rxbuf, n, txbuf, sizeof(txbuf), &out_len, &reply, &rc);
     } else {
-        wr = mcp_wire(p1, p2, p3, p4, p5, NULL, 0, txbuf, sizeof(txbuf), &out_len, &rc);
+        wr = mcp_wire_ex(p1, p2, p3, p4, p5, NULL, 0, txbuf, sizeof(txbuf), &out_len, &reply, &rc);
         if (wr == 0 && out_len &&
             (p1 == MCP_SUB_HELLO || p1 == MCP_SUB_FETCH || p1 == MCP_SUB_BULK_READ || p1 == MCP_SUB_POLL_EVENTS)) {
-            if (mcp_send(context, txbuf, out_len) < 0) rc = PTP_RC_ERROR;
+            if (mcp_send(context, reply, out_len) < 0) rc = PTP_RC_ERROR;
         } else if (wr == 0 && p1 == MCP_SUB_BULK_READ && out_len == 0) {
             if (mcp_send(context, txbuf, 0) < 0) rc = PTP_RC_ERROR;
             if (context->send_data) context->send_data(context->handle, txbuf, 0, 0, 0, 0, 0);
@@ -212,10 +213,11 @@ static unsigned int mcpusb_init(void)
     result = ptp_5d4_find_operation(MCP_OPCODE, &handler);
     registered = (result == 0 && handler == mcp_handler) ||
                  (result == 25 && ptp_5d4_add_operation(MCP_OPCODE, mcp_handler, 0) == 0);
-    if (!registered) return 1;
+    if (!registered) { mcp_clear_grant_key(); return 1; }
     menu_add("MCP", mcp_menu, 2);
     worker_run = 1;
-    task_create("mcp_worker", 0x1c, 0x10000, mcp_worker, 0);
+    /* The deepest worker path (mcp_svc_fs -> etag_of_file) needs about 17.5 KB before Canon FIO frames. */
+    task_create("mcp_worker", 0x1c, 0x8000, mcp_worker, 0);
     return 0;
 }
 

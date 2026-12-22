@@ -15,6 +15,7 @@ MODULE_OBJS = \
 	$(BUILD_DIR)/svc_fs.o \
 	$(BUILD_DIR)/svc_ram.o \
 	$(BUILD_DIR)/svc_canon.o \
+	$(BUILD_DIR)/movie_format.o \
 	$(BUILD_DIR)/svc_capture.o \
 	$(BUILD_DIR)/svc_liveview.o \
 	$(BUILD_DIR)/svc_sensors.o \

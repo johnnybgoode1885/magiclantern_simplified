@@ -5,6 +5,32 @@ void mcp_digest_args(const char *raw, int n, char out[65])
     sha256_hex((const uint8_t *)raw, (uint32_t)n, out);
 }
 
+static uint8_t grant_key[MCP_GRANT_KEY_SIZE];
+static int key_ready;
+
+void mcp_clear_grant_key(void)
+{
+    volatile uint8_t *p = grant_key;
+    key_ready = 0;
+    for (unsigned i = 0; i < sizeof(grant_key); i++) p[i] = 0;
+}
+
+void mcp_load_grant_key(void)
+{
+    mcp_clear_grant_key();
+    if (plat_read_grant_key(grant_key) != MCP_GRANT_KEY_SIZE) {
+        mcp_clear_grant_key();
+        return;
+    }
+    for (unsigned i = 0; i < sizeof(grant_key); i++)
+        key_ready |= grant_key[i];
+}
+
+const uint8_t *mcp_session_key(void)
+{
+    return key_ready ? grant_key : NULL;
+}
+
 static uint32_t grant_seen[128];
 static int grant_seen_n;
 static uint32_t grant_seen_max;
@@ -26,7 +52,8 @@ int mcp_grant_ok(const char *grant, const char *op_id, const char *tool, const c
     const char *p;
     uint32_t expiry = 0, counter = 0;
     static const char *hex = "0123456789abcdef";
-    if (!grant || strlen(grant) < 64) return 0;
+    const uint8_t *key = mcp_session_key();
+    if (!key || !grant || strlen(grant) < 64) return 0;
     p = grant + 64;
     if (*p != ':') return 0;
     p++;
@@ -63,7 +90,7 @@ int mcp_grant_ok(const char *grant, const char *op_id, const char *tool, const c
     mcp_put_u32(&o, expiry);
     mcp_putc(&o, '|');
     mcp_put_u32(&o, counter);
-    if (hmac_sha256(plat_session_key(), 32, (const uint8_t *)msg, (uint32_t)o.len, mac) < 0) return 0;
+    if (hmac_sha256(key, MCP_GRANT_KEY_SIZE, (const uint8_t *)msg, (uint32_t)o.len, mac) < 0) return 0;
     for (i = 0; i < 32; i++) {
         expect[i*2] = hex[mac[i] >> 4];
         expect[i*2+1] = hex[mac[i] & 15];

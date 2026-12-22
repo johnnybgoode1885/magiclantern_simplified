@@ -89,8 +89,7 @@ typedef struct {
     uint32_t ram_gen;
     char mode[12];
     char sha256[65];
-    uint8_t stage[MCP_STAGE_MAX];
-    uint8_t *blob;       /* optional heap payload for LV/raw frames */
+    uint8_t *blob;       /* memory-backed uploads and preview frames */
     uint32_t blob_cap;
     int closed;
     uint32_t etag_seq;
@@ -134,7 +133,7 @@ typedef struct {
     char op_id[48];
     char tool[64];
     char digest[65];
-    char result[MCP_JSON_MAX];
+    char *result;
     int used;
 } mcp_nonce;
 
@@ -169,6 +168,7 @@ void sha256_update(sha256_ctx *c, const uint8_t *data, uint32_t len);
 void sha256_final(sha256_ctx *c, uint8_t out[32]);
 void sha256(const uint8_t *data, uint32_t len, uint8_t out[32]);
 int hmac_sha256(const uint8_t *key, uint32_t key_len, const uint8_t *data, uint32_t len, uint8_t out[32]);
+void nonce_reset(void);
 int nonce_reserve(const char *op_id, mcp_err *err);
 void nonce_commit(const char *op_id, const char *tool, const char *digest, const char *result);
 extern volatile int mcp_core_lock;
@@ -285,7 +285,13 @@ int plat_writes_unlocked(void);
 void plat_set_writes_unlocked(int on);
 int plat_profile(void);
 void plat_set_profile(int p);
-const uint8_t *plat_session_key(void);
+/* Loaded once per module/simulator lifetime, before serving requests. */
+#define MCP_GRANT_KEY_SIZE 32
+int plat_read_grant_key(uint8_t *dst);
+void mcp_load_grant_key(void);
+void mcp_clear_grant_key(void);
+const uint8_t *mcp_session_key(void);
+#define MCP_GRANT_KEY_PATH "/ML/SETTINGS/MCP.KEY"
 
 int plat_fs_present(const char *volume);
 int plat_fs_space(const char *volume, uint64_t *free_bytes, uint64_t *total_bytes, int *writable, uint32_t *generation);
@@ -316,7 +322,19 @@ void plat_free(void *p);
 int plat_setting_count(void);
 int plat_setting_desc(int i, char *key, int kcap, char *group, int gcap, char *type, int tcap, int *writable);
 int plat_setting_get(const char *key, char *value, int vcap);
+/* Returns 0 when applied, -1 when refused before any change,
+ * MCP_SETTING_UNKNOWN when the request was sent but not confirmed and
+ * MCP_SETTING_BUSY when an earlier change is still undelivered. */
 int plat_setting_set(const char *key, const char *value);
+#define MCP_SETTING_UNKNOWN (-3)
+#define MCP_SETTING_BUSY (-4)
+
+/* PROP_VIDEO_MODE words: 0 mode, 1 size, 2 rate x100, 3 GOP, 4 special,
+ * 5 compression, 6 container, 7 IPB Light. */
+#define MCP_MOVIE_WORDS 8
+int mcp_movie_format_apply(const char *name, const uint32_t current[MCP_MOVIE_WORDS],
+                           int pal, uint32_t next[MCP_MOVIE_WORDS]);
+int mcp_movie_format_name(const uint32_t block[MCP_MOVIE_WORDS], char *out, int cap);
 int plat_mode_get(char *photo_video, int pvc, char *exposure, int exc, char *selector, int sc);
 int plat_mode_set(const char *mode);
 int plat_exposure_set(const char *mode);

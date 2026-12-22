@@ -79,7 +79,7 @@ static int preview_format_ok(const jobject *args, int32_t *max_w, int32_t *max_h
     *max_h = 0;
     if (json_get_str(args, "format", format, sizeof(format), 0, err) < 0) return -1;
     if (format[0] && strcmp(format, "yuv") != 0) {
-        mcp_err_set(err, "UNSUPPORTED", "only yuv Live View frames are available", 0, "not_applied");
+        mcp_err_set(err, "UNSUPPORTED", "only yuv Live View frames are available; jpeg needs a validated Canon LV JPEG encoder path", 0, "not_applied");
         return -1;
     }
     if (json_get_i32(args, "max_width", max_w, 0, err) < 0) return -1;

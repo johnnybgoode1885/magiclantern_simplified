@@ -21,7 +21,7 @@ FETCH and POLL_EVENTS return a 24-byte little-endian `MLMP` frame.
 - Profile 0 reads do not require unlock.
 - Mutations require a host-injected `op_id`.
 - Profile 2 and above require an HMAC grant bound to boot, lease, op_id, tool, argument digest, challenge and profile.
-- The development session key is a documented weaker guarantee until a provisioned key exists.
+- The operator provisions a camera-specific grant key on the SD card and trusted host. See [Security](SECURITY.md).
 - Destructive replace/overwrite is treated as profile 2 on the host.
 
 ## Limits

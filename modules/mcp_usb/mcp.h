@@ -9,6 +9,7 @@
 #define MCP_OPCODE 0xA1EC
 #define MCP_JSON_MAX 16384
 #define MCP_JSON_ASSEMBLED 65536
+#define MCP_FRAME_HEADER 24
 #define MCP_JSON_NEST 16
 #define MCP_JSON_TOKENS 1024
 #define MCP_SLOTS 4
@@ -75,6 +76,12 @@ int mcp_wire(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
              const uint8_t *in, uint32_t in_len,
              uint8_t *out, uint32_t out_cap, uint32_t *out_len,
              uint32_t *rc);
+/* Like mcp_wire, but bulk reads may set *reply to the source bytes instead of copying into out.
+ * The source stays valid until the next wire call or worker step. */
+int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5,
+                const uint8_t *in, uint32_t in_len,
+                uint8_t *out, uint32_t out_cap, uint32_t *out_len,
+                const uint8_t **reply, uint32_t *rc);
 
 /* Direct JSON-RPC entry used by host tests. */
 int mcp_jsonrpc(const char *in, int in_len, char *out, int out_cap, int *out_len);
