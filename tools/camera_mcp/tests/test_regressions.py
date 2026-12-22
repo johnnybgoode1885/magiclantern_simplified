@@ -58,6 +58,19 @@ def approve_on_pty(answer: bytes):
 
 
 class RegressionTests(unittest.TestCase):
+    def test_bulk_chunk_follows_hello_limit(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from camera_mcp.server import Server
+        s = Server.__new__(Server)
+        s.hello = {"limits": {"bulk": 65536}}
+        self.assertEqual(s._bulk_chunk(), 65536)
+        s.hello = {"limits": {"bulk": 1 << 20}}
+        self.assertEqual(s._bulk_chunk(), 65536)
+        s.hello = {}
+        self.assertEqual(s._bulk_chunk(), 4096)
+        s.hello = {"limits": {"bulk": "bad"}}
+        self.assertEqual(s._bulk_chunk(), 4096)
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "needs a Linux pty")
     def test_terminal_approval_prompts_and_reads_answer(self):
         yes = approve_on_pty(b"y")
