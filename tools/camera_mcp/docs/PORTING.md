@@ -32,4 +32,4 @@ Firmware fingerprint: survey ROM `data/LOGS/ROM1.BIN` SHA-256 `f8c99dda61b9a2777
 | Throughput / CPU / heap vs recording | not measured on body | keep PTP short; no sleeps under locks; refuse ML RAW control until proven | open — needs H07/H15 soak |
 
 Do not copy addresses from another camera.
-Hardware gates H01–H15 remain unpassed until they run on a body.
+Body gate results are in [HARDWARE.md](HARDWARE.md). Open gates still need a body run.
