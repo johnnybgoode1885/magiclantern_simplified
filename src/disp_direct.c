@@ -12,7 +12,7 @@
 #include "compiler.h"
 #include "consts.h"
 
-#define MEM(x) (*(volatile uint32_t *)(x))
+#include "mem-access.h"
 
 static uint8_t *disp_framebuf = (uint8_t *)0x44000000;
 

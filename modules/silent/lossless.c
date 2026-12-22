@@ -309,9 +309,14 @@ int lossless_compress_raw_rectangle(
         ? GetMemoryAddressOfMemoryChunk(GetFirstChunkFromSuite(TTL_Args.WR1_MemSuite))
         : 0;
 
-    if (WR1_Address)
+    volatile uint32_t *first_word = mem_aligned_word((uintptr_t)WR1_Address);
+    if (dst_suite && !first_word)
     {
-        MEM(WR1_Address) = 0;
+        return -3;
+    }
+    if (first_word)
+    {
+        *first_word = 0;
     }
 
     /* configure the processing modules */
@@ -440,7 +445,7 @@ int lossless_compress_raw_rectangle(
     }
 
     /* do we have valid JPEG data in the output buffer? */
-    if (WR1_Address && MEM(WR1_Address) != 0xC4FFD8FF)
+    if (first_word && *first_word != 0xC4FFD8FF)
     {
         return -3;
     }

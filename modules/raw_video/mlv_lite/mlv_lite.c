@@ -2685,8 +2685,11 @@ static void FAST edmac_spy_poll(int last_expiry, void* unused)
 
     /* both pointers are operating on raw buffer */
     /* make sure read is always in advance of write */
-    uint32_t rd = MEM(edmac_read_base + 8);
-    uint32_t wr = MEM(edmac_wraw_base + 8);
+    volatile uint32_t *read_regs = mem_aligned_word(edmac_read_base);
+    volatile uint32_t *write_regs = mem_aligned_word(edmac_wraw_base);
+    if (!read_regs || !write_regs) return;
+    uint32_t rd = read_regs[2];
+    uint32_t wr = write_regs[2];
 
     /* only check when the channels are operating on raw buffer */
     uint32_t buf = (uint32_t) CACHEABLE(raw_info.buffer);
@@ -2696,8 +2699,8 @@ static void FAST edmac_spy_poll(int last_expiry, void* unused)
 
     /* plot the read and write pointers */
     uint32_t clock = GET_DIGIC_TIMER();
-    uint32_t r_active = MEM(edmac_read_base);
-    uint32_t w_active = MEM(edmac_wraw_base);
+    uint32_t r_active = read_regs[0];
+    uint32_t w_active = write_regs[0];
     int x  = 50 + (clock - edmac_start_clock) * 512 / edmac_frame_duration;
     if (x < 0 || x > 700) return;
     int yr = 360 - ((rd - buf) / 128) * 200 / (raw_info.frame_size / 128);

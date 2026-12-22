@@ -176,7 +176,7 @@ static void guess_led(int n)
 }
 
 /* read/write a uint32_t from memory */
-#define MEM(x) *(volatile uint32_t*)(x)
+#include "mem-access.h"
 
 
 static void try_jumping_to_firmware()

@@ -245,7 +245,8 @@ uint32_t edmac_get_state(uint32_t channel)
     }
     
     /* this one is retrieved by EngDrvIn (reading directly from the register, not the cached value) */
-    return MEM(edmac_get_base(channel) + 0x00);
+    volatile uint32_t *reg = mem_aligned_word(edmac_get_base(channel));
+    return reg ? *reg : UINT32_MAX;
 }
 
 uint32_t edmac_get_flags(uint32_t channel)
@@ -275,7 +276,8 @@ uint32_t edmac_get_pointer(uint32_t channel)
         return -1;
     }
 
-    return MEM(edmac_get_base(channel) + 0x08);
+    volatile uint32_t *reg = mem_aligned_word(edmac_get_base(channel) + 0x08);
+    return reg ? *reg : UINT32_MAX;
 }
 
 uint32_t edmac_get_length(uint32_t channel)
