@@ -10,10 +10,11 @@ Simulator and host tests are **not** hardware evidence. Do not mark a gate `pass
 | ID | Status | Notes |
 |---|---|---|
 | H12 | blocked | `ml_update_commit` / rollback return UNSUPPORTED (software gap, not only a missing camera) |
-| H13 | partial | `power_standby` / `wake` return UNSUPPORTED; keep-awake must be checked on a body |
-| H02, H10, H14 | pass | one body run each on 5D4 1.3.3 |
+| H02, H09, H10, H13, H14 | pass | one body run each on 5D4 1.3.3; H13 covers keep-awake, restart finalization and the UNSUPPORTED standby/wake replies |
+| H03 | partial | passed on the SD card; the CF slot was empty, so the second medium is untested |
+| H04, H06, H08 | fail | body run failed; fixes are in the module source and await a rerun after install |
 | H15 | partial | read-only 600 s soak passed on a body; the capture soak (`--soak-capture N`) and the normal-camera check are open |
-| H01, H03–H09, H11 | open | need a body run |
+| H01, H05, H07, H11 | open | need a body run |
 
 Run the gates on a body and keep the JSON with the private record. Prefer writing a JSON snapshot with:
 
