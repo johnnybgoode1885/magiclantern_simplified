@@ -1392,6 +1392,4 @@ const char *plat_unavailable_reason(const char *tool)
         return "update verify requires a validated package format";
     return NULL;
 }
-
-int mcp_menu_writes;
 #endif

@@ -14,7 +14,7 @@ static volatile int worker_in_poll;
 static volatile int worker_executing;
 static volatile int worker_run;
 static volatile int worker_alive;
-extern int mcp_menu_writes;
+static CONFIG_INT("mcp.usb.writes", mcp_menu_writes, 0);
 static uint8_t rxbuf[MCP_JSON_MAX];
 static uint8_t txbuf[MCP_FRAME_HEADER + MCP_JSON_MAX];
 
@@ -78,16 +78,11 @@ static int mcp_handler(void *unused, struct ptp_context *context, uint32_t opcod
         return context->send_resp(context->handle, &response);
     }
     mcp_core_lock = 1;
-    mcp_menu_writes = mcp_menu_writes; /* keep symbol live */
-    if (mcp_expired_lock) {
-        plat_set_writes_unlocked(0);
-        plat_set_profile(0);
-        mcp_menu_profile = 0;
-    } else {
-        plat_set_writes_unlocked(mcp_menu_writes > 0 ? 1 : 0);
-        plat_set_profile(mcp_menu_writes);
-        mcp_menu_profile = plat_profile();
-    }
+    /* The menu profile is saved and stays in force; lease expiry only drops grants and owned resources. */
+    mcp_expired_lock = 0;
+    plat_set_writes_unlocked(mcp_menu_writes > 0 ? 1 : 0);
+    plat_set_profile(mcp_menu_writes);
+    mcp_menu_profile = plat_profile();
 
     if (p1 == MCP_SUB_SUBMIT || p1 == MCP_SUB_BULK_WRITE) {
         uint32_t n = p1 == MCP_SUB_SUBMIT ? p3 : p5;
@@ -162,7 +157,6 @@ static void mcp_worker(void *arg)
 static MENU_SELECT_FUNC(mcp_toggle_writes)
 {
     (void)priv;
-    if (mcp_expired_lock) mcp_menu_writes = 0;
     mcp_menu_writes = (mcp_menu_writes + 1) % 5;
     mcp_expired_lock = 0;
     plat_set_writes_unlocked(mcp_menu_writes > 0);
@@ -171,13 +165,8 @@ static MENU_SELECT_FUNC(mcp_toggle_writes)
 
 static MENU_UPDATE_FUNC(mcp_update_writes)
 {
-    if (mcp_expired_lock && mcp_menu_writes) {
-        MENU_SET_VALUE("OFF");
-        MENU_SET_HELP("Relocked after an idle MCP session. Select to unlock again.");
-        return;
-    }
     MENU_SET_VALUE(mcp_menu_writes == 0 ? "OFF" : mcp_menu_writes == 1 ? "WRITE" : mcp_menu_writes == 2 ? "DELETE" : mcp_menu_writes == 3 ? "MAINT" : "RAM");
-    MENU_SET_HELP("Local MCP profile. Default OFF. WRITE, DELETE, MAINT and RAM are separate.");
+    MENU_SET_HELP("Local MCP profile, saved with ML settings. WRITE, DELETE, MAINT and RAM are separate.");
 }
 
 static MENU_SELECT_FUNC(mcp_confirm_priv)
@@ -198,7 +187,7 @@ static struct menu_entry mcp_menu[] = {
         .priv = &mcp_menu_writes,
         .select = mcp_toggle_writes,
         .update = mcp_update_writes,
-        .help = "Unlock privileged MCP operations for this boot.",
+        .help = "Unlock privileged MCP operations. Remembered across restarts.",
     },
     {
         .name = "MCP confirm next",
@@ -215,9 +204,9 @@ static unsigned int mcpusb_init(void)
     int result;
     if (!is_camera("5D4", "1.3.3")) return 1;
     mcp_init();
-    mcp_menu_writes = 0;
-    plat_set_writes_unlocked(0);
-    plat_set_profile(0);
+    if (mcp_menu_writes < 0 || mcp_menu_writes > 4) mcp_menu_writes = 0;
+    plat_set_writes_unlocked(mcp_menu_writes > 0);
+    plat_set_profile(mcp_menu_writes);
     result = ptp_5d4_find_operation(MCP_OPCODE, &handler);
     registered = (result == 0 && handler == mcp_handler) ||
                  (result == 25 && ptp_5d4_add_operation(MCP_OPCODE, mcp_handler, 0) == 0);
@@ -258,3 +247,7 @@ MODULE_INFO_START()
     MODULE_INIT(mcpusb_init)
     MODULE_DEINIT(mcpusb_deinit)
 MODULE_INFO_END()
+
+MODULE_CONFIGS_START()
+    MODULE_CONFIG(mcp_menu_writes)
+MODULE_CONFIGS_END()

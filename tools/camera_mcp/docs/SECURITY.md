@@ -16,8 +16,8 @@ USB is a physical access boundary, not authentication.
 
 ## Controls
 
-- Default profile is read-only; firmware starts locked on every boot.
-- Privileged writes require the MCP USB writes menu unlock and a host-injected HMAC grant.
+- Default profile is read-only. The `MCP USB writes` menu profile is an operator choice saved with the ML settings, so it stays in force across sessions and restarts until set back to OFF. MCP tools cannot change it: the ML settings tools only accept an allowlist of five keys and `ML/SETTINGS` is a protected path. Lease expiry still drops grants, nonces and owned resources.
+- Privileged writes require the MCP USB writes menu unlock and a host-injected HMAC grant. Profile 2+ calls and overwrites also need `MCP confirm next` armed by hand for each call.
 - Grant expiry uses the camera wall clock from HELLO `camera_unix_time` (RTC calendar as unix seconds) plus host monotonic elapsed since HELLO, not a frozen HELLO snapshot and not host UTC alone. A camera clock set to local civil time still works as long as host and firmware agree on that advancing value.
 - Host approval is outside model control (`CAMERA_MCP_APPROVE` is test-only with `CAMERA_MCP_TEST`).
 - Artifact access uses opaque IDs in a restricted local store.
