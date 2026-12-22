@@ -5,6 +5,7 @@
 #include <stdlib.h>
 
 extern void plat_host_reset_fs(void);
+extern int plat_host_plant_name(const char *native);
 extern void plat_host_mark_oversize(const char *native);
 extern int plat_host_live_allocs(void);
 extern void plat_host_set_size(const char *native, uint32_t size);
@@ -35,6 +36,21 @@ static void test_json(void)
     expect(json_parse_object("{\"a\":01}", 8, &o, &err) < 0, "leading zero");
     expect(json_parse_object("{\"a\":1.5}", 9, &o, &err) < 0, "float rejected");
     expect(json_utf8_ok("abc", 3) == 1, "utf8 ascii");
+    {
+        char out[32];
+        mcp_out o;
+        char bad[4];
+        bad[0] = 'a';
+        bad[1] = (char)0xff;
+        bad[2] = 'b';
+        bad[3] = 0;
+        mcp_out_init(&o, out, (int)sizeof(out));
+        mcp_put_json_str(&o, bad);
+        expect(strcmp(out, "\"a?b\"") == 0, "invalid UTF-8 is replaced in a JSON string");
+        mcp_out_init(&o, out, (int)sizeof(out));
+        mcp_put_json_str(&o, "ok");
+        expect(strcmp(out, "\"ok\"") == 0, "ASCII JSON strings stay unchanged");
+    }
     {
         static char buf[2048];
         int k, n;
@@ -2869,6 +2885,45 @@ static void test_review12_adversarial(void)
     }
 }
 
+static void test_list_cursor_skips_long_name(void)
+{
+    char json[2048];
+    char req[256];
+    char longname[160];
+    char cursor[40];
+    int n = 0, pages = 0, saw_short = 0;
+    plat_host_reset_fs();
+    plat_set_writes_unlocked(1);
+    plat_set_profile(4);
+    expect(plat_fs_mkdir("B:/LONGPG") == 0, "long-name page directory");
+    expect(plat_fs_write_all("B:/LONGPG/SHORT.BIN", (const uint8_t *)"S", 1) == 0, "short name in the page");
+    strcpy(longname, "B:/LONGPG/");
+    memset(longname + 10, 'L', 128);
+    longname[138] = 0;
+    expect(plat_host_plant_name(longname) == 0, "plant a name the list buffer cannot hold");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":640,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_list\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/LONGPG\",\"limit\":1}}}", json, sizeof(json));
+    while (pages < 8) {
+        char *cp;
+        pages++;
+        if (strstr(json, "SHORT.BIN")) saw_short = 1;
+        expect(strstr(json, "LLLL") == NULL, "an overlong name is not emitted");
+        cp = strstr(json, "\"next_cursor\":\"");
+        if (!cp) break;
+        cp += 15;
+        n = 0;
+        while (cp[n] && cp[n] != '"' && n + 1 < (int)sizeof(cursor)) {
+            cursor[n] = cp[n];
+            n++;
+        }
+        cursor[n] = 0;
+        snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":%d,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_list\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/LONGPG\",\"limit\":1,\"cursor\":\"%s\"}}}", 641 + pages, cursor);
+        rpc(req, json, sizeof(json));
+    }
+    expect(saw_short, "paging past an overlong name still returns the short name");
+    expect(pages < 8, "an overlong name does not stall the directory cursor");
+    plat_host_reset_fs();
+}
+
 static void test_review15_followup(void)
 {
     mcp_handle *h;
@@ -3535,6 +3590,7 @@ int main(void)
     test_patch_ranges();
     test_module_guard();
     test_review12_adversarial();
+    test_list_cursor_skips_long_name();
     test_review15_followup();
     test_review16_followup();
     test_review17_followup();

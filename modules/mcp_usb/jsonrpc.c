@@ -80,18 +80,54 @@ void mcp_put_job_id(mcp_out *o, const char *job)
     else mcp_put_json_str(o, job);
 }
 
+/* Length of one valid UTF-8 sequence at s, or 0 if the next bytes are not valid UTF-8. */
+static int utf8_seq(const char *s)
+{
+    unsigned char c = (unsigned char)s[0];
+    int need, j;
+    if (c < 0x80) return 1;
+    if ((c & 0xe0) == 0xc0) need = 1;
+    else if ((c & 0xf0) == 0xe0) need = 2;
+    else if ((c & 0xf8) == 0xf0) need = 3;
+    else return 0;
+    if (need == 1 && c < 0xc2) return 0;
+    for (j = 1; j <= need; j++) {
+        unsigned char d = (unsigned char)s[j];
+        if (!d || (d & 0xc0) != 0x80) return 0;
+    }
+    if (need == 2) {
+        unsigned char d = (unsigned char)s[1];
+        if (c == 0xe0 && d < 0xa0) return 0;
+        if (c == 0xed && d >= 0xa0) return 0;
+    }
+    if (need == 3) {
+        unsigned char d = (unsigned char)s[1];
+        if (c == 0xf0 && d < 0x90) return 0;
+        if (c == 0xf4 && d >= 0x90) return 0;
+        if (c > 0xf4) return 0;
+    }
+    return need + 1;
+}
+
 void mcp_put_json_str(mcp_out *o, const char *s)
 {
     mcp_putc(o, '"');
     if (!s) s = "";
     while (*s) {
-        unsigned char c = (unsigned char)*s++;
-        if (c == '"' || c == '\\') { mcp_putc(o, '\\'); mcp_putc(o, (char)c); }
-        else if (c == '\n') mcp_puts(o, "\\n");
-        else if (c == '\r') mcp_puts(o, "\\r");
-        else if (c == '\t') mcp_puts(o, "\\t");
-        else if (c < 0x20) mcp_putc(o, '?');
-        else mcp_putc(o, (char)c);
+        unsigned char c = (unsigned char)*s;
+        int n;
+        if (c == '"' || c == '\\') { mcp_putc(o, '\\'); mcp_putc(o, (char)c); s++; }
+        else if (c == '\n') { mcp_puts(o, "\\n"); s++; }
+        else if (c == '\r') { mcp_puts(o, "\\r"); s++; }
+        else if (c == '\t') { mcp_puts(o, "\\t"); s++; }
+        else if (c < 0x20) { mcp_putc(o, '?'); s++; }
+        else {
+            n = utf8_seq(s);
+            if (n < 1) { mcp_putc(o, '?'); s++; }
+            else {
+                while (n--) mcp_putc(o, *s++);
+            }
+        }
     }
     mcp_putc(o, '"');
 }

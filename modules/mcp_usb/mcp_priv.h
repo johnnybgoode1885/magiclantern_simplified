@@ -319,11 +319,13 @@ int plat_fs_probe(const char *native, int *is_dir, uint32_t *size);
 int plat_fs_list(const char *native, int index, char *name, int ncap, int *is_dir, uint32_t *size, uint32_t *mtime);
 /* One directory walk: fill up to `limit` entries starting at 0-based `start`.
  * `names` holds `limit` consecutive buffers of `ncap` bytes each.
- * Returns filled count, or -1 if a name does not fit. *has_more is set when more remain. */
+ * Returns filled count, or -1 on failure. *has_more is set when more remain.
+ * *walked, if set, is the number of directory entries consumed from `start`,
+ * including names that did not fit. The next page starts at start + walked. */
 int plat_fs_list_page(const char *native, int start, int limit,
                       char *names, int ncap,
                       int *is_dir, uint32_t *size, uint32_t *mtime,
-                      int *has_more);
+                      int *has_more, int *walked);
 int plat_fs_mkdir(const char *native);
 int plat_fs_create(const char *native, int exclusive);
 int plat_fs_read(const char *native, uint32_t offset, uint8_t *buf, uint32_t len, uint32_t *got);

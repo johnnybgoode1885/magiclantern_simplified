@@ -144,6 +144,27 @@ class CancelSlotTests(unittest.TestCase):
             tx.rpc({"jsonrpc": "2.0", "id": 1, "method": "ping"})
         self.assertEqual(calls[-1], transport.ACK, calls)
 
+    def test_fetch_timeout_cancels_and_acks_the_slot(self):
+        tx = UsbTransport.__new__(UsbTransport)
+        tx.req = 5
+        tx.broken = False
+        tx.fetch_wait_s = 0
+        calls = []
+
+        def call(sub, p2, p3, p4, p5, payload):
+            calls.append(sub)
+            if sub == transport.SUBMIT:
+                return 0x2001, b""
+            if sub == transport.FETCH:
+                return 0x2001, fetch_frame(2)
+            return 0x2001, b""
+
+        tx.call = call
+        with self.assertRaises(RuntimeError):
+            tx.rpc({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+        self.assertIn(transport.CANCEL, calls)
+        self.assertEqual(calls[-1], transport.ACK, calls)
+
 
 if __name__ == "__main__":
     unittest.main()

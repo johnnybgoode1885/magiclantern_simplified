@@ -386,19 +386,20 @@ static void etag_of_file(const char *native, uint32_t size, uint32_t mtime, int 
         uint32_t *sizes = big ? big->sizes : small.sizes;
         uint32_t *mtimes = big ? big->mtimes : small.mtimes;
         int page = big ? 32 : 8;
-        int start = 0, filled, i, has_more = 0;
+        int start = 0, filled, walked, i, has_more = 0;
         /* One walk per page. Per-index plat_fs_list restarts FindFirst and stalls the body.
          * Entries are mixed one by one, so the page size does not change the etag. */
         while (start < 4096) {
             int want = page;
             if (start + want > 4096) want = 4096 - start;
+            walked = 0;
             filled = plat_fs_list_page(native, start, want, names, 128,
-                                       isdirs, sizes, mtimes, &has_more);
+                                       isdirs, sizes, mtimes, &has_more, &walked);
             if (filled < 0) {
                 mix ^= 0xA5A5A5A5u ^ (uint32_t)start;
                 break;
             }
-            if (filled == 0) break;
+            if (walked == 0) break;
             for (i = 0; i < filled; i++) {
                 const char *name = names + i * 128;
                 mix_bytes(&mix, (const uint8_t *)name, (int)strlen(name));
@@ -406,7 +407,7 @@ static void etag_of_file(const char *native, uint32_t size, uint32_t mtime, int 
                 mix ^= mtimes[i];
                 if (isdirs[i]) mix ^= 0x80000000u;
             }
-            start += filled;
+            start += walked;
             if (!has_more) break;
         }
         if (start == 4096 && has_more) mix ^= 0x33333333u;
@@ -1195,10 +1196,10 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
             char names[32][128];
             int isdirs[32];
             uint32_t sizes[32], mtimes[32];
-            int has_more = 0, filled, i;
+            int has_more = 0, filled, walked = 0, i;
             if (limit > 32) limit = 32;
             filled = plat_fs_list_page(native, start, limit, &names[0][0], 128,
-                                      isdirs, sizes, mtimes, &has_more);
+                                      isdirs, sizes, mtimes, &has_more, &walked);
             if (filled < 0) {
                 mcp_err_set(err, "OUT_OF_RANGE", "directory entry name exceeds list buffer", 0, "not_applied");
                 return -1;
@@ -1280,7 +1281,7 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
                 int wr = 0;
                 plat_fs_space(volume, &fb, &tb, &wr, &gen);
                 mcp_out_init(&co, cbuf, sizeof(cbuf));
-                mcp_put_i32(&co, start + filled);
+                mcp_put_i32(&co, start + walked);
                 mcp_putc(&co, ':');
                 mcp_put_u32(&co, gen);
                 mcp_putc(&co, ':');

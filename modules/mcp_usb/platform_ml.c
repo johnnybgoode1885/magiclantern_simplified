@@ -318,12 +318,13 @@ int plat_fs_stat(const char *native, int *isdir, uint32_t *size, uint32_t *mtime
 int plat_fs_list_page(const char *native, int start, int limit,
                       char *names, int ncap,
                       int *isdir, uint32_t *size, uint32_t *mtime,
-                      int *has_more)
+                      int *has_more, int *walked)
 {
     struct fio_file *file;
     struct fio_dirent *dir;
     int seen = 0, filled = 0;
     if (has_more) *has_more = 0;
+    if (walked) *walked = 0;
     if (start < 0 || limit < 1 || !names || ncap < 2) return -1;
     file = alloc_fio_file();
     if (!file) return -1;
@@ -350,7 +351,7 @@ int plat_fs_list_page(const char *native, int start, int limit,
             break;
         }
         if ((int)strlen(info.name) >= ncap) {
-            /* Skip overlong names; keep the page and cursor moving. */
+            /* Skip overlong names. walked still counts them so the next page advances. */
             seen++;
             continue;
         }
@@ -381,6 +382,7 @@ int plat_fs_list_page(const char *native, int start, int limit,
     } while (FIO_FindNextEx(dir, file) == 0);
     FIO_FindClose(dir);
     plat_free(file);
+    if (walked) *walked = seen > start ? seen - start : 0;
     return filled;
 }
 
@@ -388,10 +390,11 @@ int plat_fs_list(const char *native, int index, char *name, int ncap, int *isdir
 {
     int di = 0;
     uint32_t sz = 0, mt = 0;
-    int more = 0;
-    int n = plat_fs_list_page(native, index, 1, name, ncap, &di, &sz, &mt, &more);
+    int more = 0, walked = 0;
+    int n = plat_fs_list_page(native, index, 1, name, ncap, &di, &sz, &mt, &more, &walked);
     (void)more;
     if (n < 0) return -1;
+    if (n == 0 && walked > 0) return -1;
     if (n == 0) return 0;
     if (isdir) *isdir = di;
     if (size) *size = sz;
@@ -1349,14 +1352,18 @@ int plat_playback_active(void) { return is_play_or_qr_mode(); }
 int plat_raw_copy(uint8_t *buf, int cap, int *len, int *w, int *h, int *pitch, int *bpp, int *truncated)
 {
     int n;
+    void *src;
     if (!buf || cap < 1 || !raw_mapped()) return -1;
     n = raw_info.frame_size;
+    src = raw_info.buffer;
     *truncated = 0;
     if (n > cap) {
         n = cap;
         *truncated = 1;
     }
-    memcpy(buf, raw_info.buffer, (size_t)n);
+    /* Refuse if the mapping moved or shrank between the check and the copy. */
+    if (!src || raw_info.buffer != src || raw_info.frame_size < n) return -1;
+    memcpy(buf, src, (size_t)n);
     *len = n;
     *w = raw_info.width;
     *pitch = raw_info.pitch;
