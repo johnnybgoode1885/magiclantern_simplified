@@ -571,6 +571,7 @@ int main(void)
     uint64_t total=0;
     lj_aud_rpos=4;
     assert(lj_aud_write(&out,500000,LJ_AUD_BPS,0,&total));
+    assert(lj_aud_offset_us==-500000);
     assert(out.ok && out_audio_ch_dead && lj_aud_err==0x80 && stops==1 && !writes);
     assert(lj_aud_write(&out,500000,LJ_AUD_BPS,1,&total) && stops==1 && !writes);
     out_audio_ch_dead=lj_aud_err=0;
@@ -642,6 +643,7 @@ static void trial(unsigned frames,unsigned before,unsigned after,unsigned delay,
     lj_q[LJ_QMAX-1].tick=start+(frames-1)*40000;
     assert(lj_aud_limit(start)==bytes);
     assert(lj_aud_write(&out,start,bytes,0,&sum) && sum<=bytes && !waits);
+    assert(lj_aud_offset_us==1000000);
     clip.last=lj_q[LJ_QMAX-1].tick;
     lj_qtail=lj_qhead;
     assert(lj_aud_limit(start)==bytes);
@@ -741,8 +743,9 @@ def audio_split():
     defs = '\n'.join(re.findall(r'^#define (?:FILE_LIMIT|LJ_AUD_RATE|LJ_AUD_CH|LJ_AUD_BPS) .*$', core+'\n'+src, re.M))
     lifecycle = core[core.index('struct output {'):core.index('/* fileCount is byte 26')]
     emit = src[src.index('static int lj_aud_emit('):src.index('/* Write queued audio.')]
+    cover = core[core.index("static void cover_torn_block("):core.index("/* The frame's VIDF header")]
     count = re.search(r'int count = out\.chunk [^;]+;', src)[0]
-    run(common + defs + r"""
+    run(common + f'#include "{folder / "fhd_lj_decisions.h"}"\n' + defs + r"""
 #include <string.h>
 typedef struct {
     char type[4];
@@ -750,6 +753,9 @@ typedef struct {
     uint64_t timestamp;
     uint32_t frameNumber, frameSpace;
 } mlv_audf_hdr_t;
+typedef struct { char type[4]; uint32_t blockSize; uint64_t timestamp; } mlv_hdr_t;
+static int repair_count, repair_result=16, fail_seek;
+static uint32_t repaired;
 static unsigned lj_aud_bytes_out, lj_aud_frames, lj_aud_err, mlv_stop_flags;
 static uint64_t write_bytes, audio_block_bytes;
 static int exists[2], short_write, fail_header, headers[2], notices;
@@ -760,21 +766,31 @@ static FILE *FIO_CreateFile(const char *name) {
     exists[i]=1;
     return i ? stderr : stdout;
 }
-static void FIO_RemoveFile(const char *name) {
+static int fail_remove;
+static int FIO_RemoveFile(const char *name) {
     assert(!strcmp(name,"clip.M00"));
+    if (fail_remove) return -1;
     exists[1]=0;
+    return 0;
 }
 static int write_headers(FILE *file, unsigned v, unsigned a, int chunk) {
     assert((file==stderr)==chunk);
     headers[chunk]=a;
     return !fail_header;
 }
-static int FIO_WriteFile(FILE *file, mlv_audf_hdr_t *h, unsigned n) {
+static int FIO_WriteFile(FILE *file, const void *buf, unsigned n) {
+    if (!memcmp(buf,"NULL",4)) {
+        assert(n==16);
+        repair_count++;
+        repaired=((const mlv_hdr_t *)buf)->blockSize;
+        return repair_result;
+    }
+    const mlv_audf_hdr_t *h=buf;
     assert(!memcmp(h->type,"AUDF",4) && h->blockSize==n && n==sizeof(*h)+1024);
     memcpy(retained[file==stderr],h+1,1024);
     return n-short_write;
 }
-#define FIO_SeekSkipFile(f,n,whence) 0
+#define FIO_SeekSkipFile(f,n,whence) ((int64_t)(n) - ((n) && fail_seek))
 #define FIO_CloseFile(f) ((void)0)
 #define NotifyBox(ms,msg) notices++
 #define header_bytes() 380
@@ -784,20 +800,27 @@ static int FIO_WriteFile(FILE *file, mlv_audf_hdr_t *h, unsigned n) {
 #define rp_now() 0
 #define rp_elapsed(m,t) ((void)(t))
 #define lj_wlog(t,n,b,a) ((void)(t))
-""" + lifecycle + emit + r"""
+""" + lifecycle + cover + emit + r"""
 static void scenario(int split, int more, int torn) {
     struct output out={.base="clip.MLV"};
     struct { mlv_audf_hdr_t h; unsigned char pcm[1024]; } block;
     uint64_t total=0;
     lj_aud_frames=lj_aud_bytes_out=lj_aud_err=mlv_stop_flags=0;
     write_bytes=audio_block_bytes=0;
+    repair_count=0;
     short_write=torn;
     exists[1]=headers[1]=0;
     assert(open_chunk(&out));
     out.frames=1;
     out.written=FILE_LIMIT-sizeof(block)+4*split;
     for(unsigned i=0;i<1024;i++) block.pcm[i]=(unsigned char)(i*13);
+    uint64_t before=split ? header_bytes() : out.written;
     assert(lj_aud_emit(&out,&block.h,1024,&total)==!torn);
+    int bytes=(int)sizeof(block)-torn;
+    int attempted=torn && bytes>0 && bytes<(int)sizeof(block) && !fail_seek;
+    assert(repair_count==attempted);
+    if (attempted) assert(repaired==(unsigned)(bytes<16 ? 16 : bytes));
+    assert(out.written==before+(torn ? (attempted && repair_result==16 ? repaired : 0) : sizeof(block)));
     if (more) out.frames++;
 """ + count + r"""
     close_chunk(&out);
@@ -812,15 +835,141 @@ static void scenario(int split, int more, int torn) {
 int main(void) {
     scenario(0,0,0); scenario(1,1,0); scenario(1,0,0);
     scenario(0,0,1); scenario(1,0,1);
+    int n=sizeof(mlv_audf_hdr_t)+1024;
+    scenario(0,0,n-3); scenario(0,0,n); scenario(0,0,n+1); scenario(0,0,-1);
+    fail_seek=1; scenario(0,0,1); fail_seek=0;
+    repair_result=5; scenario(0,0,1); repair_result=16;
     struct output out={.base="clip.MLV"};
     assert(open_chunk(&out));
     out.frames=1;
     fail_header=1;
     close_chunk(&out);
     assert(!out.ok && notices==1);
+    fail_header=0;
+    out.chunk=1;
+    assert(open_chunk(&out));
+    fail_remove=1;
+    close_chunk(&out);
+    assert(!out.ok && !out.file && exists[1] && notices==2);
     out.chunk=100;
     assert(!open_chunk(&out) && !out.frames && !out.audio_frames);
     puts("PCM split, exact fit, tail bytes, short writes, header failure and split cap passed");
+}
+""")
+
+
+def video_short_write():
+    src = (modules / 'raw_video/mlv_lite/fhd_lj.h').read_text()
+    start = src.index('    if (wrote != (int)bytes)', src.index('static int lj_write_run'))
+    failure = src[start:src.index('    write_bytes += bytes;', start)]
+    run(common + """
+#define LJ_QMAX 4
+static struct { unsigned hdr,end; } lj_q[LJ_QMAX];
+struct output { unsigned written,frames,ok; FILE *file; };
+static unsigned covered,mlv_stop_flags;
+static void cover_torn_block(FILE *file,unsigned *position,unsigned torn){covered=torn;}
+static int result(struct output *out, int wrote, int *written_frames){
+    unsigned t=3,bytes=240;
+    int k=2;
+""" + failure + """
+    return 1;
+}
+static void check(int wrote,unsigned whole,unsigned torn){
+    struct output out={1000,5,1};
+    int n=-1;
+    covered=mlv_stop_flags=0;
+    assert(!result(&out,wrote,&n) && !out.ok && mlv_stop_flags==8);
+    assert(n==(int)whole && out.frames==5+whole && out.written==1000+whole*100);
+    assert(covered==torn);
+}
+int main(void){
+    lj_q[3].end=100;
+    lj_q[0].hdr=100; lj_q[0].end=240;
+    check(-1,0,0); check(0,0,0); check(1,0,1); check(100,1,0);
+    check(115,1,15); check(239,1,139); check(241,0,0);
+    puts("Torn video batch counts only confirmed whole frames across FIFO wrap");
+}
+""")
+
+
+def uncompressed_short_write():
+    src = (modules / 'raw_video/mlv_lite/mlv_lite_5d4.c').read_text()
+    start = src.index('    int complete = n;', src.index('static int fhd_write_run('))
+    result = src[start:src.index('\n}', start)]
+    run(common + """
+#define FHD_STRIDE 100
+#define MAX(a,b) ((a)>(b)?(a):(b))
+struct output { uint64_t written; unsigned frames,ok; FILE *file; };
+static unsigned mlv_stop_flags,write_bytes,write_us_total,write_us_max,fhd_runs,fhd_run_frames;
+static unsigned clip, covered;
+static struct { unsigned tick[3]; } fhd_ring;
+#define fhd_ring_peek(r,j) (j)
+#define clip_frame(c,t) ((void)(t), ++*(c))
+static void cover_torn_block(FILE *file,uint64_t *position,unsigned torn){covered=torn;}
+static int account(struct output *out,int wrote){
+    int n=3;
+    unsigned bytes=n*FHD_STRIDE, elapsed=10;
+""" + result + """
+}
+static void check(int wrote, int whole, unsigned torn){
+    struct output out={1000,5,1,stdout};
+    clip=covered=mlv_stop_flags=0;
+    assert(account(&out,wrote)==whole && clip==(unsigned)whole);
+    assert(out.frames==5u+whole && out.written==1000u+whole*FHD_STRIDE);
+    assert(covered==torn && out.ok==(wrote==300) && mlv_stop_flags==(wrote==300?0:8));
+}
+int main(void){
+    check(300,3,0); check(200,2,0); check(209,2,9);
+    check(7,0,7); check(-1,0,0); check(301,0,0);
+    assert(fhd_runs==1 && fhd_run_frames==3 && write_bytes==300 && write_us_total==10 && write_us_max==10);
+    puts("Uncompressed FHD preserves complete frames after a short write");
+}
+""")
+
+
+def split_final_status():
+    src = (modules / 'raw_video/mlv_lite/mlv_lite_5d4.c').read_text()
+    patch = src[src.index('static int patch_file_counts('):src.index('/* Crop, then write')]
+    run(common + """
+#include <string.h>
+struct output { int chunk, frames, ok; };
+#define close_chunk(out) ((void)(out))
+#define NotifyBox(ms,msg) ((void)0)
+static unsigned mlv_stop_flags=8, visited, closed, short_at;
+static unsigned char piece[2][64];
+static void chunk_name(const struct output *out,int c,char *name,int len){ name[0]='0'+c; }
+static FILE *open_piece(char *name){
+    assert(name[0]=='0'+visited);
+    return visited++ ? stderr : stdout;
+}
+#define FIO_OpenFile(name,mode) open_piece(name)
+#define FIO_CloseFile(f) (closed++)
+#define FIO_SeekSkipFile(f,offset,mode) (offset)
+static int FIO_WriteFile(FILE *f,const void *data,unsigned n){
+    assert(n==6);
+    unsigned written=visited==short_at ? n-1 : n;
+    memcpy(piece[f==stderr]+26,data,written);
+    return written;
+}
+""" + patch + """
+int main(void){
+    struct output out={0};
+    unsigned char expected[6]={2,0,8,0,0,0};
+    memset(piece,0xa5,sizeof(piece));
+    assert(patch_file_counts(&out,2) && visited==2 && closed==2);
+    for(int i=0;i<2;i++){
+        assert(!memcmp(piece[i]+26,expected,sizeof(expected)));
+        assert(piece[i][25]==0xa5 && piece[i][32]==0xa5);
+    }
+    visited=closed=0; short_at=1;
+    assert(!patch_file_counts(&out,2) && visited==2 && closed==2);
+    visited=closed=short_at=mlv_stop_flags=0;
+    out.chunk=1;
+    int failures=0;
+    finish_uncompressed(&out,&failures);
+    assert(failures==1 && visited==1 && closed==1);
+    assert(piece[0][26]==1 && piece[0][28]==8);
+    puts("Split headers preserve final stop status, including a failed first rollover");
 }
 """)
 
@@ -1511,6 +1660,9 @@ if __name__ == '__main__':
     audio_alignment()
     audio_endpoint()
     audio_split()
+    split_final_status()
+    video_short_write()
+    uncompressed_short_write()
     audio_drain()
     heartbeat()
     writer_intervals()
