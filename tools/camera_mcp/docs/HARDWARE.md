@@ -27,12 +27,18 @@ python3 tools/camera_mcp/hw_gates.py --try-hello --json /tmp/mcp-hw-gates.json
 `gate_runner.py` scripts H03–H11 and H13–H15. Run it from an operator terminal
 so the `/dev/tty` approval prompts work. Unlock the matching profile in the
 on-camera MCP USB menu and set `CAMERA_MCP_GRANT_KEY_FILE` first. Each gate
-uses the lowest profile that covers it:
+uses the lowest profile that covers it. `MCP USB writes` cycles OFF, WRITE,
+DELETE, MAINT and RAM; pick the value shown:
 
-- read-only: H10, H14 (its destructive refusals use a second session), H15
-- control: H04–H08
-- destructive: H03, H11, H13
-- debug-ram: H09
+- read-only (OFF): H10, H14 (its destructive refusals use a second session), H15
+- control (WRITE): H04–H08
+- destructive (DELETE): H03, H11, H13
+- debug-ram (RAM): H09
+
+Every profile 2+ call and every overwrite also needs `MCP confirm next` armed
+by hand on the camera. The runner prints "Arm 'MCP confirm next'…" before each
+such call; arm it, press Enter, then answer the approval prompt. One arm covers
+one successful call.
 
 Each gate restores what it changes:
 
