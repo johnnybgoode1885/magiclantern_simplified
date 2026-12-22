@@ -44,6 +44,8 @@ opening a lease when that memory is unavailable; hosts retry later.
 SUBMIT success means the request was queued, not that the camera operation succeeded.
 The host retrieves the JSON-RPC result with FETCH, then ACK. Request ids must
 increase within a lease; an id whose data phase failed may be resent.
+The host waits up to 900 s for a pending FETCH so a capture can finish. If that
+wait expires, the host sends CANCEL, waits for the slot to settle, and ACKs it.
 
 ## Resource limits (initial)
 
