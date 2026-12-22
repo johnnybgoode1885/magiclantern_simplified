@@ -1,5 +1,19 @@
 #include "mcp_priv.h"
 
+/* Undo applied changes newest first, so a key changed twice in one batch
+ * ends at its value from before the batch, not at the intermediate one. */
+static int ml_rollback(char prev_key[][48], const int *prev_val, int prev_n)
+{
+    int i, ok = 1;
+    for (i = prev_n - 1; i >= 0; i--) {
+        int back = 0;
+        if (plat_ml_setting_set(prev_key[i], prev_val[i]) < 0 ||
+            plat_ml_setting_get(prev_key[i], &back) < 0 ||
+            back != prev_val[i]) ok = 0;
+    }
+    return ok;
+}
+
 int mcp_svc_ml_config(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
 {
     if (strcmp(name, "ml_settings_list") == 0) {
@@ -185,58 +199,51 @@ int mcp_svc_ml_config(const char *name, const jobject *args, mcp_out *r, mcp_err
                         }
                     }
                     if (depth != 0) {
-                        int rbi;
-                        for (rbi = 0; rbi < prev_n; rbi++) plat_ml_setting_set(prev_key[rbi], prev_val[rbi]);
+                        ml_rollback(prev_key, prev_val, prev_n);
                         mcp_err_set(err, "INVALID_ARGUMENT", "batch change object is truncated", 0, "not_applied");
                         return -1;
                     }
                     memset(&perr, 0, sizeof(perr));
                     if (json_parse_object(p + start, j - start, &change, &perr) < 0) {
-                        int rbi;
-                        for (rbi = 0; rbi < prev_n; rbi++) plat_ml_setting_set(prev_key[rbi], prev_val[rbi]);
+                        ml_rollback(prev_key, prev_val, prev_n);
                         mcp_err_set(err, "INVALID_ARGUMENT", "batch change is not a valid object", 0, "not_applied");
                         return -1;
                     }
                     for (fi = 0; fi < change.n; fi++) {
                         if (strcmp(change.f[fi].key, "key") != 0 && strcmp(change.f[fi].key, "value") != 0) {
-                            int rbi;
-                            for (rbi = 0; rbi < prev_n; rbi++) plat_ml_setting_set(prev_key[rbi], prev_val[rbi]);
+                            ml_rollback(prev_key, prev_val, prev_n);
                             mcp_err_set(err, "INVALID_ARGUMENT", "unknown batch change field", 0, "not_applied");
                             return -1;
                         }
                     }
                     {
                         const jfield *kf = json_get(&change, "key");
-                        int rbi;
                         if (!kf || kf->type != JV_STR) {
-                            for (rbi = 0; rbi < prev_n; rbi++) plat_ml_setting_set(prev_key[rbi], prev_val[rbi]);
+                            ml_rollback(prev_key, prev_val, prev_n);
                             mcp_err_set(err, "INVALID_ARGUMENT", "batch key is required", 0, "not_applied");
                             return -1;
                         }
                         if (kf->slen >= (int)sizeof(key)) {
-                            for (rbi = 0; rbi < prev_n; rbi++) plat_ml_setting_set(prev_key[rbi], prev_val[rbi]);
+                            ml_rollback(prev_key, prev_val, prev_n);
                             mcp_err_set(err, "INVALID_ARGUMENT", "setting key does not fit", 0, "not_applied");
                             return -1;
                         }
                     }
                     if (json_get_str(&change, "key", key, sizeof(key), 1, err) < 0) {
-                        int rbi;
-                        for (rbi = 0; rbi < prev_n; rbi++) plat_ml_setting_set(prev_key[rbi], prev_val[rbi]);
+                        ml_rollback(prev_key, prev_val, prev_n);
                         return -1;
                     }
                     {
                         const jfield *vf = json_get(&change, "value");
                         int32_t parsed = 0;
                         if (!vf) {
-                            int rbi;
-                            for (rbi = 0; rbi < prev_n; rbi++) plat_ml_setting_set(prev_key[rbi], prev_val[rbi]);
+                            ml_rollback(prev_key, prev_val, prev_n);
                             mcp_err_set(err, "INVALID_ARGUMENT", "batch value is required", 0, "not_applied");
                             return -1;
                         }
                         if (vf->type == JV_INT) {
                             if (vf->i < -2147483648LL || vf->i > 2147483647LL) {
-                                int rbi;
-                                for (rbi = 0; rbi < prev_n; rbi++) plat_ml_setting_set(prev_key[rbi], prev_val[rbi]);
+                                ml_rollback(prev_key, prev_val, prev_n);
                                 mcp_err_set(err, "OUT_OF_RANGE", "setting value does not fit in 32 bits", 0, "not_applied");
                                 return -1;
                             }
@@ -249,8 +256,7 @@ int mcp_svc_ml_config(const char *name, const jobject *args, mcp_out *r, mcp_err
                         }
                     }
                     if (!saw_value || !key[0]) {
-                        int rbi;
-                        for (rbi = 0; rbi < prev_n; rbi++) plat_ml_setting_set(prev_key[rbi], prev_val[rbi]);
+                        ml_rollback(prev_key, prev_val, prev_n);
                         mcp_err_set(err, "INVALID_ARGUMENT", "batch value must be an integer", 0, "not_applied");
                         return -1;
                     }
@@ -261,18 +267,12 @@ int mcp_svc_ml_config(const char *name, const jobject *args, mcp_out *r, mcp_err
                     if (dry || stop) {
                         mcp_puts(&rep, stop ? ",\"status\":\"skipped\"}" : ",\"status\":\"planned\"}");
                     } else if (plat_ml_setting_get(key, &previous) < 0) {
-                        int rbi;
                         failed = 1;
                         strncpy(failed_key, key, sizeof(failed_key) - 1);
                         mcp_puts(&rep, ",\"status\":\"failed\"}");
                         if (prev_n) {
                             rolled = 1;
-                            for (rbi = 0; rbi < prev_n; rbi++) {
-                                int back = 0;
-                                if (plat_ml_setting_set(prev_key[rbi], prev_val[rbi]) < 0 ||
-                                    plat_ml_setting_get(prev_key[rbi], &back) < 0 ||
-                                    back != prev_val[rbi]) rollback_ok = 0;
-                            }
+                            if (!ml_rollback(prev_key, prev_val, prev_n)) rollback_ok = 0;
                         }
                         stop = 1;
                     } else {
@@ -288,15 +288,7 @@ int mcp_svc_ml_config(const char *name, const jobject *args, mcp_out *r, mcp_err
                             strncpy(failed_key, key, sizeof(failed_key) - 1);
                             mcp_puts(&rep, ",\"status\":\"failed\"}");
                             rolled = 1;
-                            {
-                                int rbi;
-                                for (rbi = 0; rbi < prev_n; rbi++) {
-                                    int back = 0;
-                                    if (plat_ml_setting_set(prev_key[rbi], prev_val[rbi]) < 0 ||
-                                        plat_ml_setting_get(prev_key[rbi], &back) < 0 ||
-                                        back != prev_val[rbi]) rollback_ok = 0;
-                                }
-                            }
+                            if (!ml_rollback(prev_key, prev_val, prev_n)) rollback_ok = 0;
                             stop = 1;
                         } else {
                             applied++;

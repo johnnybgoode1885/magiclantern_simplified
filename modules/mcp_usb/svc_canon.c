@@ -119,10 +119,12 @@ static int __attribute__((noinline)) batch_next(const char *p, int n, int *pos, 
     return 1;
 }
 
+/* Newest first: a key changed twice in one batch must end at its value from
+ * before the batch, not at the intermediate one. */
 static int batch_rollback(char prev_key[][BATCH_KEY], char prev_val[][BATCH_VAL], int prev_n)
 {
     int i, ok = 1;
-    for (i = 0; i < prev_n; i++) {
+    for (i = prev_n - 1; i >= 0; i--) {
         char back[BATCH_VAL];
         if (plat_setting_set(prev_key[i], prev_val[i]) < 0 ||
             plat_setting_get(prev_key[i], back, (int)sizeof(back)) < 0 ||
