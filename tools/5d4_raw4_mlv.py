@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import importlib
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from statistics import median
@@ -15,7 +16,20 @@ def convert(directory, output, dci=False, recover=False, *, limit=0xf0000000):
     if recover and report_path.exists():
         raise ValueError("recovery is only for interrupted takes without a summary")
     report = None if recover else json.loads(report_path.read_text())
-    rows = [json.loads(line) for line in (directory / "frames.jsonl").read_text().splitlines()]
+    rows = []
+    with (directory / "frames.jsonl").open(encoding="utf-8") as journal:
+        for line in journal:
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError as error:
+                # Each flushed journal entry ends in a newline. A short write can
+                # leave the last object cut off inside a string, literal or field.
+                tail = line[error.pos:]
+                incomplete = (not tail or error.msg.startswith("Unterminated string")
+                              or any(word.startswith(tail) for word in ("null", "false", "true")))
+                if recover and not line.endswith("\n") and incomplete:
+                    break
+                raise
     if len(rows) < 2 or (not recover and (report["issues"] or report["frames"] != len(rows))):
         raise ValueError("incomplete take or reported frame loss")
     if not recover and (report["width"], report["height"], report["pitch"]) != (4104, 2166, 6156):
@@ -45,7 +59,8 @@ def convert(directory, output, dci=False, recover=False, *, limit=0xf0000000):
             starts.append(i)
             used = headers
         used += block
-    if source.stat().st_size != expected:
+    actual = source.stat().st_size
+    if actual < expected or (not recover and actual != expected):
         raise ValueError("wrong payload length")
     pieces = len(starts)
     starts.append(len(rows))
@@ -74,6 +89,7 @@ def convert(directory, output, dci=False, recover=False, *, limit=0xf0000000):
     matrix = tuple(v for coefficient in color for v in (coefficient, 10000))
     raw_info = (1, 0, h, w, pitch, size, 12, 512, 4095, 0, 0, w, h, 0, 0, h, w,
                 0, 1, 0x01000201, 21, *matrix, 0)
+    median_send = median(row["send_us"] for row in rows)
     # Verify the entire take in private staging before publishing the main file.
     with TemporaryDirectory(dir=output.parent) as folder, source.open("rb") as src:
         for part, dest in enumerate(paths):
@@ -85,7 +101,10 @@ def convert(directory, output, dci=False, recover=False, *, limit=0xf0000000):
                 dst.write(fmt.IDNT.pack(b"IDNT", fmt.IDNT.size, 0, b"Canon EOS 5D Mark IV", 0x80000349, b""))
                 for i in range(first, stop):
                     row = rows[i]
-                    pixels = src.read(row["encoded_bytes"] if compressed else fmt.FRAME_BYTES)
+                    frame_bytes = row["encoded_bytes"] if compressed else fmt.FRAME_BYTES
+                    pixels = src.read(frame_bytes)
+                    if len(pixels) != frame_bytes:
+                        raise ValueError(f"short frame {i}")
                     if hashlib.sha256(pixels).hexdigest() != row["sha256"] or (not compressed and len(set(pixels[::503])) < 12):
                         raise ValueError(f"bad frame {i}")
                     if compressed and (pixels[:2] != b"\xff\xd8" or pixels[-2:] != b"\xff\xd9"
@@ -101,10 +120,24 @@ def convert(directory, output, dci=False, recover=False, *, limit=0xf0000000):
                             dst.write(view[start:start+pitch])
                     else:
                         dst.write(pixels)
-        for dest in reversed(paths):
-            dest.hardlink_to(Path(folder) / dest.name)
+        published = []
+        try:
+            for dest in reversed(paths):
+                staged = Path(folder) / dest.name
+                dest.hardlink_to(staged)
+                published.append((dest, staged))
+        except BaseException as error:
+            for dest, staged in reversed(published):
+                try:
+                    if os.path.samestat(dest.lstat(), staged.stat()):
+                        dest.unlink()
+                except FileNotFoundError:
+                    pass
+                except OSError as cleanup_error:
+                    error.add_note(f"continuation cleanup failed: {cleanup_error}")
+            raise
     return {"codec":"LJ92" if compressed else "RAW12", "pieces": pieces, "recovered_prefix":recover, "frames":len(rows), "fps":fps, "size":[w,h], "duration_us":ticks[-1]+40000,
-            "median_send_us":median(r["send_us"] for r in rows)}
+            "median_send_us":median_send}
 
 
 if __name__ == "__main__":
@@ -113,6 +146,6 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--dci", action="store_true", help="center crop to 4096x2160 on the host")
     parser.add_argument("--recover-prefix", action="store_true",
-                        help="recover a consecutive RAW12 journal after interruption, without proof of a complete take")
+                        help="recover consecutive verified RAW12 or LJ92 frames after interruption, without proof of a complete take")
     args = parser.parse_args()
     print(json.dumps(convert(args.directory, args.output, args.dci, args.recover_prefix)))
