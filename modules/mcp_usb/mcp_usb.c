@@ -159,7 +159,7 @@ static void mcp_worker(void *arg)
         int out_len = 0;
         if (!mcp_core_lock && !handler_busy) {
             worker_in_poll = 1;
-            if (!handler_busy) {
+            if (!handler_busy && !mcp_unloading) {
                 mcp_worker_housekeeping();
                 if (mcp_worker_claim(&req, &len, &slot)) {
                     /* Raise executing before dropping in_poll: the handler must never
@@ -313,7 +313,10 @@ static unsigned int mcpusb_deinit(void)
     /* A created worker that never ran would start inside freed code. */
     if (worker_created && !worker_started) return 1;
     mcp_unloading = 1;
-    if (handler_busy) {
+    /* Do not retire the worker between admission and a late start or
+     * while it is responsible for enforcing the recording deadline. */
+    if (handler_busy || worker_in_poll || worker_executing ||
+        mcp_video_start_pending || (mcp_recording_owned && plat_is_recording())) {
         mcp_unloading = 0;
         return 1;
     }

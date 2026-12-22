@@ -677,6 +677,12 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
         mcp_write_ok_suffix(r);
         return 0;
     }
+    mcp_reconcile_video_start();
+    if (mcp_video_start_pending && strcmp(name, "video_stop") == 0) {
+        mcp_err_set(err, "OUTCOME_UNKNOWN", "start still pending; check video_status before stopping",
+                    1, "unknown");
+        return -1;
+    }
     if (strcmp(name, "video_start") == 0) {
         char backend[12], job[MCP_ID_MAX];
         const char *why = plat_unavailable_reason(name);
@@ -698,6 +704,10 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
             mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "recording is already active", 0, "not_applied");
             return -1;
         }
+        if (mcp_video_start_pending) {
+            mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "recording start is pending", 0, "not_applied");
+            return -1;
+        }
         if (mcp_video_stop_unknown || mcp_video_pending_clip[0]) {
             mcp_err_set(err, "NOT_AVAILABLE_IN_STATE",
                         "finalize the previous clip with video_stop before starting another recording",
@@ -715,42 +725,32 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
                 mcp_err_set(err, "OUT_OF_RANGE", "max duration must be 0..3600 seconds", 0, "not_applied");
                 return -1;
             }
-            mcp_video_start_ms = plat_now_ms();
-            if (plat_video_start() < 0) {
-                if (plat_is_recording()) {
-                    /* It was idle above, so this is almost surely our start arriving
-                     * after the start poll gave up. Own it: otherwise video_stop
-                     * refuses it, max_duration_s and lease expiry never stop it,
-                     * and it records until the card fills. */
-                    mcp_video_max_s = max_duration;
-                    mcp_video_pending_clip[0] = 0;
-                    mcp_video_stop_unknown = 0;
-                    mcp_recording_owned = 1;
-                    mcp_bump_revision();
-                    mcp_err_set(err, "OUTCOME_UNKNOWN",
-                                "recording started late; it is owned as rec-1, so stop it with video_stop",
-                                0, "unknown");
-                    {
-                        mcp_out d;
-                        mcp_out_init(&d, err->details, (int)sizeof(err->details));
-                        mcp_puts(&d, "{\"recording_id\":\"rec-1\",\"recording\":true}");
-                    }
-                } else {
-                    mcp_err_set(err, "IO_ERROR", "recording did not start", 1, "not_applied");
-                }
+            int started_at = plat_now_ms();
+            int status = plat_video_start();
+            if (status < 0) {
+                mcp_err_set(err, "IO_ERROR", "recording did not start", 1, "not_applied");
                 return -1;
             }
+            if (!status && !plat_is_recording()) {
+                mcp_err_set(err, "OUTCOME_UNKNOWN", "recording ended before confirmation", 0, "unknown");
+                return -1;
+            }
+            mcp_video_start_ms = started_at;
             mcp_video_max_s = max_duration;
-            mcp_video_pending_clip[0] = 0;
-            mcp_video_stop_unknown = 0;
-            mcp_recording_owned = 1;
-        }
-        if (!plat_is_fake() && !plat_is_recording()) {
-            plat_video_stop();
-            mcp_recording_owned = 0;
-            mcp_video_max_s = 0;
-            mcp_err_set(err, "TIMEOUT", "recording start was not confirmed", 1, "unknown");
-            return -1;
+            mcp_recording_owned = status == 0;
+            if (status > 0) {
+                mcp_out d;
+                mcp_video_start_pending = 1;
+                mcp_reconcile_video_start();
+                if (mcp_video_start_pending) mcp_bump_revision();
+                mcp_err_set(err, "OUTCOME_UNKNOWN",
+                            "start timed out; check video_status and use video_stop for rec-1",
+                            0, "unknown");
+                mcp_out_init(&d, err->details, (int)sizeof(err->details));
+                mcp_puts(&d, "{\"recording_id\":\"rec-1\",\"recording\":");
+                mcp_puts(&d, mcp_recording_owned ? "true}" : "false}");
+                return -1;
+            }
         }
         if (mcp_job_create("succeeded", "rec-1", job) < 0) job[0] = 0;
         mcp_bump_revision();
@@ -780,6 +780,8 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
         mcp_write_ok_prefix(r);
         mcp_puts(r, "{\"state\":");
         mcp_put_json_str(r, plat_is_recording() ? "recording" : "idle");
+        mcp_puts(r, ",\"start_pending\":");
+        mcp_puts(r, mcp_video_start_pending ? "true" : "false");
         mcp_puts(r, ",\"elapsed_ms\":");
         if (elapsed < 0) mcp_puts(r, "null"); else mcp_put_i32(r, elapsed);
         mcp_puts(r, ",\"frames\":null,\"drops\":null,\"bytes\":null,\"free_bytes\":");

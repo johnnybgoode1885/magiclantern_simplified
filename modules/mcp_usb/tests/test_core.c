@@ -5,6 +5,7 @@
 #include <stdlib.h>
 
 extern void plat_host_reset_fs(void);
+extern void plat_host_complete_start(int started);
 extern int plat_host_plant_name(const char *native);
 extern void plat_host_mark_oversize(const char *native);
 extern int plat_host_live_allocs(void);
@@ -3841,6 +3842,80 @@ static void test_svcrev_video_late_start(void)
     mcp_video_max_s = 0;
 }
 
+static void pending_start(char *json, const char *op)
+{
+    char req[384];
+    int i;
+    plat_set_profile(4);
+    for (i = 0; i < 1001; i++) plat_now_ms();
+    mcp_host_failpoint = 38;
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":9145,\"method\":\"tools/call\","
+             "\"params\":{\"name\":\"video_start\",\"arguments\":{\"backend\":\"canon\","
+             "\"max_duration_s\":5},\"_mcp\":{\"op_id\":\"%s\"}}}", op);
+    rpc(req, json, 2048);
+    mcp_host_failpoint = 0;
+    expect(strstr(json, "OUTCOME_UNKNOWN") && strstr(json, "\"retryable\":false"),
+           "a queued start is uncertain and must not be retried");
+    expect(!plat_is_recording() && !mcp_recording_owned && mcp_video_max_s == 5,
+           "preserve the limit without claiming an idle camera");
+}
+
+static void test_video_start_after_rpc(void)
+{
+    char json[2048];
+    int i;
+    pending_start(json, "queued-start-1");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":9146,\"method\":\"tools/call\",\"params\":{\"name\":\"video_status\",\"arguments\":{}}}", json, sizeof(json));
+    expect(strstr(json, "\"start_pending\":true") != NULL, "status exposes the outstanding request");
+    for (i = 0; i < 1001; i++) plat_now_ms();
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":9147,\"method\":\"tools/call\",\"params\":{\"name\":\"video_start\",\"arguments\":{\"backend\":\"canon\"},\"_mcp\":{\"op_id\":\"queued-retry\"}}}", json, sizeof(json));
+    expect(strstr(json, "NOT_AVAILABLE_IN_STATE") && !plat_is_recording(), "do not dispatch a second start");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":9148,\"method\":\"tools/call\",\"params\":{\"name\":\"video_stop\",\"arguments\":{\"recording_id\":\"rec-1\"},\"_mcp\":{\"op_id\":\"queued-stop\"}}}", json, sizeof(json));
+    expect(strstr(json, "OUTCOME_UNKNOWN") != NULL, "stop cannot report success before dispatch");
+    plat_host_complete_start(1);
+    mcp_worker_housekeeping();
+    expect(mcp_recording_owned && plat_is_recording() && mcp_video_max_s == 5,
+           "the worker owns a start first observed after the RPC");
+    for (i = 0; i < 1001; i++) plat_now_ms();
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":9149,\"method\":\"tools/call\",\"params\":{\"name\":\"video_stop\",\"arguments\":{\"recording_id\":\"rec-1\"},\"_mcp\":{\"op_id\":\"queued-finalize\"}}}", json, sizeof(json));
+    expect(strstr(json, "\"finalized\":true") && !plat_is_recording(), "stop finalizes the delayed start");
+
+    pending_start(json, "queued-start-2");
+    {
+        uint8_t hello[256];
+        uint32_t len = 0, rc = 0;
+        mcp_wire(MCP_SUB_GOODBYE, 0, 0, 0, 0, NULL, 0, hello, sizeof(hello), &len, &rc);
+        expect(mcp_lease_finalize_only && mcp_video_start_pending, "GOODBYE retains the unresolved start");
+        mcp_wire(MCP_SUB_HELLO, 1, 0, 0, 0, NULL, 0, hello, sizeof(hello), &len, &rc);
+        expect(mcp_lease_finalize_only && mcp_video_start_pending, "HELLO preserves pending ownership");
+    }
+    mcp_worker_housekeeping();
+    expect(mcp_lease_finalize_only && mcp_video_max_s == 5, "pending start keeps finalize-only alive");
+    for (i = 0; i < 5001; i++) plat_now_ms();
+    plat_host_complete_start(1);
+    mcp_worker_housekeeping();
+    expect(!plat_is_recording() && mcp_video_pending_clip[0] == '/',
+           "a start past its original deadline is stopped without another host call");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":9150,\"method\":\"tools/call\",\"params\":{\"name\":\"video_stop\",\"arguments\":{\"recording_id\":\"rec-1\"},\"_mcp\":{\"op_id\":\"queued-reap\"}}}", json, sizeof(json));
+    expect(strstr(json, "\"finalized\":true") && !mcp_lease_finalize_only, "late clip releases the expired lease");
+
+    mcp_reset();
+    pending_start(json, "queued-start-3");
+    mcp_lease_active = 1;
+    mcp_lease_last_ms = plat_now_ms() - 60001;
+    mcp_worker_housekeeping();
+    expect(mcp_lease_finalize_only && mcp_video_max_s == 5, "expiry retains the pending start");
+    plat_host_complete_start(0);
+    mcp_worker_housekeeping();
+    expect(!mcp_recording_owned && !mcp_video_max_s && !mcp_video_start_pending &&
+           !mcp_lease_finalize_only, "terminal refusal clears the outstanding start and expired lease");
+    plat_video_start();
+    for (i = 0; i < 5001; i++) plat_now_ms();
+    mcp_worker_housekeeping();
+    expect(plat_is_recording() && !mcp_recording_owned, "a later manual recording remains untouched");
+    plat_video_stop();
+}
+
 /* A bracket offset that would push exposure compensation past 32 bits is
  * refused before any setting changes or the shutter fires. */
 static void test_svcrev_bracket_offset_range(void)
@@ -3980,6 +4055,7 @@ int main(void)
     test_svcrev_video_late_start();
     test_svcrev_bracket_offset_range();
     test_svcrev_append_size_wrap();
+    test_video_start_after_rpc();
     mcp_shutdown();
     expect(plat_host_live_allocs() == 0, "unload frees every module allocation");
     if (fails) {

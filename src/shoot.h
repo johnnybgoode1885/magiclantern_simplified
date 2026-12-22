@@ -37,6 +37,10 @@ void ensure_bulb_mode();
 void movie_start();
 void movie_end();
 void schedule_movie_start();
+/* One tracked request at a time. Poll returns 1 while queued or starting,
+ * 0 once recording, and -1 on refusal or completion without recording. */
+int schedule_movie_start_tracked(void);
+int movie_start_poll(void);
 void schedule_movie_end();
 
 /* ask user to switch to movie/photo mode and wait until s/he does */

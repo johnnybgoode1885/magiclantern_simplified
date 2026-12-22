@@ -128,6 +128,10 @@ int mcp_svc_power(const char *name, const jobject *args, mcp_out *r, mcp_err *er
         int rc;
         work[0] = 0;
         if (json_get_str(args, "active_work", work, sizeof(work), 0, err) < 0) return -1;
+        if (mcp_video_start_pending) {
+            mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "recording start is pending", 1, "not_applied");
+            return -1;
+        }
         if (!work[0]) strcpy(work, "refuse");
         if (strcmp(work, "stop_and_finalize") == 0) {
             int needed_clip = plat_is_recording() || mcp_recording_owned ||

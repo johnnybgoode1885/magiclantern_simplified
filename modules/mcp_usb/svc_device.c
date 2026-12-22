@@ -278,8 +278,7 @@ int mcp_svc_device(const char *name, const jobject *args, mcp_out *r, mcp_err *e
         }
         for (i = 0; i < MCP_JOBS; i++)
             if (mcp_jobs[i].used && strcmp(mcp_jobs[i].state, "running") == 0) active++;
-        if ((mcp_recording_owned && plat_is_recording()) ||
-            mcp_video_pending_clip[0] || mcp_video_stop_unknown) {
+        if (mcp_video_needs_finalize()) {
             /* Same as idle-expiry: keep lease for video_stop; do not drop mid-recording. */
             mcp_release_owned();
             mcp_grant_reset();

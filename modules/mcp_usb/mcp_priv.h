@@ -182,6 +182,9 @@ extern int mcp_menu_profile;
 extern int mcp_priv_confirm;
 extern int mcp_confirm_each;
 extern int mcp_recording_owned;
+extern int mcp_video_start_pending;
+void mcp_reconcile_video_start(void);
+int mcp_video_needs_finalize(void);
 extern int mcp_video_stop_unknown;
 extern char mcp_video_pending_clip[80];
 extern int mcp_watch_until_ms;
@@ -365,7 +368,9 @@ int plat_photo_capture(int autofocus, char *file_out, int fcap);
 /* Which step of the last plat_photo_capture left no file; empty when one was found. */
 const char *plat_capture_diag(void);
 void plat_delay_ms(int ms);
+/* Both return 0 for confirmed, positive for pending, negative for refused. */
 int plat_video_start(void);
+int plat_video_start_poll(void);
 int plat_video_stop(void);
 void plat_last_clip(char *out, int cap);
 int plat_lv_enable(void);
