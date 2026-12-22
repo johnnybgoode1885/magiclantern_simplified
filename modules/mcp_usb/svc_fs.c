@@ -289,6 +289,7 @@ int mcp_path_protected(const char *path)
     }
     if (strcmp(path, "/MCPJRN") == 0 || strncmp(path, "/MCPJRN/", 8) == 0) return 1;
     if (strcmp(path, "/MCPSTG") == 0 || strncmp(path, "/MCPSTG/", 8) == 0) return 1;
+    if (strcmp(path, "/MCPUPD") == 0 || strncmp(path, "/MCPUPD/", 8) == 0) return 1;
     return 0;
 }
 

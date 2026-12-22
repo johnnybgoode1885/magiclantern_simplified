@@ -161,6 +161,7 @@ static void test_path(void)
     expect(mcp_path_protected("/AUTOEXEC.BIN") == 1, "protected boot file");
     expect(mcp_path_protected("/ML") == 1 && mcp_path_protected("/ML/MODULES") == 1, "the ML tree is protected");
     expect(mcp_path_protected("/MCPJRN") == 1 && mcp_path_protected("/MCPJRN/J1") == 1, "journal records are protected");
+    expect(mcp_path_protected("/MCPUPD") == 1 && mcp_path_protected("/MCPUPD/STATE") == 1, "update backups are protected");
     /* A trailing slash must not hide a trailing dot or space (FAT drops them). */
     expect(mcp_path_normalize("sd", "/ML/MODULES./", out, sizeof(out), &err) < 0, "trailing dot behind slash");
     expect(mcp_path_normalize("sd", "/ML/MODULES /", out, sizeof(out), &err) < 0, "trailing space behind slash");
@@ -2440,6 +2441,90 @@ static void test_sensor_watch(void)
     }
 }
 
+static void hmac_bytes(const uint8_t *data, uint32_t len, uint8_t out[32])
+{
+    const uint8_t *key = mcp_session_key();
+    uint8_t k[64], ipad[64], opad[64], inner[32], outer[96];
+    sha256_ctx ctx;
+    uint32_t i;
+    memset(k, 0, sizeof(k));
+    if (key) memcpy(k, key, 32);
+    for (i = 0; i < 64; i++) {
+        ipad[i] = (uint8_t)(k[i] ^ 0x36);
+        opad[i] = (uint8_t)(k[i] ^ 0x5c);
+    }
+    sha256_init(&ctx);
+    sha256_update(&ctx, ipad, 64);
+    if (data && len) sha256_update(&ctx, data, len);
+    sha256_final(&ctx, inner);
+    memcpy(outer, opad, 64);
+    memcpy(outer + 64, inner, 32);
+    sha256(outer, 96, out);
+}
+
+static int build_module_package(uint8_t *out, int cap, const char *from_build, const uint8_t *payload, uint32_t plen, int bad_mac)
+{
+    char man[512], hex[65];
+    uint8_t mac[32];
+    int n, man_len;
+    sha256_hex(payload, plen, hex);
+    man_len = snprintf(man, sizeof(man),
+                       "{\"schema_version\":1,\"kind\":\"module\",\"platform\":\"5D4.133\",\"canon_firmware\":\"1.3.3\","
+                       "\"from_build_ids\":[\"%s\"],\"to_build_id\":\"host-sim\",\"module_abi\":\"module-8\","
+                       "\"config_schema_version\":1,\"total_bytes\":\"%u\","
+                       "\"files\":[{\"path\":\"ML/MODULES/LUA.MO\",\"size\":\"%u\",\"sha256\":\"%s\"}],"
+                       "\"signature\":{\"algorithm\":\"HMAC-SHA256\",\"key_id\":\"grant\"}}",
+                       from_build, plen, plen, hex);
+    if (man_len <= 0 || 6 + 4 + man_len + 4 + (int)plen + 32 > cap) return -1;
+    memcpy(out, "MLPK1\n", 6);
+    out[6] = (uint8_t)man_len;
+    out[7] = (uint8_t)(man_len >> 8);
+    out[8] = (uint8_t)(man_len >> 16);
+    out[9] = (uint8_t)(man_len >> 24);
+    memcpy(out + 10, man, (size_t)man_len);
+    n = 10 + man_len;
+    out[n] = (uint8_t)plen;
+    out[n + 1] = (uint8_t)(plen >> 8);
+    out[n + 2] = (uint8_t)(plen >> 16);
+    out[n + 3] = (uint8_t)(plen >> 24);
+    n += 4;
+    memcpy(out + n, payload, plen);
+    n += (int)plen;
+    hmac_bytes(out, (uint32_t)n, mac);
+    if (bad_mac) mac[0] ^= 0xff;
+    memcpy(out + n, mac, 32);
+    return n + 32;
+}
+
+static int stage_update_bytes(const uint8_t *pkg, uint32_t n)
+{
+    int i;
+    for (i = 0; i < MCP_HANDLES; i++) {
+        if (mcp_handles[i].used && strcmp(mcp_handles[i].mode, "update") == 0) {
+            if (!mcp_handles[i].stage_path[0]) return -1;
+            if (plat_fs_write_all(mcp_handles[i].stage_path, pkg, n) < 0) return -1;
+            mcp_handles[i].received = n;
+            mcp_update_bytes = n;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static void copy_json_str(const char *json, const char *key, char *dst, int cap)
+{
+    const char *p = strstr(json, key);
+    int i = 0;
+    dst[0] = 0;
+    if (!p) return;
+    p += strlen(key);
+    while (p[i] && p[i] != '"' && i + 1 < cap) {
+        dst[i] = p[i];
+        i++;
+    }
+    dst[i] = 0;
+}
+
 static void test_update_digest(void)
 {
     char json[2048];
@@ -2448,14 +2533,21 @@ static void test_update_digest(void)
     char id[80];
     char digest[65];
     const char *big_args = "{\"kind\":\"module\",\"manifest\":{\"total_bytes\":\"999999999999\"}}";
-    const char *begin_args = "{\"kind\":\"module\",\"manifest\":{\"total_bytes\":\"4\"}}";
     const char *empty_man = "{\"kind\":\"module\",\"manifest\":{}}";
     const char *junk_man = "{\"kind\":\"module\",\"manifest\":{\"total_bytes\":\"4abc\"}}";
     const char *p;
-    int i, tick;
+    uint8_t pkg[1024];
+    uint8_t oldmod[4] = {'O', 'L', 'D', '!'};
+    uint8_t newmod[4] = {'N', 'E', 'W', '!'};
+    uint8_t back[4];
+    uint32_t got = 0;
+    int n, tick;
+    char begin_args[80];
     for (tick = 0; tick < 1001; tick++) plat_now_ms();
     nonce_reset();
     plat_set_profile(4);
+    plat_set_writes_unlocked(1);
+    plat_lv_disable();
     make_grant("upd0a", "ml_update_begin", empty_man, grant);
     snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":568,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_begin\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"upd0a\",\"grant\":\"%s\"}}}", empty_man, grant);
     rpc(req, json, sizeof(json));
@@ -2481,67 +2573,114 @@ static void test_update_digest(void)
     snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":570,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_begin\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"upd0\",\"grant\":\"%s\"}}}", big_args, grant);
     rpc(req, json, sizeof(json));
     expect(strstr(json, "OUT_OF_RANGE") != NULL, "an overflowing update size is rejected");
+
+    n = build_module_package(pkg, (int)sizeof(pkg), "other-build", newmod, 4, 0);
+    expect(n > 0, "mismatch package builds");
+    snprintf(begin_args, sizeof(begin_args), "{\"kind\":\"module\",\"manifest\":{\"total_bytes\":\"%d\"}}", n);
     make_grant("upd1", "ml_update_begin", begin_args, grant);
     snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":571,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_begin\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"upd1\",\"grant\":\"%s\"}}}", begin_args, grant);
     rpc(req, json, sizeof(json));
-    p = strstr(json, "\"update_id\":\"");
-    expect(p != NULL, "update begin returns an id");
-    if (!p) return;
-    p += 13;
-    for (i = 0; p[i] && p[i] != '"' && i + 1 < (int)sizeof(id); i++) id[i] = p[i];
-    id[i] = 0;
+    copy_json_str(json, "\"update_id\":\"", id, (int)sizeof(id));
+    expect(id[0] != 0, "update begin returns an id");
     snprintf(req, sizeof(req), "{\"update_id\":\"%s\"}", id);
     make_grant("upd2", "ml_update_verify", req, grant);
     snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":572,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_verify\",\"arguments\":{\"update_id\":\"%s\"},\"_mcp\":{\"op_id\":\"upd2\",\"grant\":\"%s\"}}}", id, grant);
     rpc(req, json, sizeof(json));
     expect(strstr(json, "has not been received") != NULL, "verify refuses an empty update");
     expect(strcmp(mcp_update_state, "VERIFIED") != 0, "an empty update is not verified");
-    for (i = 0; i < MCP_HANDLES; i++) {
-        if (mcp_handles[i].used && strcmp(mcp_handles[i].mode, "update") == 0) {
-            memcpy(mcp_handles[i].blob, "ABCD", 4);
-            mcp_handles[i].received = 4;
-            mcp_update_bytes = 4;
-        }
-    }
+    expect(stage_update_bytes(pkg, (uint32_t)n) == 0, "mismatch package stages on the card");
     snprintf(req, sizeof(req), "{\"update_id\":\"%s\"}", id);
     make_grant("upd3", "ml_update_verify", req, grant);
     snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":573,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_verify\",\"arguments\":{\"update_id\":\"%s\"},\"_mcp\":{\"op_id\":\"upd3\",\"grant\":\"%s\"}}}", id, grant);
     rpc(req, json, sizeof(json));
-    sha256_hex((const uint8_t *)"ABCD", 4, digest);
-    expect(strstr(json, digest) != NULL, "verify hashes the staged bytes");
-    expect(strcmp(mcp_update_state, "VERIFIED") == 0, "a complete payload can be verified");
-    snprintf(req, sizeof(req), "{\"update_id\":\"%s\",\"plan_digest\":\"%s\"}", id, digest);
-    make_grant("upd4", "ml_update_commit", req, grant);
-    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":574,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_commit\",\"arguments\":{\"update_id\":\"%s\",\"plan_digest\":\"%s\"},\"_mcp\":{\"op_id\":\"upd4\",\"grant\":\"%s\"}}}", id, digest, grant);
+    expect(strstr(json, "running build") != NULL, "verify rejects a from_build_ids mismatch");
+    expect(strcmp(mcp_update_state, "VERIFIED") != 0, "a mismatched package is not verified");
+
+    n = build_module_package(pkg, (int)sizeof(pkg), "host-sim", newmod, 4, 1);
+    expect(n > 0, "bad-mac package builds");
+    snprintf(begin_args, sizeof(begin_args), "{\"kind\":\"module\",\"manifest\":{\"total_bytes\":\"%d\"}}", n);
+    for (tick = 0; tick < 1001; tick++) plat_now_ms();
+    nonce_reset();
+    make_grant("upd3b", "ml_update_begin", begin_args, grant);
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":580,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_begin\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"upd3b\",\"grant\":\"%s\"}}}", begin_args, grant);
     rpc(req, json, sizeof(json));
-    expect(strstr(json, "package install is not implemented") != NULL, "commit does not pretend to install");
-    expect(strcmp(mcp_update_state, "VERIFIED") == 0, "a refused commit leaves the package verified");
-    for (i = 0; i < MCP_HANDLES; i++) {
-        if (mcp_handles[i].used && strcmp(mcp_handles[i].mode, "update") == 0)
-            mcp_handles[i].received = 2;
+    copy_json_str(json, "\"update_id\":\"", id, (int)sizeof(id));
+    expect(stage_update_bytes(pkg, (uint32_t)n) == 0, "bad-mac package stages");
+    snprintf(req, sizeof(req), "{\"update_id\":\"%s\"}", id);
+    make_grant("upd3c", "ml_update_verify", req, grant);
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":581,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_verify\",\"arguments\":{\"update_id\":\"%s\"},\"_mcp\":{\"op_id\":\"upd3c\",\"grant\":\"%s\"}}}", id, grant);
+    rpc(req, json, sizeof(json));
+    expect(strstr(json, "signature mismatch") != NULL, "verify rejects a bad package signature");
+
+    plat_fs_mkdir("B:/ML");
+    plat_fs_mkdir("B:/ML/MODULES");
+    plat_fs_write_all("B:/ML/MODULES/LUA.MO", oldmod, 4);
+    n = build_module_package(pkg, (int)sizeof(pkg), "host-sim", newmod, 4, 0);
+    expect(n > 0, "compatible package builds");
+    snprintf(begin_args, sizeof(begin_args), "{\"kind\":\"module\",\"manifest\":{\"total_bytes\":\"%d\"}}", n);
+    for (tick = 0; tick < 1001; tick++) plat_now_ms();
+    nonce_reset();
+    make_grant("upd4", "ml_update_begin", begin_args, grant);
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":582,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_begin\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"upd4\",\"grant\":\"%s\"}}}", begin_args, grant);
+    rpc(req, json, sizeof(json));
+    copy_json_str(json, "\"update_id\":\"", id, (int)sizeof(id));
+    expect(stage_update_bytes(pkg, (uint32_t)n) == 0, "compatible package stages");
+    {
+        int i;
+        for (i = 0; i < MCP_HANDLES; i++) {
+            if (mcp_handles[i].used && strcmp(mcp_handles[i].mode, "update") == 0)
+                mcp_handles[i].received = (uint32_t)(n - 1);
+        }
     }
     snprintf(req, sizeof(req), "{\"update_id\":\"%s\"}", id);
     make_grant("upd5", "ml_update_verify", req, grant);
-    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":575,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_verify\",\"arguments\":{\"update_id\":\"%s\"},\"_mcp\":{\"op_id\":\"upd5\",\"grant\":\"%s\"}}}", id, grant);
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":583,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_verify\",\"arguments\":{\"update_id\":\"%s\"},\"_mcp\":{\"op_id\":\"upd5\",\"grant\":\"%s\"}}}", id, grant);
     rpc(req, json, sizeof(json));
     expect(strstr(json, "incomplete") != NULL, "verify rejects a short payload");
-    expect(strcmp(mcp_update_state, "VERIFIED") != 0, "a short payload is no longer verified");
-    snprintf(req, sizeof(req), "{\"update_id\":\"%s\",\"dry_run\":false}", id);
-    make_grant("upd6", "ml_update_rollback", req, grant);
-    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":576,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_rollback\",\"arguments\":{\"update_id\":\"%s\",\"dry_run\":false},\"_mcp\":{\"op_id\":\"upd6\",\"grant\":\"%s\"}}}", id, grant);
+    expect(stage_update_bytes(pkg, (uint32_t)n) == 0, "complete package is restaged");
+    snprintf(req, sizeof(req), "{\"update_id\":\"%s\"}", id);
+    make_grant("upd6", "ml_update_verify", req, grant);
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":584,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_verify\",\"arguments\":{\"update_id\":\"%s\"},\"_mcp\":{\"op_id\":\"upd6\",\"grant\":\"%s\"}}}", id, grant);
     rpc(req, json, sizeof(json));
-    expect(strstr(json, "rollback is not implemented") != NULL, "rollback does not claim a restore");
+    copy_json_str(json, "\"plan_digest\":\"", digest, (int)sizeof(digest));
+    expect(digest[0] != 0 && strcmp(mcp_update_state, "VERIFIED") == 0, "a signed compatible package verifies");
+    expect(strstr(json, "HMAC-SHA256") != NULL, "verify names the grant-key signature");
+    snprintf(req, sizeof(req), "{\"update_id\":\"%s\",\"plan_digest\":\"%s\"}", id, digest);
+    make_grant("upd7", "ml_update_commit", req, grant);
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":585,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_commit\",\"arguments\":{\"update_id\":\"%s\",\"plan_digest\":\"%s\"},\"_mcp\":{\"op_id\":\"upd7\",\"grant\":\"%s\"}}}", id, digest, grant);
+    rpc(req, json, sizeof(json));
+    expect(strstr(json, "INSTALLED_PENDING_BOOT") != NULL, "commit installs and waits for restart");
+    expect(plat_fs_read("B:/ML/MODULES/LUA.MO", 0, back, 4, &got) == 0 && got == 4 && memcmp(back, newmod, 4) == 0,
+           "commit writes the new module bytes");
+    expect(plat_fs_exists("B:/MCPUPD/B0"), "commit keeps a backup of the previous module");
+    snprintf(req, sizeof(req), "{\"update_id\":\"%s\",\"dry_run\":false}", id);
+    make_grant("upd8", "ml_update_rollback", req, grant);
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":586,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_rollback\",\"arguments\":{\"update_id\":\"%s\",\"dry_run\":false},\"_mcp\":{\"op_id\":\"upd8\",\"grant\":\"%s\"}}}", id, grant);
+    rpc(req, json, sizeof(json));
+    expect(strstr(json, "\"applied\":true") != NULL, "rollback restores the previous module");
+    expect(plat_fs_read("B:/ML/MODULES/LUA.MO", 0, back, 4, &got) == 0 && got == 4 && memcmp(back, oldmod, 4) == 0,
+           "rollback puts the previous module bytes back");
     {
         char model[8], serial[16], fw[16], mlver[16], build[48], boot[16];
         plat_identity(model, (int)sizeof(model), serial, (int)sizeof(serial), fw, (int)sizeof(fw),
                       mlver, (int)sizeof(mlver), build, (int)sizeof(build), boot, (int)sizeof(boot));
         snprintf(req, sizeof(req), "{\"update_id\":\"%s\",\"expected_build_id\":\"%s\"}", id, build);
-        make_grant("upd7", "ml_update_confirm_boot", req, grant);
-        snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":577,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_confirm_boot\",\"arguments\":{\"update_id\":\"%s\",\"expected_build_id\":\"%s\"},\"_mcp\":{\"op_id\":\"upd7\",\"grant\":\"%s\"}}}", id, build, grant);
+        make_grant("upd9", "ml_update_confirm_boot", req, grant);
+        snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":587,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_confirm_boot\",\"arguments\":{\"update_id\":\"%s\",\"expected_build_id\":\"%s\"},\"_mcp\":{\"op_id\":\"upd9\",\"grant\":\"%s\"}}}", id, build, grant);
         rpc(req, json, sizeof(json));
         expect(strstr(json, "no pending boot") != NULL, "boot confirmation requires an installed update");
         expect(strcmp(mcp_update_state, "BOOT_CONFIRMED") != 0, "boot confirmation does not invent a new boot");
     }
+    /* Later fake-FS tests need these slots back. */
+    plat_fs_remove("B:/ML/MODULES/LUA.MO");
+    plat_fs_remove("B:/MCPUPD/B0");
+    plat_fs_remove("B:/MCPUPD/STATE");
+    plat_fs_remove("B:/MCPUPD/STATE2");
+    plat_fs_remove("B:/MCPUPD");
+    plat_fs_remove("B:/ML/MODULES");
+    plat_fs_remove("B:/ML");
+    mcp_update_used = 0;
+    (void)p;
 }
 
 static void test_wire_submit_fetch(void)

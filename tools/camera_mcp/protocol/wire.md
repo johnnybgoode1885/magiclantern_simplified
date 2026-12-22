@@ -87,3 +87,18 @@ is held at a time; a new `raw_snapshot` releases the previous one first.
 Mutations require host `op_id`. Identical retry with the same canonical digest returns the cached result; a reused nonce with different input is a conflict. The cache holds the last 32 mutations of the lease; a new mutation drops the oldest entry, so hosts retry only recent operations. Grant counters must strictly increase within a lease. Transport retry is allowed only when the outcome is known or the operation is safely replayable. After reboot or detach, handles expire. Ambiguous capture, delete, restart or commit must be reconciled from status, never blindly repeated (`OUTCOME_UNKNOWN`).
 
 File etags are opaque and weak: size, mtime, path, and the first and last 256 bytes. Directory etags mix one paged listing of immediate children. High-integrity replacement uses `sha256`, not a full-file etag read. USB connect retries once after clearing halted bulk endpoints.
+
+## Update package
+
+`ml_update_begin` stages one card file of at most 1 MiB. The staged bytes are an `MLPK1` container:
+
+```
+"MLPK1\n"
+u32 manifest_len
+manifest JSON
+u32 payload_len
+payload bytes
+32-byte HMAC-SHA256
+```
+
+The HMAC covers every preceding byte and uses the enrolled grant key. `ml_update_begin` `manifest.total_bytes` is the container size. The package manifest `total_bytes` is the payload size. Allowed install paths are `AUTOEXEC.BIN` and `ML/MODULES/*.MO`. Ed25519 signatures are not verified on the camera. Hardware install stays unrun until a sacrificial-media H12 pass.

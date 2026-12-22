@@ -188,6 +188,8 @@ extern int mcp_watch_until_ms;
 char plat_drive_letter(const char *volume);
 void mcp_fs_recover(void);
 void mcp_fs_sweep_staging(void);
+void mcp_update_boot(void);
+void mcp_update_load(void);
 void mcp_etag_of_path(const char *native, char *out, int cap);
 const char *mcp_common_unavailable(const char *tool);
 void mcp_clear_capture_state(void);

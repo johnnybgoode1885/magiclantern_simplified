@@ -145,6 +145,7 @@ static int bulk_file_write_now(mcp_handle *h, uint32_t offset, uint32_t length,
         return -1;
     }
     h->received = offset + length;
+    if (strcmp(h->mode, "update") == 0) mcp_update_bytes = h->received;
     return 0;
 }
 
@@ -341,6 +342,7 @@ void mcp_init(void)
     mcp_reset();
     mcp_fs_recover();
     mcp_fs_sweep_staging();
+    mcp_update_boot();
 }
 
 void mcp_reset(void)
@@ -580,6 +582,7 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
         nonce_reset();
         mcp_update_used = 0;
         mcp_update_bytes = 0;
+        mcp_update_load();
         mcp_watch_active = 0;
         mcp_stream_active = 0;
         mcp_last_req = 0;
@@ -738,7 +741,7 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
             *rc = PTP_RC_PARAM;
             return -1;
         }
-        if (h->kind == 2 && h->stage_path[0] && strcmp(h->mode, "update") != 0) {
+        if (h->kind == 2 && h->stage_path[0]) {
 #ifdef MCP_HOST
             if (!mcp_host_defer_bulk) {
                 if (bulk_file_write_now(h, offset, length, in, rc) < 0) return -1;
