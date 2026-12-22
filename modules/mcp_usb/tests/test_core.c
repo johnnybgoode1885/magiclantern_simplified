@@ -2973,6 +2973,76 @@ static void test_bulk_buffer(void)
     }
 }
 
+static void test_bulk_queued(void)
+{
+    static uint8_t data[MCP_BULK_CHUNK];
+    uint8_t out[16], back[64];
+    const uint8_t *reply = NULL;
+    mcp_handle *w, *r;
+    uint8_t *in;
+    uint32_t rc = 0, out_len = 0, got = 0;
+    int i;
+    for (i = 0; i < (int)sizeof(data); i++) data[i] = (uint8_t)(i * 7);
+    plat_set_writes_unlocked(1);
+    plat_set_profile(4);
+    plat_fs_mkdir("B:/MCPSTG");
+    plat_fs_write_all("B:/MCPSTG/QW", (const uint8_t *)"", 0);
+    mcp_host_defer_bulk = 1;
+    w = mcp_handle_alloc(2);
+    expect(w != NULL, "queued write handle");
+    if (!w) goto done;
+    strncpy(w->stage_path, "B:/MCPSTG/QW", sizeof(w->stage_path) - 1);
+    strncpy(w->mode, "create", sizeof(w->mode) - 1);
+    w->size = 64;
+    in = mcp_bulk_rx(32, &rc);
+    expect(in != NULL, "write data lands in the transfer buffer");
+    if (!in) goto done;
+    memcpy(in, data, 32);
+    expect(mcp_wire(MCP_SUB_BULK_WRITE, w->id, 0, 0, 32, in, 32, out, sizeof(out), &out_len, &rc) < 0 && rc == PTP_RC_BUSY,
+           "a staged write is queued for the worker");
+    expect(mcp_bulk_rx(32, &rc) == NULL && rc == PTP_RC_BUSY, "a retry while queued is drained and answered BUSY");
+    mcp_worker_housekeeping();
+    in = mcp_bulk_rx(32, &rc);
+    expect(in != NULL, "the transfer buffer is free once the worker wrote the chunk");
+    if (!in) goto done;
+    memcpy(in, data, 32);
+    expect(mcp_wire(MCP_SUB_BULK_WRITE, w->id, 0, 0, 32, in, 32, out, sizeof(out), &out_len, &rc) == 0,
+           "the retried chunk completes");
+    expect(w->received == 32 && plat_fs_read("B:/MCPSTG/QW", 0, back, 32, &got) == 0 && got == 32 &&
+           memcmp(back, data, 32) == 0, "the worker wrote the received bytes");
+
+    plat_fs_write_all("B:/MCPSTG/QR", data, sizeof(data));
+    r = mcp_handle_alloc(1);
+    expect(r != NULL, "queued read handle");
+    if (!r) goto done;
+    strncpy(r->path, "B:/MCPSTG/QR", sizeof(r->path) - 1);
+    r->size = sizeof(data);
+    expect(mcp_wire_ex(MCP_SUB_BULK_READ, r->id, 0, 0, MCP_BULK_CHUNK, NULL, 0, out, sizeof(out), &out_len, &reply, &rc) < 0 &&
+           rc == PTP_RC_BUSY, "a file read is queued for the worker");
+    mcp_worker_housekeeping();
+    expect(mcp_wire_ex(MCP_SUB_BULK_READ, r->id, 0, 0, MCP_BULK_CHUNK, NULL, 0, out, sizeof(out), &out_len, &reply, &rc) == 0 &&
+           out_len == MCP_BULK_CHUNK && reply && memcmp(reply, data, MCP_BULK_CHUNK) == 0,
+           "the read is served from the transfer buffer");
+    expect(mcp_wire_ex(MCP_SUB_BULK_READ, r->id, 0, 0, 16, NULL, 0, out, sizeof(out), &out_len, &reply, &rc) < 0 &&
+           rc == PTP_RC_BUSY, "a second read is queued");
+    mcp_worker_housekeeping();
+    expect(mcp_bulk_rx(16, &rc) != NULL, "incoming write data may replace an unfetched read");
+    expect(mcp_wire_ex(MCP_SUB_BULK_READ, r->id, 0, 0, 16, NULL, 0, out, sizeof(out), &out_len, &reply, &rc) < 0 &&
+           rc == PTP_RC_BUSY, "the replaced read is queued again instead of returning stale bytes");
+    mcp_worker_housekeeping();
+    expect(mcp_wire_ex(MCP_SUB_BULK_READ, r->id, 0, 0, 16, NULL, 0, out, sizeof(out), &out_len, &reply, &rc) == 0 &&
+           out_len == 16 && reply && memcmp(reply, data, 16) == 0, "the requeued read returns the file bytes");
+    mcp_handle_release(r);
+    mcp_handle_release(w);
+    mcp_worker_housekeeping();
+    expect(mcp_bulk_rx(16, &rc) == NULL, "queued transfers leave no buffer behind");
+done:
+    mcp_host_defer_bulk = 0;
+    for (i = 0; i < MCP_HANDLES; i++) if (mcp_handles[i].used) mcp_handle_release(&mcp_handles[i]);
+    if (plat_fs_exists("B:/MCPSTG/QW")) plat_fs_remove("B:/MCPSTG/QW");
+    if (plat_fs_exists("B:/MCPSTG/QR")) plat_fs_remove("B:/MCPSTG/QR");
+}
+
 int main(void)
 {
     test_grant_provisioning();
@@ -3017,6 +3087,7 @@ int main(void)
     test_bulk_read_etag();
     test_wire_ram_budget();
     test_bulk_buffer();
+    test_bulk_queued();
     test_movie_format();
     test_patch_ranges();
     test_module_guard();
