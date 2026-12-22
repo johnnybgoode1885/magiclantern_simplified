@@ -7,6 +7,7 @@
 extern void plat_host_reset_fs(void);
 extern void plat_host_mark_oversize(const char *native);
 extern int plat_host_live_allocs(void);
+extern void plat_host_set_size(const char *native, uint32_t size);
 
 static int fails;
 
@@ -3424,6 +3425,55 @@ static void test_svcrev_bracket_offset_range(void)
     expect(mcp_capture_busy == 0, "svcrev: a refused bracket leaves no capture lock");
 }
 
+/* Appending to a file near 4 GiB must not wrap the size check and start
+ * copying the whole file into staging. */
+static void test_svcrev_append_size_wrap(void)
+{
+    char json[2048], req[1024], args[512], etag[64], upid[48], grant[96];
+    const char *idp;
+    mcp_handle *upload;
+    int n = 0, tick;
+    plat_set_profile(4);
+    for (tick = 0; tick < 1001; tick++) plat_now_ms();
+    expect(plat_fs_write_all("B:/DCIM/BIGCLIP.MOV", (const uint8_t *)"0123456789abcdef", 16) == 0, "svcrev: big clip seed");
+    plat_host_set_size("B:/DCIM/BIGCLIP.MOV", 0xFFFFFF00u);
+    /* The simulator derives free space from file sizes; keep the card roomy. */
+    plat_test_set_free((uint64_t)1 << 40);
+    expect(grab_etag("/DCIM/BIGCLIP.MOV", etag, sizeof(etag)) == 0, "svcrev: big clip etag");
+    snprintf(args, sizeof(args), "{\"volume\":\"sd\",\"path\":\"/DCIM/BIGCLIP.MOV\",\"mode\":\"append\",\"size\":\"512\",\"expected_etag\":\"%s\"}", etag);
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":9151,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_write_begin\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"svcrev-apw1\"}}}", args);
+    rpc(req, json, sizeof(json));
+    idp = strstr(json, "up-");
+    expect(idp != NULL, "svcrev: append to a big clip begins");
+    if (!idp) goto out;
+    while (idp[n] && idp[n] != '"' && idp[n] != '\\' && n + 1 < (int)sizeof(upid)) {
+        upid[n] = idp[n];
+        n++;
+    }
+    upid[n] = 0;
+    upload = mcp_handle_find_str(upid);
+    expect(upload != NULL, "svcrev: append upload handle is open");
+    if (!upload) goto out;
+    {
+        static uint8_t tail[512];
+        memset(tail, 'T', sizeof(tail));
+        plat_fs_write_all(upload->stage_path, tail, sizeof(tail));
+        upload->received = sizeof(tail);
+    }
+    for (tick = 0; tick < 1001; tick++) plat_now_ms();
+    snprintf(args, sizeof(args), "{\"upload_id\":\"%s\"}", upid);
+    make_grant("svcrev-apw2", "fs_write_commit", args, grant);
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":9152,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_write_commit\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"svcrev-apw2\",\"grant\":\"%s\"}}}", args, grant);
+    rpc(req, json, sizeof(json));
+    expect(strstr(json, "QUOTA_EXCEEDED") != NULL && strstr(json, "append result too large") != NULL,
+           "svcrev: append to a file near 4 GiB is refused by the size check, not by a failed copy");
+    upload = mcp_handle_find_str(upid);
+    if (upload) mcp_handle_release(upload);
+out:
+    plat_test_set_free(~(uint64_t)0);
+    if (plat_fs_exists("B:/DCIM/BIGCLIP.MOV")) plat_fs_remove("B:/DCIM/BIGCLIP.MOV");
+}
+
 int main(void)
 {
     test_grant_provisioning();
@@ -3489,6 +3539,7 @@ int main(void)
     test_svcrev_ml_batch_full_report();
     test_svcrev_video_late_start();
     test_svcrev_bracket_offset_range();
+    test_svcrev_append_size_wrap();
     mcp_shutdown();
     expect(plat_host_live_allocs() == 0, "unload frees every module allocation");
     if (fails) {

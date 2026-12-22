@@ -1784,7 +1784,8 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
                 mcp_err_set(err, "INVALID_ARGUMENT", "append target is a directory", 0, "not_applied");
                 return -1;
             }
-            if (oldsz + h->received > MCP_FILE_STAGE_MAX) {
+            /* Two 32-bit sizes: a target near 4 GiB would wrap the sum past the check. */
+            if (oldsz > MCP_FILE_STAGE_MAX || h->received > MCP_FILE_STAGE_MAX - oldsz) {
                 mcp_err_set(err, "QUOTA_EXCEEDED", "append result too large", 0, "not_applied");
                 return -1;
             }
