@@ -2653,6 +2653,26 @@ static void test_update_digest(void)
     expect(plat_fs_read("B:/ML/MODULES/LUA.MO", 0, back, 4, &got) == 0 && got == 4 && memcmp(back, newmod, 4) == 0,
            "commit writes the new module bytes");
     expect(plat_fs_exists("B:/MCPUPD/B0"), "commit keeps a backup of the previous module");
+    {
+        char model[8], serial[16], fw[16], mlver[16], build[48], boot[16];
+        plat_identity(model, (int)sizeof(model), serial, (int)sizeof(serial), fw, (int)sizeof(fw),
+                      mlver, (int)sizeof(mlver), build, (int)sizeof(build), boot, (int)sizeof(boot));
+        snprintf(req, sizeof(req), "{\"update_id\":\"%s\",\"expected_build_id\":\"%s\"}", id, build);
+        make_grant("upd9a", "ml_update_confirm_boot", req, grant);
+        snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":588,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_confirm_boot\",\"arguments\":{\"update_id\":\"%s\",\"expected_build_id\":\"%s\"},\"_mcp\":{\"op_id\":\"upd9a\",\"grant\":\"%s\"}}}", id, build, grant);
+        rpc(req, json, sizeof(json));
+        expect(strstr(json, "requires a restart") != NULL, "boot confirmation refuses the commit boot");
+        expect(strcmp(mcp_update_state, "INSTALLED_PENDING_BOOT") == 0, "a refused confirmation leaves the update pending");
+        strncpy(mcp_boot_id, "boot-sim-2", sizeof(mcp_boot_id) - 1);
+        mcp_boot_id[sizeof(mcp_boot_id) - 1] = 0;
+        snprintf(req, sizeof(req), "{\"update_id\":\"%s\",\"expected_build_id\":\"%s\"}", id, build);
+        make_grant("upd9b", "ml_update_confirm_boot", req, grant);
+        snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":589,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_confirm_boot\",\"arguments\":{\"update_id\":\"%s\",\"expected_build_id\":\"%s\"},\"_mcp\":{\"op_id\":\"upd9b\",\"grant\":\"%s\"}}}", id, build, grant);
+        rpc(req, json, sizeof(json));
+        expect(strstr(json, "\"confirmed\":true") != NULL, "boot confirmation succeeds after the boot id changes");
+        strncpy(mcp_boot_id, "boot-sim-1", sizeof(mcp_boot_id) - 1);
+        mcp_boot_id[sizeof(mcp_boot_id) - 1] = 0;
+    }
     snprintf(req, sizeof(req), "{\"update_id\":\"%s\",\"dry_run\":false}", id);
     make_grant("upd8", "ml_update_rollback", req, grant);
     snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":586,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_rollback\",\"arguments\":{\"update_id\":\"%s\",\"dry_run\":false},\"_mcp\":{\"op_id\":\"upd8\",\"grant\":\"%s\"}}}", id, grant);
@@ -2681,6 +2701,119 @@ static void test_update_digest(void)
     plat_fs_remove("B:/ML");
     mcp_update_used = 0;
     (void)p;
+}
+
+static void test_update_journal_recovery(void)
+{
+    const char *prepared =
+        "MCPUPD1\nPREPARED\nupd-9\nhost-sim\nmodule\nboot-sim-1\n1\nML/MODULES/LUA.MO|1|B:/MCPUPD/B0|-\n";
+    const char *bad =
+        "MCPUPD1\nCOMMITTING\nupd-9\nhost-sim\nmodule\nboot-sim-1\n1\nDCIM/EVIL.JPG|0|B:/MCPUPD/B0|-\n";
+    uint8_t oldmod[4] = {'O', 'L', 'D', '!'};
+    uint8_t newmod[4] = {'N', 'E', 'W', '!'};
+    uint8_t back[4];
+    uint32_t got = 0;
+    char oldhex[65];
+    char recovery[192];
+    sha256_hex(oldmod, 4, oldhex);
+    plat_fs_mkdir("B:/ML");
+    plat_fs_mkdir("B:/ML/MODULES");
+    plat_fs_mkdir("B:/MCPUPD");
+    plat_fs_mkdir("B:/DCIM");
+    expect(plat_fs_write_all("B:/ML/MODULES/LUA.MO", oldmod, 4) == 0, "journal test plants the current module");
+    expect(plat_fs_write_all("B:/DCIM/EVIL.JPG", oldmod, 4) == 0, "journal test plants an unrelated file");
+    expect(plat_fs_write_all("B:/MCPUPD/STATE", (const uint8_t *)prepared, (uint32_t)strlen(prepared)) == 0 &&
+           plat_fs_write_all("B:/MCPUPD/STATE2", (const uint8_t *)prepared, (uint32_t)strlen(prepared)) == 0,
+           "prepared journal is stored");
+    mcp_update_used = 0;
+    mcp_update_boot();
+    expect(strcmp(mcp_update_state, "ROLLED_BACK") == 0, "a prepared journal is cleared without restore");
+    expect(plat_fs_read("B:/ML/MODULES/LUA.MO", 0, back, 4, &got) == 0 && got == 4 && memcmp(back, oldmod, 4) == 0,
+           "prepared recovery leaves the current module");
+    expect(plat_fs_write_all("B:/MCPUPD/STATE", (const uint8_t *)bad, (uint32_t)strlen(bad)) == 0 &&
+           plat_fs_write_all("B:/MCPUPD/STATE2", (const uint8_t *)bad, (uint32_t)strlen(bad)) == 0,
+           "bad journal is stored");
+    mcp_update_used = 0;
+    mcp_update_state[0] = 0;
+    mcp_update_boot();
+    expect(mcp_update_used == 0, "a journal path outside the install allowlist is ignored");
+    expect(plat_fs_read("B:/DCIM/EVIL.JPG", 0, back, 4, &got) == 0 && got == 4 && memcmp(back, oldmod, 4) == 0,
+           "a rejected journal does not delete an unrelated file");
+    expect(plat_fs_write_all("B:/ML/MODULES/LUA.MO", newmod, 4) == 0 &&
+           plat_fs_write_all("B:/MCPUPD/B0", oldmod, 4) == 0, "recovery test plants the new module and its backup");
+    snprintf(recovery, sizeof(recovery),
+             "MCPUPD1\nRECOVERY_REQUIRED\nupd-9\nhost-sim\nmodule\nboot-sim-1\n1\nML/MODULES/LUA.MO|1|B:/MCPUPD/B0|%s\n",
+             oldhex);
+    expect(plat_fs_write_all("B:/MCPUPD/STATE", (const uint8_t *)recovery, (uint32_t)strlen(recovery)) == 0 &&
+           plat_fs_write_all("B:/MCPUPD/STATE2", (const uint8_t *)recovery, (uint32_t)strlen(recovery)) == 0,
+           "recovery journal is stored");
+    mcp_update_used = 0;
+    mcp_update_boot();
+    expect(strcmp(mcp_update_state, "ROLLED_BACK") == 0, "recovery required is retried on the next start");
+    expect(plat_fs_read("B:/ML/MODULES/LUA.MO", 0, back, 4, &got) == 0 && got == 4 && memcmp(back, oldmod, 4) == 0,
+           "a matching backup restores the previous module");
+    expect(plat_fs_write_all("B:/ML/MODULES/LUA.MO", newmod, 4) == 0 &&
+           plat_fs_write_all("B:/MCPUPD/B0", newmod, 2) == 0, "a short backup is planted");
+    expect(plat_fs_write_all("B:/MCPUPD/STATE", (const uint8_t *)recovery, (uint32_t)strlen(recovery)) == 0 &&
+           plat_fs_write_all("B:/MCPUPD/STATE2", (const uint8_t *)recovery, (uint32_t)strlen(recovery)) == 0,
+           "recovery journal is stored again");
+    mcp_update_used = 0;
+    mcp_update_boot();
+    expect(strcmp(mcp_update_state, "RECOVERY_REQUIRED") == 0, "a backup that fails its hash stays in recovery");
+    expect(plat_fs_read("B:/ML/MODULES/LUA.MO", 0, back, 4, &got) == 0 && got == 4 && memcmp(back, newmod, 4) == 0,
+           "a bad backup does not replace the live module");
+    {
+        const char *empty_prepared =
+            "MCPUPD1\nPREPARED\nupd-9\nhost-sim\nmodule\nboot-sim-1\n1\nML/MODULES/LUA.MO|1|B:/MCPUPD/B0|\n";
+        char partial[256];
+        expect(plat_fs_write_all("B:/ML/MODULES/LUA.MO", oldmod, 4) == 0, "empty-hash test restores the old module");
+        expect(plat_fs_write_all("B:/MCPUPD/STATE", (const uint8_t *)empty_prepared, (uint32_t)strlen(empty_prepared)) == 0 &&
+               plat_fs_write_all("B:/MCPUPD/STATE2", (const uint8_t *)empty_prepared, (uint32_t)strlen(empty_prepared)) == 0,
+               "production prepared journal with an empty hash is stored");
+        mcp_update_used = 0;
+        mcp_update_boot();
+        expect(strcmp(mcp_update_state, "ROLLED_BACK") == 0, "an empty pre-image hash still loads a prepared journal");
+        expect(plat_fs_write_all("B:/ML/MODULES/LUA.MO", newmod, 4) == 0 &&
+               plat_fs_write_all("B:/ML/MODULES/RAW.MO", oldmod, 4) == 0 &&
+               plat_fs_write_all("B:/MCPUPD/B0", oldmod, 4) == 0,
+               "partial commit plants the replaced module and the untouched module");
+        snprintf(partial, sizeof(partial),
+                 "MCPUPD1\nCOMMITTING\nupd-9\nhost-sim\nmodule\nboot-sim-1\n2\n"
+                 "ML/MODULES/LUA.MO|1|B:/MCPUPD/B0|%s\n"
+                 "ML/MODULES/RAW.MO|1|B:/MCPUPD/B1|\n",
+                 oldhex);
+        expect(plat_fs_write_all("B:/MCPUPD/STATE", (const uint8_t *)partial, (uint32_t)strlen(partial)) == 0 &&
+               plat_fs_write_all("B:/MCPUPD/STATE2", (const uint8_t *)partial, (uint32_t)strlen(partial)) == 0,
+               "partial commit journal is stored");
+        mcp_update_used = 0;
+        mcp_update_boot();
+        expect(strcmp(mcp_update_state, "ROLLED_BACK") == 0, "a partial commit journal still recovers");
+        expect(plat_fs_read("B:/ML/MODULES/LUA.MO", 0, back, 4, &got) == 0 && got == 4 && memcmp(back, oldmod, 4) == 0,
+               "the replaced module is restored from its matching backup");
+        expect(plat_fs_read("B:/ML/MODULES/RAW.MO", 0, back, 4, &got) == 0 && got == 4 && memcmp(back, oldmod, 4) == 0,
+               "a file with no pre-image hash yet is left in place");
+        plat_fs_remove("B:/ML/MODULES/RAW.MO");
+        expect(plat_fs_write_all("B:/ML/MODULES/LUA.MO", oldmod, 4) == 0, "missing-backup test keeps the original module");
+        if (plat_fs_exists("B:/MCPUPD/B0")) plat_fs_remove("B:/MCPUPD/B0");
+        expect(plat_fs_write_all("B:/MCPUPD/STATE", (const uint8_t *)recovery, (uint32_t)strlen(recovery)) == 0 &&
+               plat_fs_write_all("B:/MCPUPD/STATE2", (const uint8_t *)recovery, (uint32_t)strlen(recovery)) == 0,
+               "recovery journal is stored without a backup");
+        mcp_update_used = 0;
+        mcp_update_boot();
+        expect(strcmp(mcp_update_state, "ROLLED_BACK") == 0, "recovery finishes when the live file already matches the pre-image");
+        expect(plat_fs_read("B:/ML/MODULES/LUA.MO", 0, back, 4, &got) == 0 && got == 4 && memcmp(back, oldmod, 4) == 0,
+               "a missing backup does not disturb a live file that already matches");
+    }
+    plat_fs_remove("B:/ML/MODULES/LUA.MO");
+    plat_fs_remove("B:/MCPUPD/B0");
+    plat_fs_remove("B:/DCIM/EVIL.JPG");
+    plat_fs_remove("B:/MCPUPD/STATE");
+    plat_fs_remove("B:/MCPUPD/STATE2");
+    plat_fs_remove("B:/MCPUPD");
+    plat_fs_remove("B:/ML/MODULES");
+    plat_fs_remove("B:/ML");
+    mcp_update_used = 0;
+    mcp_update_state[0] = 0;
 }
 
 static void test_wire_submit_fetch(void)
@@ -3751,6 +3884,7 @@ int main(void)
     test_lease_end_reply();
     test_sensor_watch();
     test_update_digest();
+    test_update_journal_recovery();
     test_batch_rollback();
     test_ml_batch_rollback();
     test_no_space();

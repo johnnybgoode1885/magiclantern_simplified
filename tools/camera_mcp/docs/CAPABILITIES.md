@@ -44,7 +44,7 @@ See [FEATURES.md](FEATURES.md) for the full operator request map and [SIDECHANNE
 | Nested recursive delete | implemented (host tested) | up to 16 files, depth 4; dirs removed bottom-up | H03 |
 | Existing firmware RAM regions | `UNSUPPORTED` | no validated address allowlist | map + coherence rules + H09 |
 | Package install / rollback | host tested; body H12 unrun | HMAC-SHA256 with the enrolled grant key; Ed25519 is not verified on camera | sacrificial-media H12 |
-| Boot confirm after install | host tested; body H12 unrun | requires `INSTALLED_PENDING_BOOT` and a matching running build | depends on H12 |
+| Boot confirm after install | host tested; body H12 unrun | requires `INSTALLED_PENDING_BOOT`, a new boot id, and a matching running build | depends on H12 |
 | ML settings import apply / live reload | `UNSUPPORTED` | not proven safe | validated import path + H11 |
 | Canon settings factory reset | `UNSUPPORTED` | defaults not validated | allowlisted reset + H04 |
 | Camera mode set (still/movie selector) | body: `PHYSICAL_ACTION_REQUIRED`; fake: succeeds | physical switch on camera; host sim toggles state | local action; H05 |

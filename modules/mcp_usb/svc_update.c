@@ -9,6 +9,7 @@ typedef struct {
     char path[80];
     char native[96];
     char sha[65];
+    char oldsha[65];
     char backup[96];
     uint32_t size;
     uint32_t off;
@@ -21,6 +22,7 @@ static char upd_kind[12];
 static char upd_to_build[48];
 static char upd_stage[160];
 static char upd_vol[4];
+static char upd_boot[32];
 static uint32_t upd_payload_off;
 static uint32_t upd_payload_len;
 
@@ -505,7 +507,7 @@ static int journal_paths(char drive, char *a, int acap, char *b, int bcap)
 
 static int journal_write(char drive, const char *state)
 {
-    char path[32], path2[32], body[1024];
+    char path[32], path2[32], body[2048];
     mcp_out o;
     int i;
     if (ensure_dir(drive, "/MCPUPD") < 0) return -1;
@@ -520,6 +522,8 @@ static int journal_write(char drive, const char *state)
     mcp_putc(&o, '\n');
     mcp_puts(&o, upd_kind[0] ? upd_kind : "module");
     mcp_putc(&o, '\n');
+    mcp_puts(&o, upd_boot);
+    mcp_putc(&o, '\n');
     mcp_put_u32(&o, (uint32_t)upd_nfiles);
     mcp_putc(&o, '\n');
     for (i = 0; i < upd_nfiles; i++) {
@@ -528,6 +532,8 @@ static int journal_write(char drive, const char *state)
         mcp_putc(&o, upd_files[i].had_old ? '1' : '0');
         mcp_putc(&o, '|');
         mcp_puts(&o, upd_files[i].backup);
+        mcp_putc(&o, '|');
+        mcp_puts(&o, upd_files[i].had_old && hex64(upd_files[i].oldsha) ? upd_files[i].oldsha : "-");
         mcp_putc(&o, '\n');
     }
     if (o.err) return -1;
@@ -538,7 +544,7 @@ static int journal_write(char drive, const char *state)
 
 static int journal_load_one(const char *path)
 {
-    uint8_t buf[1024];
+    uint8_t buf[2048];
     uint32_t got = 0, size = 0;
     int is_dir = 0;
     char *line, *save;
@@ -578,6 +584,12 @@ static int journal_load_one(const char *path)
     line = strchr(save, '\n');
     if (!line) return -1;
     *line = 0;
+    strncpy(upd_boot, save, sizeof(upd_boot) - 1);
+    upd_boot[sizeof(upd_boot) - 1] = 0;
+    save = line + 1;
+    line = strchr(save, '\n');
+    if (!line) return -1;
+    *line = 0;
     if (parse_u32_digits(save, &nfiles) < 0 || nfiles > UPD_MAX_FILES) return -1;
     upd_nfiles = (int)nfiles;
     save = line + 1;
@@ -592,10 +604,27 @@ static int journal_load_one(const char *path)
         bar2 = strchr(bar1 + 1, '|');
         if (!bar2) return -1;
         *bar2 = 0;
-        memset(&upd_files[i], 0, sizeof(upd_files[i]));
-        strncpy(upd_files[i].path, save, sizeof(upd_files[i].path) - 1);
-        upd_files[i].had_old = bar1[1] == '1';
-        strncpy(upd_files[i].backup, bar2 + 1, sizeof(upd_files[i].backup) - 1);
+        {
+            char *bar3 = strchr(bar2 + 1, '|');
+            if (!bar3) return -1;
+            *bar3 = 0;
+            memset(&upd_files[i], 0, sizeof(upd_files[i]));
+            strncpy(upd_files[i].path, save, sizeof(upd_files[i].path) - 1);
+            upd_files[i].had_old = bar1[1] == '1';
+            strncpy(upd_files[i].backup, bar2 + 1, sizeof(upd_files[i].backup) - 1);
+            /* An empty hash is the same as '-': that file was not replaced yet. */
+            if (upd_files[i].had_old && bar3[1] && strcmp(bar3 + 1, "-") != 0) {
+                if (!hex64(bar3 + 1)) return -1;
+                strncpy(upd_files[i].oldsha, bar3 + 1, sizeof(upd_files[i].oldsha) - 1);
+            }
+        }
+        {
+            char canon[80];
+            /* A torn or edited journal must not aim rollback at another file. */
+            if (path_allowed(upd_kind[0] ? upd_kind : "bundle", upd_files[i].path, canon, (int)sizeof(canon)) < 0 ||
+                strcmp(canon, upd_files[i].path) != 0)
+                return -1;
+        }
         save = line + 1;
     }
     mcp_update_used = 1;
@@ -615,7 +644,12 @@ void mcp_update_load(void)
     char path[32], path2[32];
     if (!drive) return;
     journal_paths(drive, path, (int)sizeof(path), path2, (int)sizeof(path2));
-    if (journal_load_one(path) < 0 && journal_load_one(path2) < 0) return;
+    if (journal_load_one(path) < 0 && journal_load_one(path2) < 0) {
+        mcp_update_used = 0;
+        mcp_update_state[0] = 0;
+        upd_nfiles = 0;
+        return;
+    }
     upd_vol[0] = drive == 'A' ? 'c' : 's';
     upd_vol[1] = drive == 'A' ? 'f' : 'd';
     upd_vol[2] = 0;
@@ -628,15 +662,44 @@ static int restore_backups(char drive)
     native_targets(drive);
     for (i = 0; i < upd_nfiles; i++) {
         if (upd_files[i].had_old) {
-            if (!plat_fs_exists(upd_files[i].backup)) {
+            char tmp[96], hex[65];
+            mcp_out o;
+            int is_dir = 0;
+            uint32_t bsz = 0;
+            mcp_out_init(&o, tmp, (int)sizeof(tmp));
+            mcp_putc(&o, drive);
+            mcp_puts(&o, ":/MCPSTG/TRST");
+            mcp_put_u32(&o, (uint32_t)i);
+            /* The hash is journaled before this file is replaced. */
+            if (!hex64(upd_files[i].oldsha)) continue;
+            if (plat_fs_exists(upd_files[i].native) &&
+                plat_fs_probe(upd_files[i].native, &is_dir, &bsz) == 0 && !is_dir &&
+                hash_range(upd_files[i].native, 0, bsz, hex) == 0 &&
+                strcmp(hex, upd_files[i].oldsha) == 0)
+                continue;
+            if (!plat_fs_exists(upd_files[i].backup) ||
+                plat_fs_probe(upd_files[i].backup, &is_dir, &bsz) < 0 || is_dir ||
+                hash_range(upd_files[i].backup, 0, bsz, hex) < 0 ||
+                strcmp(hex, upd_files[i].oldsha) != 0) {
+                failed = 1;
+                continue;
+            }
+            if (plat_fs_exists(tmp)) plat_fs_remove(tmp);
+            if (plat_fs_copy(upd_files[i].backup, tmp) < 0 ||
+                hash_range(tmp, 0, bsz, hex) < 0 || strcmp(hex, upd_files[i].oldsha) != 0) {
+                if (plat_fs_exists(tmp)) plat_fs_remove(tmp);
                 failed = 1;
                 continue;
             }
             if (plat_fs_exists(upd_files[i].native) && plat_fs_remove(upd_files[i].native) < 0) {
+                plat_fs_remove(tmp);
                 failed = 1;
                 continue;
             }
-            if (plat_fs_copy(upd_files[i].backup, upd_files[i].native) < 0) failed = 1;
+            if (plat_fs_rename(tmp, upd_files[i].native) < 0) {
+                /* The verified copy stays in staging if the rename fails. */
+                failed = 1;
+            }
         } else if (plat_fs_exists(upd_files[i].native)) {
             if (plat_fs_remove(upd_files[i].native) < 0) failed = 1;
         }
@@ -649,8 +712,14 @@ void mcp_update_boot(void)
     char drive = journal_drive();
     if (!drive) return;
     mcp_update_load();
-    if (strcmp(mcp_update_state, "PREPARED") == 0 || strcmp(mcp_update_state, "COMMITTING") == 0 ||
-        strcmp(mcp_update_state, "ROLLING_BACK") == 0) {
+    if (!mcp_update_used) return;
+    /* PREPARED is written before any target is replaced. */
+    if (strcmp(mcp_update_state, "PREPARED") == 0) {
+        strncpy(mcp_update_state, "ROLLED_BACK", sizeof(mcp_update_state) - 1);
+        journal_write(drive, mcp_update_state);
+    } else if (strcmp(mcp_update_state, "COMMITTING") == 0 ||
+               strcmp(mcp_update_state, "ROLLING_BACK") == 0 ||
+               strcmp(mcp_update_state, "RECOVERY_REQUIRED") == 0) {
         if (restore_backups(drive) < 0) {
             strncpy(mcp_update_state, "RECOVERY_REQUIRED", sizeof(mcp_update_state) - 1);
         } else {
@@ -689,23 +758,42 @@ static int install_one(char drive, int i, mcp_err *err)
     }
     upd_files[i].had_old = plat_fs_exists(upd_files[i].native) ? 1 : 0;
     if (upd_files[i].had_old) {
-        if (plat_fs_exists(upd_files[i].backup)) plat_fs_remove(upd_files[i].backup);
-        if (plat_fs_copy(upd_files[i].native, upd_files[i].backup) < 0) {
+        char bak[96];
+        int is_dir = 0;
+        uint32_t bsz = 0, osz = 0;
+        mcp_out_init(&o, bak, (int)sizeof(bak));
+        mcp_putc(&o, drive);
+        mcp_puts(&o, ":/MCPSTG/TBK");
+        mcp_put_u32(&o, (uint32_t)i);
+        if (plat_fs_exists(bak)) plat_fs_remove(bak);
+        if (plat_fs_copy(upd_files[i].native, bak) < 0 ||
+            plat_fs_probe(bak, &is_dir, &bsz) < 0 || is_dir ||
+            plat_fs_probe(upd_files[i].native, &is_dir, &osz) < 0 || bsz != osz ||
+            hash_range(bak, 0, bsz, upd_files[i].oldsha) < 0 ||
+            hash_range(upd_files[i].native, 0, osz, hex) < 0 ||
+            strcmp(upd_files[i].oldsha, hex) != 0) {
+            if (plat_fs_exists(bak)) plat_fs_remove(bak);
             mcp_err_set(err, "IO_ERROR", "backup copy failed", 0, "not_applied");
             return -1;
         }
-        {
-            int is_dir = 0;
-            uint32_t bsz = 0, osz = 0;
-            char bhex[65], ohex[65];
-            if (plat_fs_probe(upd_files[i].backup, &is_dir, &bsz) < 0 || is_dir ||
-                plat_fs_probe(upd_files[i].native, &is_dir, &osz) < 0 || bsz != osz ||
-                hash_range(upd_files[i].backup, 0, bsz, bhex) < 0 ||
-                hash_range(upd_files[i].native, 0, osz, ohex) < 0 ||
-                strcmp(bhex, ohex) != 0) {
-                mcp_err_set(err, "IO_ERROR", "backup hash mismatch", 0, "not_applied");
+        if (plat_fs_exists(upd_files[i].backup)) plat_fs_remove(upd_files[i].backup);
+        if (plat_fs_rename(bak, upd_files[i].backup) < 0) {
+            /* Keep the verified copy until the backup name exists again. */
+            if (!plat_fs_exists(upd_files[i].backup) && plat_fs_exists(bak) &&
+                plat_fs_copy(bak, upd_files[i].backup) == 0 &&
+                plat_fs_probe(upd_files[i].backup, &is_dir, &bsz) == 0 && !is_dir &&
+                hash_range(upd_files[i].backup, 0, bsz, hex) == 0 &&
+                strcmp(hex, upd_files[i].oldsha) == 0) {
+                plat_fs_remove(bak);
+            } else {
+                mcp_err_set(err, "IO_ERROR", "backup copy failed", 0, "not_applied");
                 return -1;
             }
+        }
+        /* Record the pre-image hash before the live file is replaced. */
+        if (journal_write(drive, "COMMITTING") < 0) {
+            mcp_err_set(err, "IO_ERROR", "commit journal failed", 1, "not_applied");
+            return -1;
         }
     }
     if (plat_fs_exists(tmp)) plat_fs_remove(tmp);
@@ -893,22 +981,23 @@ static int parse_package(const char *stage, uint32_t total, const char *begin_ki
 
 static void plan_digest(char out[65])
 {
-    char body[768];
-    mcp_out o;
+    sha256_ctx ctx;
+    uint8_t digest[32];
     int i;
-    mcp_out_init(&o, body, (int)sizeof(body));
-    mcp_puts(&o, mcp_update_id);
-    mcp_putc(&o, '|');
-    mcp_puts(&o, upd_kind);
-    mcp_putc(&o, '|');
-    mcp_puts(&o, upd_to_build);
+    sha256_init(&ctx);
+    sha256_update(&ctx, (const uint8_t *)mcp_update_id, (uint32_t)strlen(mcp_update_id));
+    sha256_update(&ctx, (const uint8_t *)"|", 1);
+    sha256_update(&ctx, (const uint8_t *)upd_kind, (uint32_t)strlen(upd_kind));
+    sha256_update(&ctx, (const uint8_t *)"|", 1);
+    sha256_update(&ctx, (const uint8_t *)upd_to_build, (uint32_t)strlen(upd_to_build));
     for (i = 0; i < upd_nfiles; i++) {
-        mcp_putc(&o, '|');
-        mcp_puts(&o, upd_files[i].path);
-        mcp_putc(&o, ':');
-        mcp_puts(&o, upd_files[i].sha);
+        sha256_update(&ctx, (const uint8_t *)"|", 1);
+        sha256_update(&ctx, (const uint8_t *)upd_files[i].path, (uint32_t)strlen(upd_files[i].path));
+        sha256_update(&ctx, (const uint8_t *)":", 1);
+        sha256_update(&ctx, (const uint8_t *)upd_files[i].sha, (uint32_t)strlen(upd_files[i].sha));
     }
-    sha256_hex((const uint8_t *)body, (uint32_t)o.len, out);
+    sha256_final(&ctx, digest);
+    hex_of(digest, out);
 }
 
 int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
@@ -1254,6 +1343,8 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
             }
         }
         strncpy(mcp_update_state, "PREPARED", sizeof(mcp_update_state) - 1);
+        strncpy(upd_boot, mcp_boot_id, sizeof(upd_boot) - 1);
+        upd_boot[sizeof(upd_boot) - 1] = 0;
         for (i = 0; i < upd_nfiles; i++)
             upd_files[i].had_old = plat_fs_exists(upd_files[i].native) ? 1 : 0;
         if (journal_write(drive, "PREPARED") < 0) {
@@ -1263,12 +1354,12 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
         }
         strncpy(mcp_update_state, "COMMITTING", sizeof(mcp_update_state) - 1);
         if (journal_write(drive, "COMMITTING") < 0) {
-            strncpy(mcp_update_state, "RECOVERY_REQUIRED", sizeof(mcp_update_state) - 1);
-            mcp_err_set(err, "RECOVERY_REQUIRED", "commit journal failed", 0, "unknown");
+            strncpy(mcp_update_state, "PREPARED", sizeof(mcp_update_state) - 1);
+            mcp_err_set(err, "IO_ERROR", "commit journal failed", 1, "not_applied");
             return -1;
         }
         for (i = 0; i < n; i++) {
-            if (install_one(drive, order[i], err) < 0) {
+            if (install_one(drive, order[i], err) < 0 || journal_write(drive, "COMMITTING") < 0) {
                 if (restore_backups(drive) < 0) {
                     strncpy(mcp_update_state, "RECOVERY_REQUIRED", sizeof(mcp_update_state) - 1);
                     journal_write(drive, mcp_update_state);
@@ -1276,10 +1367,11 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
                 } else {
                     strncpy(mcp_update_state, "ROLLED_BACK", sizeof(mcp_update_state) - 1);
                     journal_write(drive, mcp_update_state);
+                    if (!err->code[0])
+                        mcp_err_set(err, "IO_ERROR", "commit journal failed", 1, "not_applied");
                 }
                 return -1;
             }
-            journal_write(drive, "COMMITTING");
         }
         strncpy(mcp_update_state, "INSTALLED_PENDING_BOOT", sizeof(mcp_update_state) - 1);
         if (journal_write(drive, mcp_update_state) < 0) {
@@ -1341,8 +1433,18 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
         }
         drive = journal_drive();
         if (!drive) drive = pick_drive();
-        strncpy(mcp_update_state, "ROLLING_BACK", sizeof(mcp_update_state) - 1);
-        journal_write(drive, mcp_update_state);
+        {
+            char prev[32];
+            strncpy(prev, mcp_update_state, sizeof(prev) - 1);
+            prev[sizeof(prev) - 1] = 0;
+            strncpy(mcp_update_state, "ROLLING_BACK", sizeof(mcp_update_state) - 1);
+            if (journal_write(drive, mcp_update_state) < 0) {
+                strncpy(mcp_update_state, prev, sizeof(mcp_update_state) - 1);
+                mcp_update_state[sizeof(mcp_update_state) - 1] = 0;
+                mcp_err_set(err, "IO_ERROR", "rollback journal failed", 1, "not_applied");
+                return -1;
+            }
+        }
         if (restore_backups(drive) < 0) {
             strncpy(mcp_update_state, "RECOVERY_REQUIRED", sizeof(mcp_update_state) - 1);
             journal_write(drive, mcp_update_state);
@@ -1350,7 +1452,11 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
             return -1;
         }
         strncpy(mcp_update_state, "ROLLED_BACK", sizeof(mcp_update_state) - 1);
-        journal_write(drive, mcp_update_state);
+        if (journal_write(drive, mcp_update_state) < 0) {
+            strncpy(mcp_update_state, "RECOVERY_REQUIRED", sizeof(mcp_update_state) - 1);
+            mcp_err_set(err, "RECOVERY_REQUIRED", "rollback restored files but journal update failed", 0, "unknown");
+            return -1;
+        }
         mcp_write_ok_prefix(r);
         mcp_puts(r, "{\"dry_run\":false,\"applied\":true,\"reboot_required\":true,\"state\":\"ROLLED_BACK\",\"recovery\":\"restart to run the restored build\"}");
         mcp_write_ok_suffix(r);
@@ -1380,13 +1486,20 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
             mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "no pending boot to confirm", 0, "not_applied");
             return -1;
         }
+        if (!upd_boot[0] || !mcp_boot_id[0] || strcmp(upd_boot, mcp_boot_id) == 0) {
+            mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "boot confirmation requires a restart after commit", 0, "not_applied");
+            return -1;
+        }
         if (upd_to_build[0] && strcmp(upd_kind, "module") != 0 && strcmp(upd_to_build, build) != 0) {
             mcp_err_set(err, "CONFLICT", "running build does not match the installed package", 0, "not_applied");
             return -1;
         }
         drive = journal_drive();
+        if (!drive || journal_write(drive, "BOOT_CONFIRMED") < 0) {
+            mcp_err_set(err, "IO_ERROR", "boot confirmation journal failed", 1, "not_applied");
+            return -1;
+        }
         strncpy(mcp_update_state, "BOOT_CONFIRMED", sizeof(mcp_update_state) - 1);
-        if (drive) journal_write(drive, mcp_update_state);
         mcp_write_ok_prefix(r);
         mcp_puts(r, "{\"confirmed\":true}");
         mcp_write_ok_suffix(r);
