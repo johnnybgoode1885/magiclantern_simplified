@@ -141,9 +141,13 @@ static int nonce_lookup(const char *op_id, const char *tool, const char *digest,
     return 0;
 }
 
+/* Dispatch is serial, so every other entry is committed when this runs.
+ * When full, the oldest entry is dropped: replay covers the last MCP_NONCE
+ * mutations of the lease. */
 int nonce_reserve(const char *op_id, mcp_err *err)
 {
-    int i;
+    static uint32_t next_seq = 1;
+    int i, oldest = -1;
     if (!op_id || !op_id[0]) return 0;
     for (i = 0; i < MCP_NONCE; i++) {
         if (mcp_nonces[i].used && strcmp(mcp_nonces[i].op_id, op_id) == 0) return 0;
@@ -158,16 +162,19 @@ int nonce_reserve(const char *op_id, mcp_err *err)
         emergency_owner = NULL;
     }
     for (i = 0; i < MCP_NONCE; i++) {
-        if (!mcp_nonces[i].used) {
-            memset(&mcp_nonces[i], 0, sizeof(mcp_nonces[i]));
-            mcp_nonces[i].used = 1;
-            strncpy(mcp_nonces[i].op_id, op_id, sizeof(mcp_nonces[i].op_id) - 1);
-            strncpy(mcp_nonces[i].tool, "pending", sizeof(mcp_nonces[i].tool) - 1);
-            return 0;
-        }
+        if (!mcp_nonces[i].used) break;
+        if (oldest < 0 || (int32_t)(mcp_nonces[i].seq - mcp_nonces[oldest].seq) < 0) oldest = i;
     }
-    mcp_err_set(err, "BUSY", "idempotency cache is full for this lease", 1, "not_applied");
-    return -1;
+    if (i == MCP_NONCE) {
+        i = oldest;
+        if (mcp_nonces[i].result && mcp_nonces[i].result != emergency_reply) plat_free(mcp_nonces[i].result);
+    }
+    memset(&mcp_nonces[i], 0, sizeof(mcp_nonces[i]));
+    mcp_nonces[i].used = 1;
+    mcp_nonces[i].seq = next_seq++;
+    strncpy(mcp_nonces[i].op_id, op_id, sizeof(mcp_nonces[i].op_id) - 1);
+    strncpy(mcp_nonces[i].tool, "pending", sizeof(mcp_nonces[i].tool) - 1);
+    return 0;
 }
 
 void nonce_commit(const char *op_id, const char *tool, const char *digest, const char *result)

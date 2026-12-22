@@ -52,7 +52,8 @@ python3 tools/camera_mcp/gate_runner.py --backend usb --path BUS:ADDR --gates H1
 ```
 
 `--movie-format VALUE` changes only `movie_format` (control profile), reads it
-back and restores the original. Set the movie switch and start Live View first.
+back and restores the original. It runs in stills mode with Live View off, or
+in movie mode with Live View running; stills Live View is refused.
 
 ```sh
 python3 tools/camera_mcp/gate_runner.py --backend usb --path BUS:ADDR --movie-format fhd-25-all-i --json /tmp/mcp-movie.json

@@ -53,6 +53,6 @@ The host retrieves the JSON-RPC result with FETCH, then ACK.
 
 ## Retry and idempotency
 
-Mutations require host `op_id`. Identical retry with the same canonical digest returns the cached result; a reused nonce with different input is a conflict. Transport retry is allowed only when the outcome is known or the operation is safely replayable. After reboot or detach, handles expire. Ambiguous capture, delete, restart or commit must be reconciled from status, never blindly repeated (`OUTCOME_UNKNOWN`).
+Mutations require host `op_id`. Identical retry with the same canonical digest returns the cached result; a reused nonce with different input is a conflict. The cache holds the last 32 mutations of the lease; a new mutation drops the oldest entry, so hosts retry only recent operations. Transport retry is allowed only when the outcome is known or the operation is safely replayable. After reboot or detach, handles expire. Ambiguous capture, delete, restart or commit must be reconciled from status, never blindly repeated (`OUTCOME_UNKNOWN`).
 
 File etags are opaque and weak: size, mtime, path, and the first and last 256 bytes. Directory etags mix one paged listing of immediate children. High-integrity replacement uses `sha256`, not a full-file etag read. USB connect retries once after clearing halted bulk endpoints.

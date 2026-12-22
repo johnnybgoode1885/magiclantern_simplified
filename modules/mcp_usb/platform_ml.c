@@ -740,7 +740,10 @@ static int movie_settled(const uint32_t *cur)
     void (*const canon_get)(uint32_t *) = (void *)(MOVIE_CANON_GET | 1);
     unsigned (*const canon_gui_mode)(void) = (void *)(CANON_GUI_MODE | 1);
     uint32_t canon[MCP_MOVIE_WORDS];
-    if (!is_movie_mode() || !lv || lv_paused || RECORDING || ml_shutdown_requested ||
+    /* Movie mode with Live View running, or stills mode with Live View off.
+     * Stills Live View runs a pipeline whose response to the change is unknown. */
+    int idle = is_movie_mode() ? lv && !lv_paused : !lv;
+    if (!idle || RECORDING || ml_shutdown_requested ||
         gui_menu_shown() || canon_gui_mode() > 1 || MOVIE_HDR_CACHE[0] != 0) return -1;
     canon_get(canon);
     return movie_same(canon, cur) ? 0 : MCP_SETTING_BUSY;
