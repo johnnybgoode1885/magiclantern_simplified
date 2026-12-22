@@ -192,6 +192,8 @@ void mcp_liveview_reset_owned(void);
 #ifdef MCP_HOST
 extern int mcp_host_failpoint;
 extern int mcp_host_fail_skip;
+/* Host only: run bulk file I/O through the camera's queued worker path. */
+extern int mcp_host_defer_bulk;
 void plat_host_publish_clip(const char *logical);
 #endif
 extern int mcp_expired_lock;

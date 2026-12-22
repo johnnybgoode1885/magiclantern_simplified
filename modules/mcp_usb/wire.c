@@ -7,6 +7,9 @@ static uint32_t bulk_hid, bulk_off, bulk_len, bulk_got, bulk_rc;
  * never touch it at the same time: the worker uses it only inside housekeeping,
  * while worker_in_poll makes the handler refuse every operation. */
 static uint8_t *bulk_buf;
+#ifdef MCP_HOST
+int mcp_host_defer_bulk;
+#endif
 
 void mcp_bulk_reset(void)
 {
@@ -51,12 +54,10 @@ uint8_t *mcp_bulk_rx(uint32_t len, uint32_t *rc)
     return bulk_buf;
 }
 
-#ifndef MCP_HOST
 static int bulk_match(int op, uint32_t hid, uint32_t off, uint32_t len)
 {
     return bulk_op == op && bulk_hid == hid && bulk_off == off && bulk_len == len;
 }
-#endif
 
 static int bulk_file_read_now(mcp_handle *h, uint32_t offset, uint32_t length,
                              uint8_t *out, uint32_t *got, uint32_t *rc)
@@ -659,9 +660,11 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
         }
         if (h->kind == 2 && h->stage_path[0] && strcmp(h->mode, "update") != 0) {
 #ifdef MCP_HOST
-            if (bulk_file_write_now(h, offset, length, in, rc) < 0) return -1;
-            return 0;
-#else
+            if (!mcp_host_defer_bulk) {
+                if (bulk_file_write_now(h, offset, length, in, rc) < 0) return -1;
+                return 0;
+            }
+#endif
             if (bulk_state == 2 && bulk_match(2, h->id, offset, length)) {
                 asm volatile("" ::: "memory");
                 bulk_state = 0;
@@ -690,7 +693,6 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
             bulk_state = 1;
             *rc = PTP_RC_BUSY;
             return -1;
-#endif
         }
         if (!h->blob || h->size > h->blob_cap) {
             *rc = PTP_RC_ERROR;
@@ -772,14 +774,16 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
         }
         if (h->kind == 1) {
 #ifdef MCP_HOST
-            if (length > out_cap) {
-                *rc = PTP_RC_PARAM;
-                return -1;
+            if (!mcp_host_defer_bulk) {
+                if (length > out_cap) {
+                    *rc = PTP_RC_PARAM;
+                    return -1;
+                }
+                if (bulk_file_read_now(h, offset, length, out, &got, rc) < 0) return -1;
+                *out_len = got;
+                return 0;
             }
-            if (bulk_file_read_now(h, offset, length, out, &got, rc) < 0) return -1;
-            *out_len = got;
-            return 0;
-#else
+#endif
             if (bulk_state == 2 && bulk_match(1, h->id, offset, length)) {
                 asm volatile("" ::: "memory");
                 if (reply) *reply = bulk_buf;
@@ -806,7 +810,6 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
             bulk_state = 1;
             *rc = PTP_RC_BUSY;
             return -1;
-#endif
         }
         *rc = PTP_RC_ERROR;
         return -1;
