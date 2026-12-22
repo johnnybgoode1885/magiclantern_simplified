@@ -258,7 +258,7 @@ def prime_paths():
 def first_frame():
     folder = modules/'raw_video/mlv_lite'
     src = (folder/'fhd_lj.h').read_text()
-    start = src.index('static void lj_capture_task(void)\n{')
+    start = src.index('static void lj_capture_task(void *unused)\n{')
     worker = src[start:src.index('\n}',start)+2]
     worker = worker.replace('(const volatile uint16_t *)(', '(const volatile uint16_t *)(uintptr_t)(')
     start = src.index('    lj_offer_ring =')
@@ -1133,7 +1133,7 @@ static unsigned lj_encode(unsigned in,unsigned out,unsigned *us,struct lj_trace 
     return lj_engine_dead ? 0 : 1024;
 }
 """ + task + """
-static void frame(void) { lj_captured++; lj_encoder_task(); assert(!lj_enc_alive); }
+static void frame(void) { lj_captured++; lj_encoder_task(NULL); assert(!lj_enc_alive); }
 int main(void)
 {
     (void)lj_pad_wait; (void)lj_wait_sample;
@@ -1174,7 +1174,7 @@ int main(void)
     lj_qtail=1;
     lj_qhead=lj_qtail+LJ_QMAX;
     lj_engine_dead=waits=0;
-    lj_encoder_task();
+    lj_encoder_task(NULL);
     assert(waits==4 && lj_queue_waits==1 && lj_room_waits==1);
     rp_end();
     rp_dump(NULL);
@@ -1306,6 +1306,50 @@ static uint32_t cli(void)
 static void sei(uint32_t state) { assert(locked && state==42); locked=0; }
 static void rp_request(int remote) { assert(locked && remote); profiles++; }
 """ + src[src.index('static int claim_test_request'):src.index('static void ram_test_request')]
+
+
+def worker_lifetime():
+    src = (modules / 'raw_video/mlv_lite/fhd_lj.h').read_text()
+    start = src.index('static int lj_start_workers(')
+    launch = src[start:src.index('\n}', start) + 2]
+    stop = src[src.index('        if (!recording && lj_cap_run)'):src.index('        if (srm_held && srm_pending()')]
+    run(common + """
+static int lj_cap_run, lj_cap_alive, lj_enc_run, lj_enc_alive, fail, calls;
+static int recording, ram=1, armed;
+static struct { int ok; } out;
+static void lj_aud_stop(void) { assert(0); }
+static void lj_encoder_task(void *unused) { (void)unused; }
+static void lj_capture_task(void *unused) { (void)unused; }
+static int task_create_optional(const char *name, int pri, int stack, void (*entry)(void *), void *arg)
+{
+    assert(entry == lj_encoder_task ? lj_enc_alive : lj_cap_alive);
+    return ++calls != fail;
+}
+""" + launch + """
+static void stop_step(void) {
+""" + stop + """
+}
+int main(void)
+{
+    assert(lj_start_workers(1));
+    stop_step();
+    assert(!lj_cap_run && lj_enc_run && lj_enc_alive && lj_cap_alive);
+    lj_cap_alive = 0;
+    stop_step();
+    assert(!lj_enc_run && lj_enc_alive);
+    lj_enc_alive = 0;
+    fail=1;calls=0;
+    assert(!lj_start_workers(1) && calls==1 && !lj_enc_alive && !lj_cap_alive);
+    stop_step();
+    fail=2;calls=0;
+    assert(!lj_start_workers(1) && lj_enc_alive && !lj_cap_alive);
+    stop_step();
+    assert(!lj_enc_run && lj_enc_alive);
+    lj_enc_alive=0;fail=0;calls=0;
+    assert(lj_start_workers(0) && calls==1 && lj_cap_alive && !lj_enc_alive);
+    puts("LJ92 worker admission, delayed dispatch, stop handoff and allocation failure passed");
+}
+""")
 
 
 def ram_modes():
@@ -1471,6 +1515,7 @@ if __name__ == '__main__':
     heartbeat()
     writer_intervals()
     writer_limit()
+    worker_lifetime()
     ram_modes()
     remote()
     recovery_request()

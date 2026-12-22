@@ -1055,9 +1055,9 @@ static uint32_t lj_alloc(uint32_t *out)
     return p.pos;
 }
 
-static void lj_encoder_task(void)
+static void lj_encoder_task(void *unused)
 {
-    lj_enc_alive = 1;
+    (void)unused;
     if (rp_on)
     {
         rp_elapsed(RP_encoder_spawn,rp->worker_start);
@@ -1254,9 +1254,9 @@ static void lj_encoder_task(void)
 }
 
 /* Capture and encode overlap on distinct slots. */
-static void lj_capture_task(void)
+static void lj_capture_task(void *unused)
 {
-    lj_cap_alive = 1;
+    (void)unused;
     if (rp_on)
     {
         rp_elapsed(RP_capture_spawn,rp->worker_start);
@@ -1541,6 +1541,31 @@ static uint32_t lj_warmup_blocks, lj_warmup_max_ms;
 static uint32_t lj_setup_ms, lj_first_queue_ms;
 static int lj_prewrite;
 static int out_audio_ch_dead;
+/* Older cores may lack the non-asserting task allocator. Refuse a take
+ * there instead of calling the Canon wrapper that asserts on exhaustion. */
+extern WEAK_FUNC(ret_0) int task_create_optional(const char *, uint32_t, uint32_t,
+                                                  void (*)(void *), void *);
+
+static int lj_start_workers(int encode)
+{
+    lj_cap_run = 1;
+    lj_enc_run = encode;
+    /* A scheduled task owns its session before its first instruction. */
+    lj_enc_alive = encode;
+    if (encode && !task_create_optional("raw_lj_enc", 0x19, 0x1000, lj_encoder_task, NULL))
+    {
+        lj_enc_alive = 0;
+        return 0;
+    }
+    lj_cap_alive = 1;
+    if (!task_create_optional("raw_lj_cap", 0x17, 0x1000, lj_capture_task, NULL))
+    {
+        lj_cap_alive = 0;
+        return 0;
+    }
+    return 1;
+}
+
 /* v25: card write timeline: first LJ_WL_N writes plus up to LJ_WL_N slow ones (>= 250 ms). Entry:
  * ms since session start, kB into the file before the write, kB written, duration ms. */
 #define LJ_WL_N 40
@@ -2432,10 +2457,8 @@ static void record_lj_session(void)
      * prewrite. None can consume a frame from before their own setup. */
     lj_offer_ring = primed && lj_reused && lj_standby && !sound && !ram &&
                     !rp_on && !precapture && !advise && !lj_prewrite;
-    lj_cap_run = 1;
-    lj_enc_run = rp_mode!=RP_CAPTURE_ONLY;
-    if (lj_enc_run) task_create("raw_lj_enc", 0x19, 0x1000, lj_encoder_task, 0);
-    task_create("raw_lj_cap", 0x17, 0x1000, lj_capture_task, 0);
+    int workers_ok = lj_start_workers(rp_mode != RP_CAPTURE_ONLY);
+    if (!workers_ok) ml_rec_request = 0;
     uint32_t osd_start_ms = get_ms_clock(), osd_last_ms = 0;
     struct remaining_window remaining = { .start_ms = osd_start_ms };
     clip_begin();
@@ -2447,7 +2470,7 @@ static void record_lj_session(void)
     rp_mark(RP_NOTICE);
 
     uint32_t saved = 0, first_tick = 0;
-    int failures = 0, have_first = 0;
+    int failures = !workers_ok, have_first = 0;
     for (;;)
     {
         if (ml_rec_request && RECORDING_H264) lj_canon_conflict = 1;
@@ -2466,11 +2489,11 @@ static void record_lj_session(void)
         if (!recording && lj_cap_run)
         {
             lj_cap_run = 0;
-            for (int wait = 0; wait < 100 && lj_cap_alive; wait++)
-                msleep(10);
-            lj_enc_run = 0;
             if (!ram && (armed || !out.ok)) lj_aud_stop();
         }
+        /* Keep draining published output while capture finishes. A final
+         * input can still arrive after the stop request. */
+        if (!lj_cap_run && !lj_cap_alive) lj_enc_run = 0;
         if (srm_held && srm_pending() && lj_cap_run)
         {
             srm_pending_seen++;
@@ -2848,6 +2871,7 @@ static void record_lj_session(void)
         snprintf(status,sizeof(status),"LJ: %u saved, audio missing (PRE sync)",saved);
     if (ram) snprintf(status,sizeof(status),"RAM: %u cap, %u enc. No clip.",lj_stats[0],lj_stats[1]);
     if (cancelled) snprintf(status,sizeof(status),"LJ PRE cancelled%s",lj_aud_drop?" (audio loss)":"");
+    if (!workers_ok) snprintf(status, sizeof(status), "LJ recorder worker unavailable");
     if (lj_huff_error)
         snprintf(status, sizeof(status), "Unexpected Canon JPEG table. Recording stopped.");
     if (lj_engine_dead)
