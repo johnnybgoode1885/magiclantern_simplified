@@ -263,7 +263,6 @@ char plat_drive_letter(const char *volume)
     return d && d[0] ? d[0] : (strcmp(volume, "cf") == 0 ? 'A' : 'B');
 }
 
-void plat_test_set_free(uint64_t bytes) { (void)bytes; }
 int plat_fs_space(const char *volume, uint64_t *free_bytes, uint64_t *total_bytes, int *writable, uint32_t *generation)
 {
     struct card_info *c = strcmp(volume, "cf") == 0 ? get_card(0) : get_card(1);
@@ -1327,17 +1326,6 @@ int plat_powersave(int prohibit)
     if (prohibit) powersave_prohibit();
     else powersave_permit();
     return 0;
-}
-int plat_standby(void)
-{
-    if (RECORDING) return -1;
-    PauseLiveView();
-    return lv_paused ? 0 : -1;
-}
-int plat_wake(void)
-{
-    if (!lv_paused) return 0;
-    return ResumeLiveView() ? 0 : -1;
 }
 int plat_raw_frame_size(void)
 {

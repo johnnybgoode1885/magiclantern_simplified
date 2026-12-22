@@ -4,8 +4,6 @@ from __future__ import annotations
 import json
 import os
 import select
-import sys
-import time
 
 PROFILES = {
     "read-only": 0,

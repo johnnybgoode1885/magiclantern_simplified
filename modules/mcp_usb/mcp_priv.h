@@ -203,6 +203,7 @@ extern int mcp_host_no_shutter_count;
 /* Host only: run bulk file I/O through the camera's queued worker path. */
 extern int mcp_host_defer_bulk;
 void plat_host_publish_clip(const char *logical);
+void plat_test_set_free(uint64_t bytes);
 #endif
 extern int mcp_expired_lock;
 /* Lease idle-expired while an MCP recording (or pending clip) still needs video_stop. */
@@ -313,7 +314,6 @@ const uint8_t *mcp_session_key(void);
 
 int plat_fs_present(const char *volume);
 int plat_fs_space(const char *volume, uint64_t *free_bytes, uint64_t *total_bytes, int *writable, uint32_t *generation);
-void plat_test_set_free(uint64_t bytes);
 int plat_fs_stat(const char *native, int *is_dir, uint32_t *size, uint32_t *mtime, uint32_t *attr);
 int plat_fs_probe(const char *native, int *is_dir, uint32_t *size);
 int plat_fs_list(const char *native, int index, char *name, int ncap, int *is_dir, uint32_t *size, uint32_t *mtime);
@@ -373,8 +373,6 @@ int plat_movie_observed(int *movie, int *resolution, int *fps);
 int plat_focus_af(int timeout_ms, int *confirmed, int *waited_ms, int *applied_ms);
 int plat_focus_drive(int near, int steps);
 int plat_powersave(int prohibit);
-int plat_standby(void);
-int plat_wake(void);
 int plat_raw_frame_size(void);
 int plat_playback_active(void);
 int plat_raw_copy(uint8_t *buf, int cap, int *len, int *w, int *h, int *pitch, int *bpp, int *truncated);
