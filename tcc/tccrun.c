@@ -127,14 +127,27 @@ LIBTCCAPI int tcc_run(TCCState *s1, int argc, char **argv)
     return ret;
 }
 
+/* Run-time alignment of an allocated section: its ELF alignment, at
+ * least 16 bytes. Refuse a value that is not a power of two or is
+ * larger than a page, rather than reserve absurd slack for it. */
+static int section_align(Section *s)
+{
+    unsigned int align = s->sh_addralign;
+    if (align < 16)
+        return 16;
+    if ((align & (align - 1)) || align > 4096)
+        return -1;
+    return align;
+}
+
 /* relocate code. Return -1 on error, required size if ptr is NULL,
    otherwise copy code into buffer passed by the caller */
 static int tcc_relocate_ex(TCCState *s1, void *ptr)
 {
     Section *s;
     unsigned long offset, length;
-    addr_t mem;
-    int i;
+    addr_t mem, base;
+    int i, align, max_align;
 
     if (NULL == ptr) {
         s1->nb_errors = 0;
@@ -150,16 +163,40 @@ static int tcc_relocate_ex(TCCState *s1, void *ptr)
             return -1;
     }
 
-    offset = 0, mem = (addr_t)ptr;
+    /* Place every section on its own ELF alignment (at least 16 bytes),
+     * so aligned(32) or aligned(64) objects in modules really are aligned
+     * at run time. The caller's buffer may have any alignment: the layout
+     * starts at the buffer rounded up to the largest section alignment,
+     * and the size pass reserves that much slack. */
+    mem = (addr_t)ptr;
+    max_align = 16;
     for(i = 1; i < s1->nb_sections; i++) {
         s = s1->sections[i];
         if (0 == (s->sh_flags & SHF_ALLOC))
             continue;
+        align = section_align(s);
+        if (align < 0) {
+            tcc_error_noabort("invalid alignment %d in section '%s'",
+                              s->sh_addralign, s->name);
+            return -1;
+        }
+        if (align > max_align)
+            max_align = align;
+    }
+    base = mem ? (mem + max_align - 1) & ~(addr_t)(max_align - 1) : 0;
+    offset = 0;
+    for(i = 1; i < s1->nb_sections; i++) {
+        s = s1->sections[i];
+        if (0 == (s->sh_flags & SHF_ALLOC))
+            continue;
+        align = section_align(s);
         length = s->data_offset;
-        s->sh_addr = mem ? (mem + offset + 15) & ~15 : 0;
+        offset = (offset + align - 1) & ~(unsigned long)(align - 1);
+        s->sh_addr = mem ? base + offset : 0;
         offset = (offset + length + 15) & ~15;
     }
-    offset += 16;
+    /* base - mem < max_align, so the sections end before mem + offset */
+    offset += max_align;
 
     /* relocate symbols */
     relocate_syms(s1, 1);
