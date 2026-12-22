@@ -22,8 +22,9 @@ def run_guest(tmp, qemu):
     a = module.index('int32_t size = tcc_relocate(state, NULL);')
     (tmp / 'allocation.inc').write_text(module[a:module.index('#else', a)])
     src = (TCC / 'tccrun.c').read_text()
-    start = src.index('static int tcc_relocate_ex(TCCState *s1, void *ptr)\n{')
-    (tmp / 'runtime.inc').write_text(src[start:src.index('\n}', start)+2])
+    start = src.index('/* Run-time alignment of an allocated section')
+    body = src.index('static int tcc_relocate_ex(TCCState *s1, void *ptr)\n{', start)
+    (tmp / 'runtime.inc').write_text(src[start:src.index('\n}', body)+2])
     elf = tmp / 'test.elf'
     subprocess.run(['arm-none-eabi-gcc', '-Os', '-mcpu=cortex-a15', '-marm',
                     '-ffreestanding', '-nostdlib', '-fno-strict-aliasing',

@@ -92,8 +92,43 @@ static int allocation_test(int size_hint, int available, int status)
 #undef tcc_relocate
 }
 
+/* Sections keep their ELF alignment on a buffer of any alignment, the
+ * size pass covers the worst-case skew, and bad alignments are refused. */
+static Section blob;
+static Section *aligned_sections[]={0,&code,&blob};
+static int alignment_test(void)
+{
+    static const uint8_t bytes[8]={1,2,3,4,5,6,7,8};
+    uint8_t *q=(uint8_t *)0x43300008; /* 8 bytes past a 64-byte line */
+    int size;
+    state=(TCCState){.output_type=TCC_OUTPUT_MEMORY,.nb_sections=3,.sections=aligned_sections};
+    code=(Section){.data=(void*)words,.data_offset=16,.sh_flags=SHF_ALLOC|SHF_EXECINSTR};
+    blob=(Section){.data=(void*)bytes,.data_offset=8,.sh_flags=SHF_ALLOC,.sh_addralign=64};
+    size=tcc_relocate_ex(&state,NULL);
+    CHECK(size==80+64);
+    for(int i=-16;i<size+16;i++) q[i]=0xa5;
+    CHECK(!tcc_relocate_ex(&state,q));
+    CHECK(!(blob.sh_addr&63) && !(code.sh_addr&15));
+    CHECK(code.sh_addr>=(unsigned)q && blob.sh_addr+8<=(unsigned)q+size);
+    CHECK(blob.sh_addr>=code.sh_addr+16);
+    CHECK(((uint8_t *)blob.sh_addr)[0]==1 && ((uint8_t *)blob.sh_addr)[7]==8);
+    for(int i=-16;i<0;i++) CHECK(q[i]==0xa5);
+    for(int i=size;i<size+16;i++) CHECK(q[i]==0xa5);
+    /* A buffer already on a 64-byte line needs no skew. */
+    CHECK(!tcc_relocate_ex(&state,(void *)0x43300040) && blob.sh_addr==0x43300080);
+    blob.sh_addralign=48;
+    CHECK(tcc_relocate_ex(&state,NULL)==-1 && state.nb_errors==1);
+    blob.sh_addralign=8192;
+    CHECK(tcc_relocate_ex(&state,NULL)==-1);
+    blob.sh_addralign=8; /* below 16: placed on 16 as before */
+    state.nb_errors=0;
+    CHECK(tcc_relocate_ex(&state,NULL)==32+16);
+    return 0;
+}
+
 static int test(void)
 {
+    { int e=alignment_test(); if(e) return e; }
     CHECK(allocation_test(-1,1,0)==-1 && !allocations && !module_code);
     CHECK(allocation_test(64,0,0)==-1 && queries==1 && !links && !module_code);
     CHECK(allocation_test(64,1,-1)==-1 && releases==1 && !module_code);
@@ -145,7 +180,7 @@ static void semi(unsigned op,void *param){
 }
 void run(void){
     unsigned e=test(),result[]={0x20026,e};
-    semi(4,e?"FAIL relocation\n":"PASS executed 10 Thumb and 5 ARM calls, limits, capacity, addend, conditional, jump, unreachable stub, allocation failures\n");
+    semi(4,e?"FAIL relocation\n":"PASS executed 10 Thumb and 5 ARM calls, limits, capacity, addend, conditional, jump, unreachable stub, allocation failures, section alignment\n");
     semi(0x20,result);for(;;){}
 }
 asm(".global _start\n_start: ldr sp,=0x47f00000\nb run\n");
