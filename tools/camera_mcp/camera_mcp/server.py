@@ -609,7 +609,7 @@ class Server:
                 if len(data) != remaining:
                     raise RuntimeError("download length mismatch")
                 digest = hashlib.sha256(data).hexdigest()
-                expected = arguments.get("sha256") or meta.get("sha256")
+                expected = meta.get("sha256")
                 if expected and expected != digest:
                     raise RuntimeError("download digest mismatch")
                 aid = self.store.put(data, "application/octet-stream", object_id)
