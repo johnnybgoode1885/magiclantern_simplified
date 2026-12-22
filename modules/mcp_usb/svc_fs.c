@@ -2244,14 +2244,16 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
             char jpath[40];
             int had_dst = overwrite && plat_fs_exists(dn);
             jpath[0] = 0;
-            if (had_dst) {
-                if (preserve_dest(dn, bak, (int)sizeof(bak), jpath, (int)sizeof(jpath), err) < 0) return -1;
-                if (preserved_interrupted(err) < 0) return -1;
-            }
+            /* Before the destination is moved aside: failing after it would
+             * return with the user's file parked in /MCPSTG. */
             {
                 int src_dir = 0;
                 uint32_t src_sz = 0, src_mt = 0, src_at = 0;
                 if (stat_or_err(sn, &src_dir, &src_sz, &src_mt, &src_at, err) < 0) return -1;
+            }
+            if (had_dst) {
+                if (preserve_dest(dn, bak, (int)sizeof(bak), jpath, (int)sizeof(jpath), err) < 0) return -1;
+                if (preserved_interrupted(err) < 0) return -1;
             }
             if (plat_fs_copy(sn, dn) < 0) {
                 if (had_dst) return release_preserved(dn, bak, jpath, 1, err, "cross-volume copy failed", "partially_applied");
