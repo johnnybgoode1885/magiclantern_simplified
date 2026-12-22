@@ -112,6 +112,7 @@ static int module_update_in_progress;
 static void *rawprobe_module;
 static void (*rawprobe_run_active)(uint32_t result[4]) = rawprobe_measure;
 static int (*rawprobe_can_unload)(void);
+static void (*rawprobe_poll)(void);
 static int rawprobe_running;
 static volatile int rawusb_stopping;
 static int register_rawusb(void);
@@ -1063,6 +1064,16 @@ static unsigned int sample_movie_live_view(unsigned int unused)
 {
     if (rawusb_stopping)
         return 0;
+    /* Serialize idle cleanup with both the PTP caller and module replacement. */
+    uint32_t irq = cli();
+    int poll = rawprobe_poll && !rawusb_stopping && !rawprobe_running && !module_update_in_progress;
+    if (poll) rawprobe_running = 1;
+    sei(irq);
+    if (poll)
+    {
+        rawprobe_poll();
+        rawprobe_running = 0;
+    }
     usb_boot_poll();
 #ifdef USB_COMBINED
     usb_service_tick();
@@ -1750,7 +1761,10 @@ static int rawusb_reload_probe(const uint8_t *data, unsigned int size)
     void (*run)(uint32_t result[4]) =
         (void (*)(uint32_t result[4]))module_get_symbol(candidate, "rawprobe_run");
     int (*can_unload)(void) = NULL;
-    if (abi && *abi == RAWUSB_PROBE_PIN_ABI)
+    void (*poll)(void) = NULL;
+    if (abi && *abi == RAWUSB_PROBE_POLL_ABI)
+        poll = (void (*)(void))module_get_symbol(candidate, "rawprobe_poll");
+    if (abi && (*abi == RAWUSB_PROBE_PIN_ABI || (*abi == RAWUSB_PROBE_POLL_ABI && poll)))
         can_unload = (int (*)(void))module_get_symbol(candidate, "rawprobe_can_unload");
 
     if (!abi || !run || (*abi != RAWUSB_PROBE_ABI && !can_unload))
@@ -1766,6 +1780,7 @@ static int rawusb_reload_probe(const uint8_t *data, unsigned int size)
     rawprobe_module = candidate;
     rawprobe_run_active = run;
     rawprobe_can_unload = can_unload;
+    rawprobe_poll = poll;
     if (previous)
         module_unload(previous);
     return 1;
@@ -2241,6 +2256,7 @@ static unsigned int rawusb_deinit(void)
         module_unload(rawprobe_module);
         rawprobe_module = NULL;
         rawprobe_can_unload = NULL;
+        rawprobe_poll = NULL;
         rawprobe_run_active = rawprobe_measure;
     }
     if (usb_lock_hook_installed)
