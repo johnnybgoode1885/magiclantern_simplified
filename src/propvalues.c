@@ -224,17 +224,53 @@ PROP_HANDLER(PROP_DISPSENSOR_CTRL)
 
 volatile int video_mode_crop = 0;
 volatile int video_mode_fps = 0;
+volatile int video_mode_resolution = 0; // 0 if full hd, 1 if 720p, 2 if 480p
 #ifdef CONFIG_5D4
 volatile int video_mode_fps_x1000 = 0;
+volatile int video_mode_hdr = -1;
+volatile int video_mode_hdr_config = -1;
+volatile int video_mode_hdr_request = -1;
+
+static void hdr_movie_acknowledge(void)
+{
+    int request = video_mode_hdr_request;
+    if (request >= 0 && video_mode_hdr_config == request &&
+        video_mode_hdr == (request & 1) && !video_mode_crop && !video_mode_resolution &&
+        video_mode_fps_x1000 == (request >> 1) * 10)
+        video_mode_hdr_request = -1;
+}
+
+#define PROP_5D4_MOVIE_HDR 0x8002002E
+PROP_HANDLER(PROP_5D4_MOVIE_HDR)
+{
+    if (!buf || len != 12 || buf[0] > 1 ||
+        (buf[1] != 2500 && buf[1] != 2997 && (buf[0] || buf[1])))
+    {
+        video_mode_hdr_config = -2;
+        return;
+    }
+
+    video_mode_hdr_config = (buf[1] << 1) | buf[0];
+    hdr_movie_acknowledge();
+}
 #endif
-volatile int video_mode_resolution = 0; // 0 if full hd, 1 if 720p, 2 if 480p
 PROP_HANDLER(PROP_VIDEO_MODE)
 {
     #ifdef CONFIG_500D
     video_mode_resolution = buf[0];
     video_mode_fps = buf[1];
     #elif defined(CONFIG_DIGIC_678X)
+    #ifdef CONFIG_5D4
+    if (!buf || len != 8 * sizeof(*buf))
+        return;
+
+    /* Canon's FHD HDR mode number occupies the word used for crop on
+     * older cameras. Preserve all other mode values as before. */
+    int hdr = buf[0] == 14;
+    video_mode_crop = hdr ? 0 : buf[0];
+    #else
     video_mode_crop = buf[0];
+    #endif
     video_mode_resolution = buf[1];
     // New cams report more precision for fps, as fps * 100.
     // Old code assumes 2 digits only, e.g. flip_zoom_twostage()
@@ -242,6 +278,8 @@ PROP_HANDLER(PROP_VIDEO_MODE)
     video_mode_fps = (buf[2] + 50) / 100;
     #ifdef CONFIG_5D4
     video_mode_fps_x1000 = buf[2] * 10;
+    video_mode_hdr = hdr;
+    hdr_movie_acknowledge();
     #endif
     #else
     video_mode_crop = buf[0];

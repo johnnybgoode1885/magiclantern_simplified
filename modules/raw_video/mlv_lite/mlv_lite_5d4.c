@@ -67,6 +67,8 @@ extern void raw_5d4_rec_get_stats(uint32_t out[5]);
 extern uint64_t raw_5d4_rec_finish(uint32_t *registered);
 extern void raw_5d4_rec_reset(void);
 extern int raw_lv_is_enabled(void);
+extern volatile int video_mode_hdr;
+extern volatile int video_mode_hdr_request;
 
 static volatile int *raw_video_enabled_ptr;
 #define raw4k_enabled (*raw_video_enabled_ptr)
@@ -1224,7 +1226,8 @@ static uint32_t fhd_runs, fhd_run_frames;
 
 static int movie_is_fhd25(void)
 {
-    return is_movie_mode() && video_mode_resolution == 0 && video_mode_fps == 25;
+    return is_movie_mode() && video_mode_resolution == 0 && video_mode_fps == 25 &&
+           video_mode_hdr == 0 && video_mode_hdr_request < 0;
 }
 
 static void fhd_capture_task(void)
