@@ -12,6 +12,18 @@ ML = ROOT.parents[1]
 SIM_DIR = ML / "modules" / "mcp_usb" / "tests"
 
 
+async def _list_tools(session, cursor):
+    """mcp 1.x takes cursor=, 2.x takes params=PaginatedRequestParams."""
+    if not cursor:
+        return await session.list_tools()
+    try:
+        return await session.list_tools(cursor=cursor)
+    except TypeError:
+        from mcp.types import PaginatedRequestParams
+
+        return await session.list_tools(params=PaginatedRequestParams(cursor=cursor))
+
+
 class SdkClientTests(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls):
@@ -41,13 +53,15 @@ class SdkClientTests(unittest.IsolatedAsyncioTestCase):
         async with stdio as (read, write):
             async with ClientSession(read, write) as session:
                 init = await session.initialize()
-                self.assertIn(init.protocolVersion, {"2025-11-25", "2025-06-18"})
+                # mcp 1.x exposes camelCase fields, 2.x snake_case.
+                version = getattr(init, "protocol_version", None) or getattr(init, "protocolVersion", None)
+                self.assertIn(version, {"2025-11-25", "2025-06-18"})
                 names = set()
                 cursor = None
                 while True:
-                    tools = await session.list_tools(cursor=cursor)
+                    tools = await _list_tools(session, cursor)
                     names.update(t.name for t in tools.tools)
-                    cursor = getattr(tools, "nextCursor", None)
+                    cursor = getattr(tools, "next_cursor", None) or getattr(tools, "nextCursor", None)
                     if not cursor:
                         break
                 self.assertIn("camera_info", names)
