@@ -39,13 +39,14 @@ TOOL_PROFILE = {t["name"]: t["profile"] for t in (_REG["tools"] if isinstance(_R
 
 def arm_local_confirm(name: str) -> None:
     """The body requires 'MCP confirm next' armed by hand for each profile 2+ or overwrite call."""
+    prompt = f"Arm 'MCP confirm next' on the camera for {name}, then press Enter: "
     try:
-        with open("/dev/tty", "r+") as tty:
-            tty.write(f"Arm 'MCP confirm next' on the camera for {name}, then press Enter: ")
-            tty.flush()
+        with open("/dev/tty", "w", encoding="utf-8") as out, open("/dev/tty", encoding="utf-8") as tty:
+            out.write(prompt)
+            out.flush()
             tty.readline()
     except OSError:
-        pass
+        sys.stderr.write(prompt + "(no terminal; continuing)\n")
 
 
 class Session:
