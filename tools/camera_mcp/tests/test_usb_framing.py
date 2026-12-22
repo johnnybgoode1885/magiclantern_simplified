@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import struct
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -162,6 +163,30 @@ class CancelSlotTests(unittest.TestCase):
         tx.call = call
         with self.assertRaises(RuntimeError):
             tx.rpc({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+        self.assertIn(transport.CANCEL, calls)
+        self.assertEqual(calls[-1], transport.ACK, calls)
+
+    def test_abandon_does_not_wait_the_full_fetch_budget(self):
+        tx = UsbTransport.__new__(UsbTransport)
+        tx.req = 5
+        tx.broken = False
+        tx.fetch_wait_s = 0
+        tx.abandon_wait_s = 0.05
+        calls = []
+
+        def call(sub, p2, p3, p4, p5, payload):
+            calls.append(sub)
+            if sub == transport.SUBMIT:
+                return 0x2001, b""
+            if sub == transport.FETCH:
+                return 0x2001, fetch_frame(0)
+            return 0x2001, b""
+
+        tx.call = call
+        started = time.monotonic()
+        with self.assertRaises(RuntimeError):
+            tx.rpc({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+        self.assertLess(time.monotonic() - started, 1.0)
         self.assertIn(transport.CANCEL, calls)
         self.assertEqual(calls[-1], transport.ACK, calls)
 

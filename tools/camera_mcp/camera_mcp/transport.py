@@ -33,6 +33,8 @@ def _validate_hello(hello: dict) -> dict:
 
 # Nine captures can each wait out take_a_pic, and a burst may add its interval.
 FETCH_WAIT_S = 900.0
+# After CANCEL, wait only briefly for the slot to settle, then ACK.
+ABANDON_WAIT_S = 5.0
 
 
 def _abandon_fetch(tx, rid: int) -> None:
@@ -41,7 +43,7 @@ def _abandon_fetch(tx, rid: int) -> None:
         tx.call(CANCEL, rid, 0, 0, 0, b"")
     except Exception:
         pass
-    deadline = time.monotonic() + FETCH_WAIT_S
+    deadline = time.monotonic() + float(getattr(tx, "abandon_wait_s", ABANDON_WAIT_S))
     while time.monotonic() < deadline:
         try:
             rc, frame = tx.call(FETCH, rid, 0, 16384, 0, b"")

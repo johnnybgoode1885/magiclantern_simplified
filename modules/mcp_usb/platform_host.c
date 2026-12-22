@@ -162,6 +162,7 @@ int plat_shutter_lines(int sw1, int sw2, int hold_ms)
 int plat_lens_focal_mm(int *mm) { if (!mm) return -1; *mm = 50; return 0; }
 int plat_lens_focus_cm(int *cm) { if (!cm) return -1; *cm = 150; return 0; }
 int mcp_host_no_shutter_count;
+int mcp_host_corrupt_publish;
 int plat_shutter_count(int *count)
 {
     if (!count) return -1;
@@ -321,7 +322,8 @@ int plat_fs_list(const char *native, int index, char *name, int ncap, int *is_di
     int n = plat_fs_list_page(native, index, 1, name, ncap, &di, &sz, &mt, &more, &walked);
     (void)more;
     if (n < 0) return -1;
-    if (n == 0 && walked > 0) return -1;
+    /* An overlong name at this index must not return the next entry. */
+    if (walked != 1 || n != 1) return n == 0 && walked == 0 ? 0 : -1;
     if (n == 0) return 0;
     if (is_dir) *is_dir = di;
     if (size) *size = sz;
