@@ -254,7 +254,7 @@ int plat_fs_stat(const char *native, int *is_dir, uint32_t *size, uint32_t *mtim
 int plat_fs_list_page(const char *native, int start, int limit,
                       char *names, int ncap,
                       int *is_dir, uint32_t *size, uint32_t *mtime,
-                      int *has_more)
+                      int *has_more, int *walked)
 {
     int i, seen = 0, filled = 0;
     fake_file *dir;
@@ -262,6 +262,7 @@ int plat_fs_list_page(const char *native, int start, int limit,
     const char *path;
     char vol[4];
     if (has_more) *has_more = 0;
+    if (walked) *walked = 0;
     if (start < 0 || limit < 1 || !names || ncap < 2) return -1;
     ensure_seed();
     dir = find_file(native);
@@ -295,7 +296,10 @@ int plat_fs_list_page(const char *native, int start, int limit,
             if (has_more) *has_more = 1;
             break;
         }
-        if ((int)strlen(rest) >= ncap) return -1;
+        if ((int)strlen(rest) >= ncap) {
+            seen++;
+            continue;
+        }
         slot = names + filled * ncap;
         strncpy(slot, rest, (size_t)ncap - 1);
         slot[ncap - 1] = 0;
@@ -305,6 +309,7 @@ int plat_fs_list_page(const char *native, int start, int limit,
         filled++;
         seen++;
     }
+    if (walked) *walked = seen > start ? seen - start : 0;
     return filled;
 }
 
@@ -312,10 +317,11 @@ int plat_fs_list(const char *native, int index, char *name, int ncap, int *is_di
 {
     int di = 0;
     uint32_t sz = 0, mt = 0;
-    int more = 0;
-    int n = plat_fs_list_page(native, index, 1, name, ncap, &di, &sz, &mt, &more);
+    int more = 0, walked = 0;
+    int n = plat_fs_list_page(native, index, 1, name, ncap, &di, &sz, &mt, &more, &walked);
     (void)more;
     if (n < 0) return -1;
+    if (n == 0 && walked > 0) return -1;
     if (n == 0) return 0;
     if (is_dir) *is_dir = di;
     if (size) *size = sz;
@@ -944,4 +950,24 @@ const char *plat_unavailable_reason(const char *tool)
 }
 
 void plat_host_reset_fs(void) { seeded = 0; ensure_seed(); }
+
+/* Test hook: store a child name longer than the list buffer, without the create truncation. */
+int plat_host_plant_name(const char *native)
+{
+    fake_file *f;
+    ensure_seed();
+    if (!native || find_file(native)) return -1;
+    f = alloc_file();
+    if (!f) return -1;
+    memset(f, 0, sizeof(*f));
+    f->used = 1;
+    f->volume[0] = native[0] == 'A' ? 'c' : 's';
+    f->volume[1] = native[0] == 'A' ? 'f' : 'd';
+    strncpy(f->path, native + 2, sizeof(f->path) - 1);
+    f->size = 1;
+    f->data[0] = 'X';
+    f->mtime = (uint32_t)plat_now_ms();
+    media_gen++;
+    return 0;
+}
 #endif

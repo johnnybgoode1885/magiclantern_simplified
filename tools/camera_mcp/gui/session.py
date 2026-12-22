@@ -130,11 +130,16 @@ class CameraSession:
             while offset < size:
                 want = min(4096, size - offset)
                 piece = self.tx.bulk_read(handle, offset, want)
+                if len(piece) < want and offset + len(piece) < size:
+                    raise RuntimeError("short bulk read")
                 if not piece:
-                    break
+                    raise RuntimeError("short bulk read")
                 chunks.append(piece)
                 offset += len(piece)
-            return b"".join(chunks)
+            data = b"".join(chunks)
+            if len(data) != size:
+                raise RuntimeError("short bulk read")
+            return data
 
     def fetch_preview_bytes(self) -> tuple[bytes, dict[str, Any]]:
         """Pull one LV frame and return raw bytes plus metadata."""

@@ -31,6 +31,41 @@ def _validate_hello(hello: dict) -> dict:
     return hello
 
 
+# Nine captures can each wait out take_a_pic, and a burst may add its interval.
+FETCH_WAIT_S = 900.0
+
+
+def _abandon_fetch(tx, rid: int) -> None:
+    """Cancel a timed-out request and free the camera slot."""
+    try:
+        tx.call(CANCEL, rid, 0, 0, 0, b"")
+    except Exception:
+        pass
+    deadline = time.monotonic() + FETCH_WAIT_S
+    while time.monotonic() < deadline:
+        try:
+            rc, frame = tx.call(FETCH, rid, 0, 16384, 0, b"")
+        except Exception:
+            break
+        if rc == 0x2019:
+            time.sleep(0.02)
+            continue
+        if rc != 0x2001:
+            break
+        try:
+            state, _total, _plen, _payload = _parse_fetch(frame, 0)
+        except Exception:
+            break
+        if state == 0:
+            time.sleep(0.02)
+            continue
+        break
+    try:
+        tx.call(ACK, rid, 0, 0, 0, b"")
+    except Exception:
+        pass
+
+
 def _parse_fetch(frame: bytes, offset: int) -> tuple[int, int, int, bytes]:
     if len(frame) < 24 or frame[:4] != b"MLMP":
         raise RuntimeError("FETCH frame magic mismatch")
@@ -137,18 +172,16 @@ class SimTransport:
             raise RuntimeError(f"SUBMIT failed {rc:#x}")
         assembled = b""
         offset = 0
-        pending = 0
-        while pending < 3000:
+        deadline = time.monotonic() + float(getattr(self, "fetch_wait_s", FETCH_WAIT_S))
+        while time.monotonic() < deadline:
             rc, frame = self.call(FETCH, rid, offset, 16384, 0, b"")
             if rc == 0x2019:
-                pending += 1
                 time.sleep(0.02)
                 continue
             if rc != 0x2001:
                 raise RuntimeError("FETCH failed")
             state, total_len, plen, payload = _parse_fetch(frame, offset)
             if state == 0:
-                pending += 1
                 check = getattr(self, "cancel_check", None)
                 if check and check():
                     self.call(CANCEL, rid, 0, 0, 0, b"")
@@ -174,6 +207,7 @@ class SimTransport:
             if offset >= total_len:
                 break
         else:
+            _abandon_fetch(self, rid)
             raise RuntimeError("FETCH pending timeout")
         rc = 0x2019
         busy = 0
@@ -563,18 +597,16 @@ class UsbTransport:
             raise RuntimeError(f"SUBMIT failed {rc:#x}")
         assembled = b""
         offset = 0
-        pending = 0
-        while pending < 3000:
+        deadline = time.monotonic() + float(getattr(self, "fetch_wait_s", FETCH_WAIT_S))
+        while time.monotonic() < deadline:
             rc, frame = self.call(FETCH, rid, offset, 16384, 0, b"")
             if rc == 0x2019:
-                pending += 1
                 time.sleep(0.02)
                 continue
             if rc != self.OK:
                 raise RuntimeError("FETCH failed")
             state, total_len, plen, payload = _parse_fetch(frame, offset)
             if state == 0:
-                pending += 1
                 check = getattr(self, "cancel_check", None)
                 if check and check():
                     self.call(CANCEL, rid, 0, 0, 0, b"")
@@ -632,6 +664,7 @@ class UsbTransport:
             if offset >= total_len:
                 break
         else:
+            _abandon_fetch(self, rid)
             raise RuntimeError("FETCH pending timeout")
         rc = 0x2019
         busy = 0
