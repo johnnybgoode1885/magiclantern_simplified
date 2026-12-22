@@ -79,13 +79,14 @@ static void bracket_stop(mcp_err *err, const char *files, int shot, int n, const
 int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
 {
     if (strcmp(name, "photo_capture") == 0) {
-        int af = 1;
+        /* Default off: this port's AF-lock capture path is not validated. */
+        int af = 0;
         char dest[12];
         char file[80];
         char job[MCP_ID_MAX];
         uint32_t timeout_ms = 0;
         int have_timeout;
-        if (json_get_bool(args, "autofocus", &af, 0, 1, err) < 0) return -1;
+        if (json_get_bool(args, "autofocus", &af, 0, 0, err) < 0) return -1;
         if (json_get_str(args, "destination", dest, sizeof(dest), 0, err) < 0) return -1;
         have_timeout = json_get_u32(args, "timeout_ms", &timeout_ms, 0, err);
         if (have_timeout < 0) return -1;
@@ -312,6 +313,7 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
             {
                 const char *state = "succeeded";
                 if (confirmed >= 0 && confirmed < count) state = "partial";
+                else if (confirmed < 0 && !(free_ok || (rem_delta >= count))) state = "unconfirmed";
                 if (mcp_job_create(state, files, job) < 0) job[0] = 0;
                 mcp_write_ok_prefix(r);
                 mcp_puts(r, "{\"job_id\":");
@@ -524,6 +526,7 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
         {
             const char *state = "succeeded";
             if (confirmed >= 0 && confirmed < shot) state = "partial";
+            else if (confirmed < 0 && !(free_ok || (rem_delta >= shot))) state = "unconfirmed";
             if (mcp_job_create(state, files, job) < 0) job[0] = 0;
             mcp_bump_revision();
             mcp_write_ok_prefix(r);
@@ -959,8 +962,10 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
         near = strcmp(dir, "near") == 0;
         {
             int shutter_before = 0, shutter_after = 0, have_before = 0, have_after = 0, confirmed = -1;
+            int rem_before = 0, rem_after = 0;
             const char *state = "succeeded";
             have_before = shot_count(&shutter_before);
+            if (plat_remaining_shots(&rem_before) < 0) rem_before = -1;
             mcp_capture_busy = 1;
             if (af_first) {
                 int af_ok = 0, waited = 0, applied = 0;
@@ -1008,6 +1013,11 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
             if (have_before && have_after && shutter_after >= shutter_before)
                 confirmed = shutter_after - shutter_before;
             if (confirmed >= 0 && confirmed < shot) state = "partial";
+            else if (confirmed < 0) {
+                int card = rem_before >= 0 && plat_remaining_shots(&rem_after) == 0 &&
+                           rem_before - rem_after >= shot;
+                if (!card) state = "unconfirmed";
+            }
             mcp_bump_revision();
             mcp_write_ok_prefix(r);
             mcp_puts(r, "{\"state\":");

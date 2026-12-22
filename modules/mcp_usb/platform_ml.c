@@ -526,7 +526,9 @@ int plat_fs_probe(const char *native, int *isdir, uint32_t *size)
 int plat_fs_copy(const char *src, const char *dst)
 {
     uint32_t sz = 0;
-    int srcsz = file_size32(src, &sz);
+    int srcsz;
+    if (src && is_dir(src)) return -1;
+    srcsz = file_size32(src, &sz);
     if (srcsz == -2) return -2;
     if (srcsz == 0 && sz == 0) {
         if (plat_fs_exists(dst)) return -1;
@@ -1327,16 +1329,27 @@ int plat_powersave(int prohibit)
     else powersave_permit();
     return 0;
 }
+/* raw_info is stale until raw_update_params() succeeds. Copying frame_size
+ * bytes from an old pointer can run past the current mapping. */
+static int raw_mapped(void)
+{
+    if (!lv || !raw_lv_is_enabled()) return 0;
+    if (!raw_update_params()) return 0;
+    if (!raw_info.buffer || raw_info.frame_size <= 0) return 0;
+    if (raw_info.width < 1 || raw_info.width > 8192 || raw_info.height < 1 || raw_info.height > 8192) return 0;
+    if (raw_info.pitch < 1) return 0;
+    if ((uint64_t)raw_info.pitch * (uint64_t)raw_info.height > (uint64_t)raw_info.frame_size) return 0;
+    return 1;
+}
 int plat_raw_frame_size(void)
 {
-    return raw_info.buffer ? raw_info.frame_size : 0;
+    return raw_mapped() ? raw_info.frame_size : 0;
 }
 int plat_playback_active(void) { return is_play_or_qr_mode(); }
 int plat_raw_copy(uint8_t *buf, int cap, int *len, int *w, int *h, int *pitch, int *bpp, int *truncated)
 {
     int n;
-    if (!buf || cap < 1 || !raw_info.buffer || raw_info.frame_size <= 0) return -1;
-    if (raw_info.width < 1 || raw_info.width > 8192 || raw_info.height < 1 || raw_info.height > 8192) return -1;
+    if (!buf || cap < 1 || !raw_mapped()) return -1;
     n = raw_info.frame_size;
     *truncated = 0;
     if (n > cap) {

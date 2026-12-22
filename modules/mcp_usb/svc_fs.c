@@ -781,7 +781,7 @@ static int files_match(const char *a, const char *b)
     uint32_t cap = 0, half;
     int same = 1;
     if (plat_fs_stat(a, &da, &sa, &ma, &aa) < 0 || plat_fs_stat(b, &db, &sb, &mb, &ab) < 0) return 0;
-    if (sa != sb) return 0;
+    if (da || db || sa != sb) return 0;
     buf = io_buf(local, sizeof(local), &cap);
     half = cap / 2;
     ba = buf;
@@ -1879,6 +1879,13 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
             if (have_free_before && have_free_after &&
                 free_after + final_size == free_before + prior_size + staged_size) free_ok = 1;
         }
+        /* Append and patch publish a combined file; the staged digest covers only the new bytes. */
+        if ((strcmp(h->mode, "create") == 0 || strcmp(h->mode, "replace") == 0) &&
+            (!file_hex[0] || strcmp(file_hex, hex) != 0)) {
+            mcp_bump_revision();
+            mcp_err_set(err, "CHECKSUM_MISMATCH", "published file digest does not match the staged payload", 0, "unknown");
+            return -1;
+        }
         mcp_bump_revision();
         if (mcp_job_create("succeeded", hex, job) < 0) job[0] = 0;
         mcp_write_ok_prefix(r);
@@ -2147,7 +2154,10 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
             uint64_t free_before = 0, free_after = 0, total = 0;
             int writable = 0, have_before, have_after, free_ok = 0;
             if (stat_or_err(sn, &is_dir, &size, &mt, &at, err) < 0) return -1;
-            if (is_dir) size = 0;
+            if (is_dir) {
+                mcp_err_set(err, "INVALID_ARGUMENT", "fs_copy copies a file, not a directory", 0, "not_applied");
+                return -1;
+            }
             have_before = plat_fs_space(dv, &free_before, &total, &writable, &gen) == 0;
             if (plat_fs_copy(sn, dn) < 0) {
                 mcp_err_set(err, "IO_ERROR", "copy failed", 0, "unknown");
@@ -2214,6 +2224,10 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         uint32_t replaced = 0;
         int dst_dir = 0;
         if (stat_or_err(sn, &src_dir, &move_size, &move_mt, &move_at, err) < 0) return -1;
+        if (src_dir && !same_volume) {
+            mcp_err_set(err, "INVALID_ARGUMENT", "cross-volume move copies a file, not a directory", 0, "not_applied");
+            return -1;
+        }
         if (src_dir) move_size = 0;
         if (overwrite && plat_fs_exists(dn)) {
             if (stat_or_err(dn, &dst_dir, &replaced, &move_mt, &move_at, err) < 0) return -1;
