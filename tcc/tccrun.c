@@ -133,11 +133,9 @@ LIBTCCAPI int tcc_run(TCCState *s1, int argc, char **argv)
 static int section_align(Section *s)
 {
     unsigned int align = s->sh_addralign;
-    if (align < 16)
-        return 16;
     if ((align & (align - 1)) || align > 4096)
         return -1;
-    return align;
+    return align < 16 ? 16 : align;
 }
 
 /* relocate code. Return -1 on error, required size if ptr is NULL,
@@ -192,10 +190,16 @@ static int tcc_relocate_ex(TCCState *s1, void *ptr)
         align = section_align(s);
         length = s->data_offset;
         offset = (offset + align - 1) & ~(unsigned long)(align - 1);
+        /* The size pass returns a signed int. Check before adding the
+         * payload so a wrapped length cannot shrink the allocation. */
+        if (offset > 0x7fffffffu || length > 0x7fffffffu - offset)
+            return -1;
         s->sh_addr = mem ? base + offset : 0;
         offset = (offset + length + 15) & ~15;
     }
     /* base - mem < max_align, so the sections end before mem + offset */
+    if (offset > 0x7fffffffu - max_align)
+        return -1;
     offset += max_align;
 
     /* relocate symbols */

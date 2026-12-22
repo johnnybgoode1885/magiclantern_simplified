@@ -126,8 +126,43 @@ static int alignment_test(void)
     return 0;
 }
 
+static int test_section_alignment(void)
+{
+    static unsigned char arena[512] __attribute__((aligned(64)));
+    Section data = {.sh_flags=SHF_ALLOC, .sh_addralign=32,
+                    .data=(void *)words, .data_offset=sizeof words};
+    Section bss = {.sh_flags=SHF_ALLOC, .sh_addralign=64,
+                   .sh_type=SHT_NOBITS, .data_offset=7};
+    Section *mixed[] = {NULL, &data, &bss};
+    state = (TCCState){.sections=mixed, .nb_sections=3};
+    words[0] = 0x12345678;
+    int size = tcc_relocate_ex(&state, NULL);
+    CHECK(size > 0 && size < sizeof arena - 64);
+    for (unsigned skew=1; skew<=64; skew++) {
+        unsigned char *base = arena + skew;
+        memset(arena, 0xa5, sizeof arena);
+        CHECK(tcc_relocate_ex(&state, base) == 0);
+        CHECK(data.sh_addr >= (addr_t)base && !(data.sh_addr & 31));
+        CHECK(bss.sh_addr >= data.sh_addr + sizeof words && !(bss.sh_addr & 63));
+        CHECK(*(unsigned *)data.sh_addr == words[0]);
+        CHECK(((unsigned char *)bss.sh_addr)[6] == 0);
+        CHECK(state.runtime_plt_and_got >= (char *)bss.sh_addr + 7);
+        CHECK(state.runtime_plt_and_got <= (char *)base + size);
+        CHECK(base[-1] == 0xa5 && base[size] == 0xa5);
+    }
+    bss.sh_addralign = 3;
+    CHECK(tcc_relocate_ex(&state, NULL) == -1);
+    bss.sh_addralign = 64;
+    bss.data_offset = 0x7fffffff;
+    CHECK(tcc_relocate_ex(&state, NULL) == -1);
+    bss.data_offset = 0x7fffffb0; /* payload fits, alignment slack does not */
+    CHECK(tcc_relocate_ex(&state, NULL) == -1);
+    return 0;
+}
+
 static int test(void)
 {
+    { int e=test_section_alignment(); if(e) return e; }
     { int e=alignment_test(); if(e) return e; }
     CHECK(allocation_test(-1,1,0)==-1 && !allocations && !module_code);
     CHECK(allocation_test(64,0,0)==-1 && queries==1 && !links && !module_code);
