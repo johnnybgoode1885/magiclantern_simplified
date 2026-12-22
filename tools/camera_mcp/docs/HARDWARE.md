@@ -51,6 +51,13 @@ python3 tools/camera_mcp/gate_runner.py --backend usb --path BUS:ADDR --gates H1
 python3 tools/camera_mcp/gate_runner.py --backend usb --path BUS:ADDR --gates H15 --soak-seconds 3600 --json /tmp/mcp-soak.json
 ```
 
+`--movie-format VALUE` changes only `movie_format` (control profile), reads it
+back and restores the original. Set the movie switch and start Live View first.
+
+```sh
+python3 tools/camera_mcp/gate_runner.py --backend usb --path BUS:ADDR --movie-format fhd-25-all-i --json /tmp/mcp-movie.json
+```
+
 ## Gate definitions (normative)
 
 Copied from the design for operator convenience:
