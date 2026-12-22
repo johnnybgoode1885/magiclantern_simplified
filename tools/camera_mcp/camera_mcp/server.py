@@ -33,6 +33,11 @@ def _no_dupes(pairs):
     return out
 
 
+def _is_request_id(value) -> bool:
+    """JSON-RPC ids are strings or numbers; anything else cannot key the cancel sets."""
+    return isinstance(value, (str, int, float)) and not isinstance(value, bool)
+
+
 def load_schemas() -> list[dict]:
     path = Path(__file__).resolve().parents[1] / "protocol" / "tools.schema.json"
     return json.loads(path.read_text(encoding="utf-8"))["tools"]
@@ -52,6 +57,9 @@ class Server:
         self.issued: dict[str, dict] = {}
         self.uploads: dict[str, dict] = {}
         self.inflight: dict[int, int] = {}
+        # Request ids read from stdin but not finished yet, so a cancel can still reach them.
+        self.queued: set = set()
+        self._cancel_lock = threading.Lock()
         if backend == "usb":
             self.tx = UsbTransport(serial=device, path=path)
         else:
@@ -768,9 +776,15 @@ class Server:
                     if isinstance(params, dict):
                         req = params.get("requestId")
                         # Ignore late cancels: a finished id must not poison the next call.
-                        if req is not None and req in self.inflight:
-                            self.cancel_ids.add(req)
+                        # A queued call is still cancellable; an unhashable id is not an id.
+                        if _is_request_id(req):
+                            with self._cancel_lock:
+                                if req in self.inflight or req in self.queued:
+                                    self.cancel_ids.add(req)
                     continue
+                if isinstance(msg, dict) and _is_request_id(msg.get("id")):
+                    with self._cancel_lock:
+                        self.queued.add(msg["id"])
                 self.inbox.put(("msg", msg))
             self.inbox.put(("eof", None))
 
@@ -794,6 +808,12 @@ class Server:
                 mid = msg.get("id") if isinstance(msg, dict) else None
                 print(str(exc), file=sys.stderr)
                 self._error(mid, -32603, "internal error")
+            finally:
+                mid = msg.get("id") if isinstance(msg, dict) else None
+                if _is_request_id(mid):
+                    with self._cancel_lock:
+                        self.queued.discard(mid)
+                        self.cancel_ids.discard(mid)
 
 
 def _serve_tcp(server: "Server", host: str, port: int) -> None:
