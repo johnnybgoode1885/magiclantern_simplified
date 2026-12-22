@@ -2118,6 +2118,15 @@ static void raw4k_task(void)
             while (task_running && RECORDING_H264)
                 msleep(100);
         }
+        /* A grant that arrived after its request timed out belongs to no
+         * take and was never a DMA target. Return it as soon as it shows
+         * up, between takes: until then Canon is 52 MB short, and 1080p
+         * standby and every later SRM grab stay blocked on srm_late. */
+        if (srm_late >= 0 && !ml_rec_request && srm_slot[srm_late][0] != SRM_EMPTY)
+        {
+            srm_release(srm_late);
+            srm_late = -1;
+        }
         lj_standby_poll();
         if (browse_request) browse_poll();
         if (review_mode || review_drawn) review_poll();
