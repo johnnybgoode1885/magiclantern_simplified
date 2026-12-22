@@ -1732,6 +1732,15 @@ static void test_nonce_kept(void)
         if (!strstr(json, "\"structuredContent\"") || strstr(json, "BUSY")) break;
     }
     expect(i == 2 * MCP_NONCE, "a lease keeps accepting mutations past the cache size");
+    {
+        int kept = 0, stale = 0, j;
+        for (j = 0; j < MCP_NONCE; j++) {
+            if (!mcp_nonces[j].used || strncmp(mcp_nonces[j].op_id, "nl", 2) != 0) continue;
+            if (atoi(mcp_nonces[j].op_id + 2) >= MCP_NONCE) kept++;
+            else stale++;
+        }
+        expect(kept == MCP_NONCE && stale == 0, "the cache keeps exactly the newest op_ids");
+    }
     for (i = 0; i < 1001; i++) plat_now_ms();
     plat_fs_remove("B:/NNEW");
     plat_fs_remove("B:/NKEEP");
