@@ -69,7 +69,7 @@ static void run(unsigned start,unsigned delay,int immediate) {
     lj_ring_end=start+52000;
     clock_us=lj_ring_end+delay;
     lj_cap_run=ml_rec_request=1;
-    lj_capture_task();
+    lj_capture_task(NULL);
     assert(!lj_cap_alive && lj_captured==2 && notes==2 && lj_first_ring==immediate);
     assert(lj_kick_t==lj_tick[1] && lj_source[0] && lj_source[1]);
     assert(lj_tick[1]-lj_tick[0]==(immediate ? 26000+delay : 40000));
@@ -93,7 +93,7 @@ int main(void) {
     offer(0,0,0,0,0,0);run(0,1,0);
     fail=1;run(0,1,0);fail=0;
     lj_reused=0;offer(1,0,0,0,0,0);assert(!lj_offer_ring);run(0,1,0);
-    RECORDING_H264=1;lj_cap_run=1;kicks=0;lj_capture_task();
+    RECORDING_H264=1;lj_cap_run=1;kicks=0;lj_capture_task(NULL);
     assert(!kicks && !ml_rec_request && lj_canon_conflict);
     printf("First ring slot, next slot, invalidation and timestamp wrap passed (10000 schedules)\n");
 }
