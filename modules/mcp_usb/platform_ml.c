@@ -186,17 +186,17 @@ int plat_lens_focus_cm(int *cm)
     *cm = (int)lens_info.focus_dist;
     return 0;
 }
+/* On the 5D4, PROP_SHUTTER_COUNTER does not advance after a shot and its
+ * second word is below the first, so neither is a live actuation count. */
 int plat_shutter_count(int *count)
 {
-    if (!count) return -1;
-    *count = shutter_count;
-    return 0;
+    (void)count;
+    return -1;
 }
 int plat_shutter_count_lv(int *count)
 {
-    if (!count) return -1;
-    *count = shutter_count_plus_lv_actuations;
-    return 0;
+    (void)count;
+    return -1;
 }
 int plat_remaining_shots(int *count)
 {
@@ -564,7 +564,9 @@ int plat_setting_desc(int i, char *key, int kcap, char *group, int gcap, char *t
         "string", "integer", "integer",
         "string", "string", "string", "integer", "string", "string"
     };
-    static const int wr[] = {1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1};
+    /* PROP_AE and PROP_DRIVE are not in the 5D4 prop_write_allow list, so
+     * exposure_compensation and drive are read-only here. */
+    static const int wr[] = {1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1};
     if (i < 0 || i >= 22) return -1;
     strncpy(key, keys[i], (size_t)kcap - 1);
     strncpy(group, groups[i], (size_t)gcap - 1);
@@ -859,23 +861,10 @@ int plat_setting_set(const char *key, const char *value)
         if (v < 16 || v > FASTEST_SHUTTER_SPEED_RAW) return -1;
         return lens_set_rawshutter(v) ? 0 : -1;
     }
-    if (strcmp(key, "exposure_compensation") == 0) {
-        if (v < -40 || v > 40 || round_expo_comp(v) != v) return -1;
-        return lens_set_ae(v) ? 0 : -1;
-    }
     if (strcmp(key, "wb_kelvin") == 0) {
         if (v < 1500 || v > 15000) return -1;
         lens_set_kelvin(v);
         return (int)lens_info.kelvin == v ? 0 : -1;
-    }
-    if (strcmp(key, "drive") == 0) {
-        int waited = 0;
-        lens_set_drivemode(v);
-        while (drive_mode != v && waited < 500) {
-            msleep(20);
-            waited += 20;
-        }
-        return drive_mode == v ? 0 : -1;
     }
     if (strcmp(key, "wb_mode") == 0) {
         int mode = wb_code(value);
@@ -1070,6 +1059,9 @@ static int dcim_numbered_file(int number, const char *const *exts, char *out, in
     return 0;
 }
 
+static char capture_diag[128];
+const char *plat_capture_diag(void) { return capture_diag; }
+
 int plat_photo_capture(int autofocus, char *file_out, int fcap)
 {
     struct card_info *card = get_shooting_card();
@@ -1077,17 +1069,50 @@ int plat_photo_capture(int autofocus, char *file_out, int fcap)
     int waited = 0;
     int rc;
     static const char *exts[] = { ".CR2", ".CR3", ".JPG", ".JPEG", 0 };
+    capture_diag[0] = 0;
     if (file_out && fcap > 0) file_out[0] = 0;
     rc = take_a_pic(autofocus);
-    if (rc) return -1;
+    if (rc) {
+        snprintf(capture_diag, sizeof(capture_diag), "shutter refused: take_a_pic returned %d", rc);
+        return -1;
+    }
     while (card && before >= 0 && card->file_number == before && waited < 5000) {
         msleep(50);
         waited += 50;
     }
-    /* Only bind a DCIM path when the file counter advanced for this shot. */
-    if (file_out && fcap > 24 && card && before >= 0 && card->file_number > before &&
-        dcim_logical_file("IMG_", card->file_number, exts, file_out, fcap) < 0)
-        (void)dcim_numbered_file(card->file_number, exts, file_out, fcap);
+    if (!card || before < 0 || card->file_number <= before) {
+        snprintf(capture_diag, sizeof(capture_diag), "file counter did not advance: card %s, before %d, after %d",
+                 card && card->drive_letter ? card->drive_letter : "?", before, card ? card->file_number : -1);
+        return 0;
+    }
+    if (!file_out || fcap <= 24) return 0;
+    /* Only bind a DCIM path when the file counter advanced for this shot. Canon
+     * advances the counter before the file is written, so wait for the file to
+     * appear and for its size to stop changing. */
+    {
+        int number = card->file_number;
+        uint32_t last = 0;
+        int found = 0;
+        waited = 0;
+        while (waited <= 10000) {
+            if (dcim_logical_file("IMG_", number, exts, file_out, fcap) == 0 ||
+                dcim_numbered_file(number, exts, file_out, fcap) == 0) {
+                char native[128];
+                uint32_t size = 0;
+                found = 1;
+                snprintf(native, sizeof(native), "%s:%s", card->drive_letter, file_out);
+                if (file_size32(native, &size) == 0 && size > 0 && size == last) return 0;
+                last = size;
+            }
+            msleep(250);
+            waited += 250;
+        }
+        if (found)
+            snprintf(capture_diag, sizeof(capture_diag), "file %s size did not settle", file_out);
+        else
+            snprintf(capture_diag, sizeof(capture_diag), "no file numbered %04d in %s", number % 10000, get_dcim_dir());
+        file_out[0] = 0;
+    }
     return 0;
 }
 
@@ -1163,13 +1188,26 @@ int plat_video_stop(void)
     }
     return 0;
 }
+/* Mirrors imac_preview() in src/vram.c: the 5D4 port maps completed Imac
+ * frames only in movie-mode Live View at 25 fps with nothing drawn over it. */
+const char *plat_lv_unmapped_reason(void)
+{
+    if (lv_paused) return "Live View is paused";
+    if (!lv) return "Live View is off";
+    if (!is_movie_mode()) return "Live View frames are only mapped in movie mode on this port";
+    if (video_mode_fps != 25) return "Live View frames are only mapped at 25 fps on this port";
+    if (RECORDING) return "Live View frames are not mapped while recording";
+    if (ext_monitor_hdmi) return "Live View frames are not mapped with an external monitor";
+    if (gui_state != 0 || gui_menu_shown()) return "Live View frames are not mapped while a menu is open";
+    return NULL;
+}
 int plat_lv_enable(void)
 {
     int waited = 0;
     if (get_halfshutter_pressed()) return -1;
     force_liveview();
     /* Frames are mapped some time after the LV flag rises. */
-    while (waited < 3000 && (!lv || plat_lv_geometry(0, 0, 0, 0, 0) < 0)) {
+    while (waited < 3000 && (!lv || (!plat_lv_unmapped_reason() && plat_lv_geometry(0, 0, 0, 0, 0) < 0))) {
         msleep(50);
         waited += 50;
     }
@@ -1443,6 +1481,8 @@ const char *plat_unavailable_reason(const char *tool)
     if (common) return common;
     if (strcmp(tool, "ml_update_verify") == 0)
         return "update verify requires a validated package format";
+    if (strcmp(tool, "photo_bracket") == 0)
+        return "exposure compensation has no validated Canon setter on this port";
     return NULL;
 }
 #endif

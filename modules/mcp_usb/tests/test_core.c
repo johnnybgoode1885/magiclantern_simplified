@@ -1401,6 +1401,17 @@ static void test_burst_partial(void)
     expect(strstr(json, "\"not_attempted\":0") != NULL, "no later burst shot is attempted");
     expect(strstr(json, "/DCIM/IMG_") != NULL, "the saved burst path is reported");
     expect(mcp_capture_busy == 0, "burst clears the capture lock");
+    mcp_host_failpoint = 8;
+    mcp_host_fail_skip = 0;
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":499,\"method\":\"tools/call\",\"params\":{\"name\":\"photo_capture\",\"arguments\":{\"autofocus\":false},\"_mcp\":{\"op_id\":\"capdiag\"}}}", json, sizeof(json));
+    expect(strstr(json, "OUTCOME_UNKNOWN") != NULL && strstr(json, "\"diag\":\"shutter refused: test failpoint\"") != NULL,
+           "an unidentified capture reports which step failed");
+    mcp_host_no_shutter_count = 1;
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":498,\"method\":\"tools/call\",\"params\":{\"name\":\"photo_capture\",\"arguments\":{\"autofocus\":false},\"_mcp\":{\"op_id\":\"capnocount\"}}}", json, sizeof(json));
+    mcp_host_no_shutter_count = 0;
+    expect(strstr(json, "\"state\":\"succeeded\"") != NULL && strstr(json, "\"shutter_before\":null") != NULL &&
+           strstr(json, "shutter counter is not observed; the new file") != NULL,
+           "without a shutter counter the new file and card evidence confirm the capture");
     mcp_host_failpoint = 0;
     mcp_host_fail_skip = 0;
     {
@@ -1752,9 +1763,11 @@ static void test_stream_timeout(void)
     expect(strstr(json, "\"timeout\":true") != NULL, "a short stream timeout expires inside the frame interval");
     expect(strstr(json, "\"waited_ms\":50") != NULL, "the short stream timeout reports the wait");
     expect(strstr(json, "\"frame\":null") != NULL, "an expired stream timeout has no new frame");
+    mcp_host_delay_short = 5;
     snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":501,\"method\":\"tools/call\",\"params\":{\"name\":\"liveview_stream_next\",\"arguments\":{\"stream_id\":\"%s\",\"timeout_ms\":500}}}", id);
     rpc(req, json, sizeof(json));
-    expect(strstr(json, "\"timeout\":false") != NULL, "waiting out the frame interval yields a frame");
+    mcp_host_delay_short = 0;
+    expect(strstr(json, "\"timeout\":false") != NULL, "waiting out the frame interval yields a frame even if the sleep runs short");
     expect(strstr(json, "\"waited_ms\":") != NULL && strstr(json, "\"waited_ms\":0") == NULL, "the successful wait reports a non-zero wait");
     expect(strstr(json, "\"format\":\"yuv\"") != NULL, "the waited preview is copied");
     plat_lv_enable();

@@ -513,7 +513,14 @@ def gate_h06(s: Session, volume: str) -> Gate:
     if not g.check("photo_capture", ok and (body or {}).get("state") == "succeeded", body or err):
         return g
     g.check("finalized", body.get("finalized") is True, body)
-    g.check("shutter count advanced by one", body.get("shutter_after") == (body.get("shutter_before") or 0) + 1, body)
+    if body.get("shutter_before") is None and body.get("shutter_after") is None:
+        g.notes.append(f"shutter counter not observed: {body.get('reason')}")
+        free_drop = int(body.get("free_before") or 0) - int(body.get("free_after") or 0)
+        g.check("card space or remaining shots fell",
+                free_drop >= int(body.get("bytes") or 1)
+                or (body.get("remaining_after") or 0) < (body.get("remaining_before") or 0), body)
+    else:
+        g.check("shutter count advanced by one", body.get("shutter_after") == (body.get("shutter_before") or 0) + 1, body)
     files = capture_files(body)
     g.check("file reported", bool(files), body)
     for f in files:
@@ -579,6 +586,9 @@ def gate_h08(s: Session, frames: int) -> Gate:
                     or time.monotonic() > deadline:
                 break
             time.sleep(0.2)
+        if not ok and code(err) == "NOT_AVAILABLE_IN_STATE" and "only mapped" in (err or {}).get("message", ""):
+            g.block(f"YUV snapshot: {err['message']}; set movie mode at 25 fps on the body")
+            return g
         if not g.check("yuv snapshot", ok and (fr or {}).get("object_id"), fr or err):
             return g
         g.check("snapshot is yuv422 with pitch", fr.get("format") == "yuv" and fr.get("packing") == "yuv422"

@@ -161,7 +161,13 @@ int plat_shutter_lines(int sw1, int sw2, int hold_ms)
 }
 int plat_lens_focal_mm(int *mm) { if (!mm) return -1; *mm = 50; return 0; }
 int plat_lens_focus_cm(int *cm) { if (!cm) return -1; *cm = 150; return 0; }
-int plat_shutter_count(int *count) { if (!count) return -1; *count = fake_actuations; return 0; }
+int mcp_host_no_shutter_count;
+int plat_shutter_count(int *count)
+{
+    if (!count || mcp_host_no_shutter_count) return -1;
+    *count = fake_actuations;
+    return 0;
+}
 int plat_shutter_count_lv(int *count) { if (!count) return -1; *count = 1200; return 0; }
 int plat_remaining_shots(int *count) { if (!count) return -1; *count = fake_remaining; return 0; }
 static uint64_t host_used(const char *volume)
@@ -668,16 +674,20 @@ int plat_exposure_set(const char *mode)
     fake_exposure[sizeof(fake_exposure) - 1] = 0;
     return 0;
 }
+static const char *fake_capture_diag = "";
+const char *plat_capture_diag(void) { return fake_capture_diag; }
 int plat_photo_capture(int autofocus, char *file_out, int fcap)
 {
     char native[64];
     char name[32];
     mcp_out o;
     (void)autofocus;
+    fake_capture_diag = "";
     if (mcp_host_failpoint == 8) {
         if (mcp_host_fail_skip > 0) mcp_host_fail_skip--;
         else {
             mcp_host_failpoint = 0;
+            fake_capture_diag = "shutter refused: test failpoint";
             if (file_out && fcap > 0) file_out[0] = 0;
             return -1;
         }
@@ -756,6 +766,7 @@ void plat_host_publish_clip(const char *logical)
 }
 int plat_lv_enable(void) { fake_lv = 1; return 0; }
 int plat_lv_disable(void) { fake_lv = 0; return 0; }
+const char *plat_lv_unmapped_reason(void) { return fake_lv ? NULL : "Live View is off"; }
 int plat_lv_geometry(int *w, int *h, int *pitch, char *fmt, int fcap)
 {
     if (!fake_lv) return -1;
@@ -808,11 +819,12 @@ int plat_movie_observed(int *movie, int *resolution, int *fps)
     if (fps) *fps = 25;
     return 0;
 }
+int mcp_host_delay_short;
 void plat_delay_ms(int ms)
 {
     if (ms < 0) return;
     if (ms > 10000) ms = 10000;
-    clock_ms += ms;
+    clock_ms += ms > mcp_host_delay_short ? ms - mcp_host_delay_short : 0;
 }
 int plat_focus_af(int timeout_ms, int *confirmed, int *waited_ms, int *applied_ms)
 {

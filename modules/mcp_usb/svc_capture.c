@@ -113,9 +113,18 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
         int have_free_before = plat_shooting_free(&free_before) == 0;
         mcp_capture_busy = 1;
         if (plat_photo_capture(af, file, sizeof(file)) < 0 || file[0] != '/') {
+            const char *diag = plat_capture_diag();
             mcp_capture_busy = 0;
             mcp_bump_revision();
             mcp_err_set(err, "OUTCOME_UNKNOWN", "capture ran but the saved file was not identified", 0, "unknown");
+            if (diag && diag[0]) {
+                mcp_out d;
+                mcp_out_init(&d, err->details, (int)sizeof(err->details));
+                mcp_puts(&d, "{\"diag\":");
+                mcp_put_json_str(&d, diag);
+                mcp_putc(&d, '}');
+                if (d.err) err->details[0] = 0;
+            }
             return -1;
         }
         {
@@ -150,8 +159,13 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
                 int have_after = plat_shutter_count(&shutter_after) == 0;
                 int have_rem_after = plat_remaining_shots(&rem_after) == 0;
                 int have_free_after = plat_shooting_free(&free_after) == 0;
-                int advanced = have_before && have_after && shutter_after > shutter_before;
+                int counted = have_before && have_after;
                 int rem_moved = have_rem_before && have_rem_after && rem_after < rem_before;
+                int free_fell = have_free_before && have_free_after && free_after <= free_before &&
+                                free_before - free_after >= bytes;
+                /* Without a shutter counter, the new file plus the card space it took or a
+                 * falling remaining-shot estimate is the exposure evidence. */
+                int advanced = counted ? shutter_after > shutter_before : (free_fell || rem_moved);
                 int free_ok = have_free_before && have_free_after && free_after + bytes == free_before;
                 const char *job_state = advanced ? "succeeded" : "unconfirmed";
                 if (mcp_job_create(job_state, file, job) < 0) job[0] = 0;
@@ -182,7 +196,10 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
                 mcp_put_u64s(r, bytes);
                 mcp_puts(r, ",\"free_space_check\":");
                 mcp_put_json_str(r, free_ok ? "ok" : "inconclusive");
-                if (!advanced) mcp_puts(r, ",\"reason\":\"shutter count did not advance\"");
+                if (!advanced && counted) mcp_puts(r, ",\"reason\":\"shutter count did not advance\"");
+                else if (!advanced) mcp_puts(r, ",\"reason\":\"shutter counter is not observed and neither card space nor remaining shots moved\"");
+                else if (!counted && free_fell) mcp_puts(r, ",\"reason\":\"shutter counter is not observed; the new file and the card space it took confirm the exposure\"");
+                else if (!counted) mcp_puts(r, ",\"reason\":\"shutter counter is not observed; the new file and remaining shot counter confirm the exposure\"");
                 else if (!rem_moved) mcp_puts(r, ",\"reason\":\"remaining shot counter did not change\"");
                 if (have_timeout > 0) {
                     mcp_puts(r, ",\"requested_timeout_ms\":");
@@ -354,6 +371,11 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
         char cur[16], files[2048], job[MCP_ID_MAX];
         mcp_out fo;
         int i = 0;
+        const char *why = plat_unavailable_reason(name);
+        if (why && why[0]) {
+            mcp_err_set(err, "UNSUPPORTED", why, 0, "not_applied");
+            return -1;
+        }
         ev = json_get(args, "ev_offsets");
         if (json_get_bool(args, "restore", &restore, 0, 1, err) < 0) return -1;
         if (!ev || ev->type != JV_ARR || !ev->raw) {
