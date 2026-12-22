@@ -974,6 +974,80 @@ int main(void){
 """)
 
 
+def strip_send_ownership():
+    folder = modules / 'raw_video/mlv_lite'
+    third = (modules / 'jp_pad_probe/third.h').read_text()
+    stream = third[third.index('static int jp_send_buffer'):third.index('static void cleanup')]
+    queue = (folder / 'jp_queue.h').read_text()
+    wait = queue[queue.index('static int jp_wait_slot'):queue.index('static void jp_publish')]
+    recorder = (folder / 'jp_recorder.c').read_text()
+    dispose = recorder[recorder.index('int jp_dispose(void)'):]
+    for mode in ('', '#define JP_ROLL 1\n'):
+        run(common + mode + """
+#define JP_QUEUE 1
+enum { PTP_RC_GeneralError, PTP_RC_OK, JP_RELEASE, JP_GUARD, JP_CHANGED, JP_BYTES=256 };
+struct ptp_msg { unsigned id, session, transaction, param[5], param_count; };
+struct ptp_context {
+    unsigned handle;
+    int (*send_data)(unsigned,void*,unsigned,unsigned,unsigned,unsigned,unsigned);
+    int (*send_resp)(unsigned,struct ptp_msg*);
+};
+static unsigned jp_out[6][4], jp_sent, jp_ready_count=1, jp_input[6];
+static unsigned jp_send_uncertain, pinned, jp_verified, attached, words[50][3], jp_wait[6];
+static unsigned sends, frees, cleanups, fail;
+static void *jp_grants[6];
+#define parked() 1
+#define get_us_clock() 0u
+#define msleep(n) ((void)0)
+#define cleanup() (cleanups++)
+#define fio_free(p) (frees++)
+#ifdef JP_ROLL
+static unsigned jp_goal, jp_stop, jp_limit, jp_seq[6][3];
+static struct { unsigned direct,io_error,tail,metadata[2][6],captured,fault; } jr;
+#define jp_pump() ((void)0)
+#define jp_safe(i) 1
+#define jp_stride_hash(p) 0u
+#define raw_lv_is_enabled() 0
+#else
+static unsigned size=1;
+#endif
+static int send_data(unsigned h, void *p, unsigned n,unsigned all,unsigned a,unsigned b,unsigned c){
+    assert(p && n==all && !h && !a && !b && !c);
+    sends++;
+    return fail;
+}
+static int reply(unsigned h, struct ptp_msg *r){return r->id;}
+#ifdef JP_QUEUE
+""" + stream + wait + dispose + """
+int main(void){
+    struct ptp_context ctx={0,send_data,reply};
+    unsigned key, part;
+    jp_grants[0]=(void *)(uintptr_t)1234;
+    jp_out[0][0]=100; jp_out[0][1]=200; jp_out[0][2]=16; jp_out[0][3]=12;
+#ifdef JP_ROLL
+    key=0x52340200u; part=key;
+#else
+    key=0x52340100u; part=key+1;
+#endif
+    assert(stream(0,&ctx,0,1,0,key,0,6,0,0)==PTP_RC_OK && jp_sent==1);
+    fail=1;
+    assert(stream(0,&ctx,0,1,0,part,1,6,0,0)==PTP_RC_GeneralError);
+    assert(jp_sent==1 && sends==2 && jp_send_uncertain);
+    fail=0;
+    assert(stream(0,&ctx,0,1,0,part,1,6,0,0)==PTP_RC_GeneralError && sends==2);
+    assert(!jp_wait_slot(0) && !jp_wait_slot(2));
+    assert(!jp_dispose() && pinned && !cleanups && !frees && jp_grants[0]);
+#ifdef JP_ROLL
+    assert(jr.io_error==JP_RELEASE && !jp_stop);
+#endif
+    /* Independent session with confirmed sends can release its grants. */
+    pinned=jp_send_uncertain=0;
+    assert(jp_dispose() && cleanups==1 && frees==1 && !jp_grants[0] && !jp_verified);
+    puts("4K strip send failure, retry, producer stop and grant ownership passed");
+}
+""")
+
+
 def audio_drain():
     src = (modules / 'raw_video/mlv_lite/fhd_lj.h').read_text()
     callbacks = src[src.index('static volatile unsigned lj_aud_inflight;'):src.index('static void lj_aud_stop_cb')]
@@ -1660,6 +1734,7 @@ if __name__ == '__main__':
     audio_alignment()
     audio_endpoint()
     audio_split()
+    strip_send_ownership()
     split_final_status()
     video_short_write()
     uncompressed_short_write()

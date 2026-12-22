@@ -127,10 +127,8 @@ int jp_export(struct jp_request *r)
 
 int jp_dispose(void)
 {
-#ifdef JP_ROLL
-    /* A failed data operation may still have a DMA reference. */
-    if(jr.direct && jr.io_error==JP_RELEASE)pinned=1;
-#endif
+    /* Applies to both JPEG strips, RAW exports and post-take reads. */
+    if(jp_send_uncertain)pinned=1;
     if(pinned)return 0;
     cleanup();
     if(attached || words[49][2])return 0;
