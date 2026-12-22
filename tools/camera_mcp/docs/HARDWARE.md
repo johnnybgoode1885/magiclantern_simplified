@@ -11,7 +11,8 @@ Simulator and host tests are **not** hardware evidence. Do not mark a gate `pass
 |---|---|---|
 | H12 | blocked | `ml_update_commit` / rollback return UNSUPPORTED (software gap, not only a missing camera) |
 | H13 | partial | `power_standby` / `wake` return UNSUPPORTED; keep-awake must be checked on a body |
-| H01–H11, H14, H15 | open | need a body run |
+| H02, H10, H14 | pass | one body run each on 5D4 1.3.3 |
+| H01, H03–H09, H11, H15 | open | need a body run |
 
 Run the gates on a body and keep the JSON with the private record. Prefer writing a JSON snapshot with:
 
