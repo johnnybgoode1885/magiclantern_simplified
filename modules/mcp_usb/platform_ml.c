@@ -394,7 +394,8 @@ int plat_fs_list(const char *native, int index, char *name, int ncap, int *isdir
     int n = plat_fs_list_page(native, index, 1, name, ncap, &di, &sz, &mt, &more, &walked);
     (void)more;
     if (n < 0) return -1;
-    if (n == 0 && walked > 0) return -1;
+    /* An overlong name at this index must not return the next entry. */
+    if (walked != 1 || n != 1) return n == 0 && walked == 0 ? 0 : -1;
     if (n == 0) return 0;
     if (isdir) *isdir = di;
     if (size) *size = sz;

@@ -1727,6 +1727,7 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         char sha[65];
         char hex[65];
         char file_hex[65];
+        char saved_mode[12];
         mcp_handle *h;
         char job[MCP_ID_MAX];
         uint8_t *finalb = NULL;
@@ -1859,6 +1860,15 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         }
         (void)finalb;
         file_hex[0] = 0;
+        saved_mode[0] = 0;
+        strncpy(saved_mode, h->mode, sizeof(saved_mode) - 1);
+        saved_mode[sizeof(saved_mode) - 1] = 0;
+#ifdef MCP_HOST
+        if (mcp_host_corrupt_publish) {
+            mcp_host_corrupt_publish = 0;
+            plat_fs_write_all(h->path, (const uint8_t *)"BAD", 3);
+        }
+#endif
         if (hash_file(h->path, file_hex, &final_size, err) < 0) {
             mcp_handle_release(h);
             return -1;
@@ -1881,7 +1891,7 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
                 free_after + final_size == free_before + prior_size + staged_size) free_ok = 1;
         }
         /* Append and patch publish a combined file; the staged digest covers only the new bytes. */
-        if ((strcmp(h->mode, "create") == 0 || strcmp(h->mode, "replace") == 0) &&
+        if ((strcmp(saved_mode, "create") == 0 || strcmp(saved_mode, "replace") == 0) &&
             (!file_hex[0] || strcmp(file_hex, hex) != 0)) {
             mcp_bump_revision();
             mcp_err_set(err, "CHECKSUM_MISMATCH", "published file digest does not match the staged payload", 0, "unknown");

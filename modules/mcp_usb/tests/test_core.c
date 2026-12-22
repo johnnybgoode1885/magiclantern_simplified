@@ -821,6 +821,36 @@ static void test_delete_space(void)
                 expect(plat_fs_exists("B:/DCIM/NEW.BIN"), "the committed file is on the card");
             }
         }
+        {
+            const char *idp;
+            char upid[64];
+            mcp_handle *upload;
+            int n = 0;
+            for (tick = 0; tick < 1001; tick++) plat_now_ms();
+            rpc("{\"jsonrpc\":\"2.0\",\"id\":517,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_write_begin\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM/CORR.BIN\",\"mode\":\"create\",\"size\":\"4\"},\"_mcp\":{\"op_id\":\"upx\"}}}", json, sizeof(json));
+            idp = strstr(json, "up-");
+            expect(idp != NULL, "corrupt-publish upload begins");
+            if (idp) {
+                while (idp[n] && idp[n] != '"' && idp[n] != '\\' && n + 1 < (int)sizeof(upid)) {
+                    upid[n] = idp[n];
+                    n++;
+                }
+                upid[n] = 0;
+                upload = mcp_handle_find_str(upid);
+                expect(upload != NULL, "corrupt-publish upload handle is open");
+                if (upload) {
+                    plat_fs_write_all(upload->stage_path, (const uint8_t *)"GOOD", 4);
+                    upload->received = 4;
+                    mcp_host_corrupt_publish = 1;
+                    snprintf(args, sizeof(args), "{\"upload_id\":\"%s\"}", upid);
+                    make_grant("upz", "fs_write_commit", args, grant);
+                    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":518,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_write_commit\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"upz\",\"grant\":\"%s\"}}}", args, grant);
+                    rpc(req, json, sizeof(json));
+                    expect(strstr(json, "CHECKSUM_MISMATCH") != NULL, "a published file that does not match the staged digest is rejected");
+                }
+            }
+            plat_fs_remove("B:/DCIM/CORR.BIN");
+        }
         for (tick = 0; tick < 1001; tick++) plat_now_ms();
         expect(grab_etag("/DCIM/NEW.BIN", etag, sizeof(etag)) == 0, "append etag");
         snprintf(args, sizeof(args), "{\"volume\":\"sd\",\"path\":\"/DCIM/NEW.BIN\",\"mode\":\"append\",\"size\":\"3\",\"expected_etag\":\"%s\"}", etag);
@@ -2921,6 +2951,18 @@ static void test_list_cursor_skips_long_name(void)
     }
     expect(saw_short, "paging past an overlong name still returns the short name");
     expect(pages < 8, "an overlong name does not stall the directory cursor");
+    {
+        char nm[128];
+        int i, refused = 0, saw = 0;
+        for (i = 0; i < 4; i++) {
+            int rc = plat_fs_list("B:/LONGPG", i, nm, (int)sizeof(nm), NULL, NULL, NULL);
+            if (rc < 0) refused = 1;
+            else if (rc > 0 && strcmp(nm, "SHORT.BIN") == 0) saw = 1;
+            else if (rc == 0) break;
+        }
+        expect(refused, "listing by index refuses an overlong name instead of returning the next entry");
+        expect(saw, "the short name is still reachable by its own index");
+    }
     plat_host_reset_fs();
 }
 

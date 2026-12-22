@@ -200,6 +200,7 @@ extern int mcp_host_fail_skip;
 extern int mcp_host_delay_short;
 /* Host only: the shutter counter does not track each shot. */
 extern int mcp_host_no_shutter_count;
+extern int mcp_host_corrupt_publish;
 /* Host only: run bulk file I/O through the camera's queued worker path. */
 extern int mcp_host_defer_bulk;
 void plat_host_publish_clip(const char *logical);
