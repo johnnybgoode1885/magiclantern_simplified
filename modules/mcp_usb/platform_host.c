@@ -719,7 +719,18 @@ int plat_photo_capture(int autofocus, char *file_out, int fcap)
     if (fcap > 0) file_out[fcap - 1] = 0;
     return 0;
 }
-int plat_video_start(void) { if (fake_recording) return -1; fake_recording = 1; fake_lv = 1; return 0; }
+int plat_video_start(void)
+{
+    if (fake_recording) return -1;
+    fake_recording = 1;
+    fake_lv = 1;
+    /* Failpoint 37: recording begins only after the start poll has given up. */
+    if (mcp_host_failpoint == 37) {
+        mcp_host_failpoint = 0;
+        return -1;
+    }
+    return 0;
+}
 int plat_video_stop(void)
 {
     char native[64];

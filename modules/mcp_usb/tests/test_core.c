@@ -3372,6 +3372,36 @@ static void test_svcrev_ml_batch_full_report(void)
     expect(plat_ml_setting_get("module.console", &value) == 0 && value == 1, "svcrev: the last ML change is in effect");
 }
 
+/* A recording that starts after the start poll gave up must stay stoppable. */
+static void test_svcrev_video_late_start(void)
+{
+    char json[2048];
+    int tick;
+    plat_video_stop();
+    mcp_recording_owned = 0;
+    mcp_video_stop_unknown = 0;
+    mcp_video_pending_clip[0] = 0;
+    mcp_video_max_s = 0;
+    plat_set_profile(4);
+    for (tick = 0; tick < 1001; tick++) plat_now_ms();
+    mcp_host_failpoint = 37;
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":9131,\"method\":\"tools/call\",\"params\":{\"name\":\"video_start\",\"arguments\":{\"backend\":\"canon\",\"max_duration_s\":5},\"_mcp\":{\"op_id\":\"svcrev-late1\"}}}", json, sizeof(json));
+    mcp_host_failpoint = 0;
+    expect(strstr(json, "OUTCOME_UNKNOWN") != NULL, "svcrev: a late recording start is outcome-unknown");
+    expect(plat_is_recording(), "svcrev: the late start left the camera recording");
+    expect(mcp_recording_owned == 1, "svcrev: a late recording start is owned so it can be stopped");
+    expect(mcp_video_max_s == 5, "svcrev: a late recording start keeps its duration limit");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":9132,\"method\":\"tools/call\",\"params\":{\"name\":\"video_status\",\"arguments\":{}}}", json, sizeof(json));
+    expect(strstr(json, "\"elapsed_ms\":null") == NULL, "svcrev: a late recording reports elapsed time");
+    for (tick = 0; tick < 1001; tick++) plat_now_ms();
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":9133,\"method\":\"tools/call\",\"params\":{\"name\":\"video_stop\",\"arguments\":{\"recording_id\":\"rec-1\"},\"_mcp\":{\"op_id\":\"svcrev-late2\"}}}", json, sizeof(json));
+    expect(strstr(json, "\"finalized\":true") != NULL, "svcrev: video_stop finalizes a late recording");
+    expect(!plat_is_recording(), "svcrev: video_stop ends a late recording");
+    plat_video_stop();
+    mcp_recording_owned = 0;
+    mcp_video_max_s = 0;
+}
+
 int main(void)
 {
     test_grant_provisioning();
@@ -3435,6 +3465,7 @@ int main(void)
     test_svcrev_batch_rollback_order();
     test_svcrev_batch_full_report();
     test_svcrev_ml_batch_full_report();
+    test_svcrev_video_late_start();
     mcp_shutdown();
     expect(plat_host_live_allocs() == 0, "unload frees every module allocation");
     if (fails) {
