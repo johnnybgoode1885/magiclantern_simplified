@@ -30,7 +30,41 @@ def run_mcp(messages, profile="debug-ram", approve=True):
     return proc, lines
 
 
+def approve_on_pty(answer: bytes):
+    """Run approve() with a pseudo-terminal as /dev/tty and type answer at the prompt."""
+    import pty
+    pid, fd = pty.fork()
+    if pid == 0:
+        sys.path.insert(0, str(ROOT))
+        from camera_mcp.approval import approve
+        ok = approve("canon_settings_set", {"key": "iso", "value": "200"}, "control", 1, {}, "usb")
+        os.write(1, b"RESULT=%d\n" % ok)
+        os._exit(0)
+    buf = b""
+    try:
+        while b"[y/N]" not in buf and b"RESULT=" not in buf:
+            buf += os.read(fd, 1024)
+        if b"[y/N]" in buf:
+            os.write(fd, answer + b"\n")
+        while b"RESULT=" not in buf:
+            buf += os.read(fd, 1024)
+        while not buf.endswith(b"\n"):
+            buf += os.read(fd, 1024)
+    except OSError:
+        pass
+    os.waitpid(pid, 0)
+    os.close(fd)
+    return buf.decode(errors="replace")
+
+
 class RegressionTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "needs a Linux pty")
+    def test_terminal_approval_prompts_and_reads_answer(self):
+        yes = approve_on_pty(b"y")
+        self.assertIn("Approve canon_settings_set", yes)
+        self.assertIn("RESULT=1", yes)
+        self.assertIn("RESULT=0", approve_on_pty(b"n"))
+
     def test_nested_patch_ranges_accepted(self):
         proc, lines = run_mcp([
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}},

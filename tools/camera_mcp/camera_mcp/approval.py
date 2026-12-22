@@ -47,15 +47,16 @@ def approve(tool: str, arguments: dict, profile: str, risk_profile: int, context
         return True
     if os.path.exists("/dev/tty"):
         try:
-            with open("/dev/tty", "r+", encoding="utf-8") as tty:
+            # Text mode "r+" needs a seekable file; a terminal is not one.
+            with open("/dev/tty", "w", encoding="utf-8") as out, open("/dev/tty", encoding="utf-8") as tty:
                 ctx = context or {}
-                tty.write(
+                out.write(
                     f"Approve {tool} profile={profile} risk={risk_profile} "
                     f"device={ctx.get('serial')} path={ctx.get('path')} "
                     f"boot={ctx.get('boot_id')} build={ctx.get('ml_build')} "
                     f"args={json.dumps(arguments, separators=(',', ':'))}? [y/N] "
                 )
-                tty.flush()
+                out.flush()
                 ready, _, _ = select.select([tty], [], [], 50)
                 if not ready:
                     return False
