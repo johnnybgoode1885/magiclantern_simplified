@@ -3354,6 +3354,24 @@ static void test_svcrev_batch_full_report(void)
     expect(strstr(json, "\"failed_key\":\"iso\"") != NULL, "svcrev: a long failed batch still names the failed key");
 }
 
+static void test_svcrev_ml_batch_full_report(void)
+{
+    static char req[4096];
+    static char json[8192];
+    int n, k, tick, hits = 0, value = -1;
+    const char *p;
+    for (tick = 0; tick < 1001; tick++) plat_now_ms();
+    n = snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":9121,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_settings_set_many\",\"arguments\":{\"changes\":[");
+    for (k = 0; k < 16; k++)
+        n += snprintf(req + n, sizeof(req) - (size_t)n, "%s{\"key\":\"module.console\",\"value\":%d}", k ? "," : "", k & 1);
+    snprintf(req + n, sizeof(req) - (size_t)n, "]},\"_mcp\":{\"op_id\":\"svcrev-mlfull\"}}}");
+    rpc(req, json, sizeof(json));
+    expect(strstr(json, "INTERNAL") == NULL, "svcrev: a full ML batch does not fail after applying its changes");
+    for (p = json; (p = strstr(p, "\"status\":\"applied\"")) != NULL; p++) hits++;
+    expect(hits == 16, "svcrev: a full ML batch reports all 16 applied changes");
+    expect(plat_ml_setting_get("module.console", &value) == 0 && value == 1, "svcrev: the last ML change is in effect");
+}
+
 int main(void)
 {
     test_grant_provisioning();
@@ -3416,6 +3434,7 @@ int main(void)
     test_every_tool_dispatches();
     test_svcrev_batch_rollback_order();
     test_svcrev_batch_full_report();
+    test_svcrev_ml_batch_full_report();
     mcp_shutdown();
     expect(plat_host_live_allocs() == 0, "unload frees every module allocation");
     if (fails) {
