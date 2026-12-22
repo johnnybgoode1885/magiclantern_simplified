@@ -113,3 +113,6 @@ syntax: regexp
 *.[Ww][Aa][Vv]
 *.[Ff][Ii][Rr]
 *.[Zz][Ii][Pp]
+
+# Operator-provisioned MCP grant credentials
+[Mm][Cc][Pp].[Kk][Ee][Yy]
