@@ -62,6 +62,14 @@ wait expires, the host sends CANCEL, waits for the slot to settle, and ACKs it.
 | Owned RAM | 64 KiB individual, 256 KiB aggregate |
 | Lease idle timeout | 60 s |
 
+Close file reads with `fs_transfer_close` when finished. When all eight
+slots are occupied, a new handle can replace the least recently used file
+read that has not started a bulk transfer or has reached EOF. A partial
+download becomes eligible after 60 seconds without a delivered chunk.
+Queued reads and replies awaiting collection keep their slots. Reopen
+an evicted read with `fs_read` and the previous `expected_etag` before
+resuming. RAM, upload and preview handles are never eviction candidates.
+
 ## Bounded reply details
 
 Lists inside a reply never overflow it. When entries do not fit, the reply

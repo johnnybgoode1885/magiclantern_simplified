@@ -1479,16 +1479,6 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
             {
             mcp_handle *h = mcp_handle_alloc(1);
             if (!h) {
-                int hi;
-                for (hi = 0; hi < MCP_HANDLES; hi++) {
-                    if (mcp_handles[hi].used && mcp_handles[hi].kind == 1 && mcp_handles[hi].closed) {
-                        mcp_handle_release(&mcp_handles[hi]);
-                        break;
-                    }
-                }
-                h = mcp_handle_alloc(1);
-            }
-            if (!h) {
                 mcp_err_set(err, "QUOTA_EXCEEDED", "no free handles or transfer memory", 1, "not_applied");
                 return -1;
             }
@@ -1528,15 +1518,6 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         mcp_puts(r, ",\"returned\":");
         mcp_put_u32(r, got);
         if (requested > 256) mcp_puts(r, ",\"truncated\":true");
-        if (got <= 128) {
-            mcp_handle *done = NULL;
-            int hi;
-            for (hi = 0; hi < MCP_HANDLES; hi++) {
-                if (mcp_handles[hi].used && mcp_handles[hi].kind == 1 && strcmp(mcp_handles[hi].volume, volume) == 0)
-                    done = &mcp_handles[hi];
-            }
-            (void)done;
-        }
         mcp_putc(r, '}');
         mcp_write_ok_suffix(r);
         return 0;

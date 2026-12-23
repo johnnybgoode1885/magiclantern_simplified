@@ -3379,7 +3379,7 @@ static void test_review16_followup(void)
     expect(p != NULL, "a small fs_read still returns a bulk handle");
     if (p) hid = (uint32_t)atoi(p + 14);
     h = mcp_handle_find_id(hid);
-    expect(h != NULL && !h->closed, "a small fs_read keeps the handle open");
+    expect(h != NULL && h->used, "a small fs_read keeps the handle open");
     expect(h != NULL && h->etag_checked == 1, "fs_read checks the etag on the worker");
     if (h) {
         const char *idp = strstr(json, "obj-");
@@ -3692,6 +3692,67 @@ static void test_bulk_buffer(void)
         hello[out_len < sizeof(hello) ? out_len : sizeof(hello) - 1] = 0;
         expect(strstr((const char *)hello + MCP_FRAME_HEADER, want) != NULL, "HELLO advertises the real slot count");
     }
+}
+
+static void test_read_pressure(void)
+{
+    int i;
+    char json[2048];
+    uint8_t out[16];
+    uint32_t rc, n, first = 0, last = 0, second = 0;
+    mcp_handle *ram, *upload;
+    mcp_reset();
+    plat_host_reset_fs();
+    {
+        uint8_t hello[1024];
+        expect(mcp_wire(MCP_SUB_HELLO, 1, 0, 0, 0, NULL, 0, hello, sizeof(hello), &n, &rc) == 0,
+               "read pressure lease");
+    }
+    ram = mcp_handle_alloc(1);
+    upload = mcp_handle_alloc(2);
+    expect(ram && upload, "reserve non-file handles");
+    if (!ram || !upload) return;
+    ram->ram_id = 123;
+    for (i = 0; i < 3 * MCP_HANDLES; i++) {
+        const char *p;
+        rpc("{\"jsonrpc\":\"2.0\",\"id\":970,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_read\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM/README.TXT\",\"length\":1}}}", json, sizeof(json));
+        p = strstr(json, "\"bulk_handle\":");
+        expect(p != NULL, "inline reads can outlive the handle table");
+        if (!p) break;
+        last = (uint32_t)atoi(p + 14);
+        if (!i) {
+            first = last;
+            expect(mcp_wire(MCP_SUB_BULK_READ, first, 0, 0, 1, NULL, 0, out, sizeof(out), &n, &rc) == 0,
+                   "start a partial file download");
+        }
+        if (i == 1) second = last;
+    }
+    expect(mcp_handle_find_id(first) && mcp_handle_find_id(last), "protect partial and newest reads");
+    expect(ram->ram_id == 123 && upload->kind == 2, "never evict RAM or uploads");
+    expect(second && !mcp_handle_find_id(second), "evicted handle id stays stale");
+    mcp_host_defer_bulk = 1;
+    expect(mcp_wire(MCP_SUB_BULK_READ, last, 0, 0, 1, NULL, 0, out, sizeof(out), &n, &rc) < 0 &&
+           rc == PTP_RC_BUSY, "queue a read before applying pressure");
+    for (i = 0; i < MCP_HANDLES; i++) {
+        mcp_handle *h = &mcp_handles[i];
+        if (h->kind == 1 && !h->ram_id && h->id != last) h->read_active = 1;
+    }
+    expect(!mcp_handle_alloc(4), "queued and active downloads cannot be displaced");
+    mcp_worker_housekeeping();
+    expect(!mcp_handle_alloc(4), "an unfetched reply remains pinned");
+    if (mcp_handle_find_id(first)) mcp_handle_find_id(first)->read_ms -= 60001u;
+    expect(mcp_handle_alloc(4) && !mcp_handle_find_id(first), "abandoned partial download yields a slot");
+    expect(mcp_wire(MCP_SUB_BULK_READ, last, 0, 0, 1, NULL, 0, out, sizeof(out), &n, &rc) == 0 &&
+           n == 1, "the pinned reply is still delivered");
+    mcp_host_defer_bulk = 0;
+    expect(!mcp_handle_alloc(4), "a delivered partial chunk keeps the read active");
+    if (mcp_handle_find_id(last)) {
+        uint32_t size = mcp_handle_find_id(last)->size;
+        expect(size && mcp_wire(MCP_SUB_BULK_READ, last, size - 1, 0, 1, NULL, 0,
+                                out, sizeof(out), &n, &rc) == 0, "deliver the last byte");
+        expect(mcp_handle_alloc(4) && !mcp_handle_find_id(last), "EOF permits reuse under pressure");
+    }
+    mcp_reset();
 }
 
 static void test_bulk_queued(void)
@@ -4081,6 +4142,7 @@ int main(void)
     test_svcrev_bracket_offset_range();
     test_svcrev_append_size_wrap();
     test_video_start_after_rpc();
+    test_read_pressure();
     mcp_shutdown();
     expect(plat_host_live_allocs() == 0, "unload frees every module allocation");
     if (fails) {

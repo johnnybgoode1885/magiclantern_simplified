@@ -2,30 +2,40 @@
 
 mcp_handle *mcp_handle_alloc(int kind)
 {
+    mcp_handle *slot = NULL;
+    uint32_t id, oldest = 0, now = (uint32_t)plat_now_ms();
     int i;
     for (i = 0; i < MCP_HANDLES; i++) {
-        if (mcp_handles[i].used && mcp_handles[i].kind == 1 && mcp_handles[i].closed)
-            mcp_handle_release(&mcp_handles[i]);
-    }
-    for (i = 0; i < MCP_HANDLES; i++) {
-        if (!mcp_handles[i].used) {
-            memset(&mcp_handles[i], 0, sizeof(mcp_handles[i]));
-            mcp_handles[i].used = 1;
-            mcp_handles[i].id = mcp_alloc_id();
-            if (mcp_handles[i].id == 0) {
-                memset(&mcp_handles[i], 0, sizeof(mcp_handles[i]));
-                return NULL;
-            }
-            if ((kind == 2 || kind == 3) && mcp_bulk_ensure() < 0) {
-                memset(&mcp_handles[i], 0, sizeof(mcp_handles[i]));
-                return NULL;
-            }
-            mcp_handles[i].generation = 1;
-            mcp_handles[i].kind = kind;
-            return &mcp_handles[i];
+        mcp_handle *h = &mcp_handles[i];
+        uint32_t idle;
+        if (!h->used) {
+            slot = h;
+            break;
+        }
+        /* Only file reads can be recreated from the path and etag.
+         * Protect queued replies and give partial downloads one lease
+         * interval to resume, even if other RPCs keep the lease live. */
+        if (h->kind != 1 || h->ram_id || !h->path[0] || mcp_bulk_pending_read(h->id)) continue;
+        idle = now - h->read_ms;
+        if (h->read_active && idle < 60000u) continue;
+        if (!slot || idle > oldest || (idle == oldest && h->id < slot->id)) {
+            slot = h;
+            oldest = idle;
         }
     }
-    return NULL;
+    if (!slot) return NULL;
+    /* Never discard a live read for an allocation that cannot succeed. */
+    if ((kind == 2 || kind == 3) && mcp_bulk_ensure() < 0) return NULL;
+    id = mcp_alloc_id();
+    if (!id) return NULL;
+    if (slot->used) mcp_handle_release(slot);
+    memset(slot, 0, sizeof(*slot));
+    slot->id = id;
+    slot->generation = 1;
+    slot->kind = kind;
+    slot->read_ms = now;
+    slot->used = 1;
+    return slot;
 }
 
 mcp_handle *mcp_handle_find_id(uint32_t id)
