@@ -18,6 +18,7 @@
 #include "vram.h"
 #include "raw.h"
 #include "picstyle.h"
+#include "ml-cbr.h"
 
 extern int lv_paused;
 extern volatile int video_mode_fps_x1000;
@@ -1120,50 +1121,185 @@ int plat_photo_capture(int autofocus, char *file_out, int fcap)
 
 static int video_file_before = -1;
 static char video_last_clip[96];
+/* Record button posted for a start that is not confirmed yet. */
+static int movie_awaiting_start;
+static int movie_posts;
+static uint32_t movie_post_ms;
+static uint32_t movie_confirm_ms;
 
-/* Older cores cannot identify which queued start posted the button event.
- * Refuse admission there without breaking unrelated MCP services. */
-extern WEAK_FUNC(ret_0) int schedule_movie_start_tracked(void);
-extern WEAK_FUNC(ret_0) int movie_start_poll(void);
+/* gui.h is not included in module builds. BGMT_REC and BGMT_LV are both
+ * 0x1E on this port. gui_massive_event_loop posts dialog event 0x1000000F
+ * for that button. LiveViewApp subtracts 0x841, lands on
+ * PRESS_LV_MOVIE_START_BUTTON, and calls PressMovieStartAction. That
+ * helper starts or stops. Do not call BeginMovieRecSequence here. */
+enum { MCP_BGMT_REC = 0x1E };
+
+static int movie_ui_locked(void)
+{
+    return (icu_uilock & (0xFFFF & ~UILOCK_SHUTTER)) ? 1 : 0;
+}
+
+const char *plat_video_block_reason(void)
+{
+    return movie_start_block(is_movie_mode() ? 1 : 0, lv ? 1 : 0, lv_paused ? 1 : 0,
+                             gui_menu_shown() ? 1 : 0, get_halfshutter_pressed() ? 1 : 0,
+                             movie_ui_locked());
+}
+
+static int movie_since(uint32_t then)
+{
+    if (!then) return 0;
+    return (int)((uint32_t)plat_now_ms() - then);
+}
+
+int plat_video_recorder(void)
+{
+    if (RECORDING_H264) return MOVIE_REC_CANON;
+    if (RECORDING_RAW) return MOVIE_REC_RAW;
+    return MOVIE_REC_NONE;
+}
+
+const char *plat_video_backend_block(int want)
+{
+    /* Without mlv_lite the lookup returns 0, and Canon has the button. HDR
+     * movies are not visible here (the core exports no flag); Canon records
+     * those, which the check of the running recorder catches. */
+    return movie_backend_block(want, get_config_var("raw.video.enabled") ? 1 : 0,
+                               video_mode_resolution == 0 && video_mode_fps == 25,
+                               get_config_var("raw.5d4.card") ? 1 : 0);
+}
+
+/* mlv_lite's status query (modules/usbplus/remote.h). It changes nothing.
+ * pending is the recorder's own "keep recording" request. */
+static int movie_raw_wanted(void)
+{
+    struct { unsigned action, accepted, enabled, format, verify, sound, pending, busy; } r;
+    memset(&r, 0, sizeof(r));
+    r.action = 32; /* REMOTE_STATUS */
+    ml_notify_cbr("5d4_raw_test", &r);
+    return r.accepted && r.pending;
+}
+
+int plat_video_saving(void)
+{
+    return RECORDING_RAW && movie_posts > 0 && !movie_raw_wanted();
+}
+
+/* mlv_lite names a clip after the second it opens the file, and takes the
+ * first free suffix. Note that suffix for the next seconds before pressing
+ * Record: the clip is the noted name that exists afterwards. The start gives
+ * up after 8 s. */
+#define MOVIE_RAW_SECONDS 12
+static signed char movie_raw_free[MOVIE_RAW_SECONDS];
+static int movie_raw_second = -1;
+
+static int movie_raw_path(char *native, int cap, int i, int number)
+{
+    char name[16];
+    int n;
+    if (movie_raw_name(name, sizeof(name), movie_raw_second + i, number) < 0) return -1;
+    n = snprintf(native, (size_t)cap, "%s/%s", get_dcim_dir(), name);
+    return n > 0 && n < cap ? 0 : -1;
+}
+
+static int movie_raw_exists(const char *native)
+{
+    uint32_t size = 0;
+    return file_size32(native, &size) != -1;
+}
+
+static void movie_raw_note(void)
+{
+    struct tm now;
+    char native[96];
+    int i, number;
+    LoadCalendarFromRTC(&now);
+    movie_raw_second = now.tm_hour * 3600 + now.tm_min * 60 + now.tm_sec;
+    for (i = 0; i < MOVIE_RAW_SECONDS; i++) {
+        movie_raw_free[i] = -1;
+        for (number = 0; number <= 26; number++) {
+            if (movie_raw_path(native, sizeof(native), i, number) < 0) break;
+            if (movie_raw_exists(native)) continue;
+            movie_raw_free[i] = (signed char)number;
+            break;
+        }
+    }
+}
+
+static void movie_find_clip(void)
+{
+    static const char *exts[] = { ".MOV", ".MP4", 0 };
+    static const char *prefixes[] = { "MVI_", "IMG_", 0 };
+    struct card_info *card = get_shooting_card();
+    int i;
+    video_last_clip[0] = 0;
+    if (movie_raw_second >= 0) {
+        for (i = 0; i < MOVIE_RAW_SECONDS; i++) {
+            char native[96];
+            const char *path;
+            if (movie_raw_free[i] < 0 || movie_raw_path(native, sizeof(native), i, movie_raw_free[i]) < 0 ||
+                !movie_raw_exists(native))
+                continue;
+            path = strchr(native, ':');
+            if (!path || path[1] != '/') continue;
+            strncpy(video_last_clip, path + 1, sizeof(video_last_clip) - 1);
+            return;
+        }
+        return;
+    }
+    /* Require the file counter to advance; do not bind an older clip number. */
+    if (!card || video_file_before < 0 || card->file_number <= video_file_before) return;
+    for (i = 0; prefixes[i]; i++)
+        if (dcim_logical_file(prefixes[i], card->file_number, exts,
+                              video_last_clip, (int)sizeof(video_last_clip)) == 0)
+            return;
+    (void)dcim_numbered_file(card->file_number, exts, video_last_clip, (int)sizeof(video_last_clip));
+}
 
 int plat_video_start(void)
 {
-    struct card_info *card = get_shooting_card();
+    struct card_info *card;
     int waited = 0;
+    const char *block = plat_video_block_reason();
+    if (block && block[0]) return -1;
     if (RECORDING) return -1;
+    movie_raw_second = -1;
+    if (get_config_var("raw.video.enabled")) movie_raw_note();
+    card = get_shooting_card();
     video_file_before = card ? card->file_number : -1;
     video_last_clip[0] = 0;
-    if (!schedule_movie_start_tracked()) return -1;
-    while (movie_start_poll() > 0 && waited < 2000) {
+    movie_posts = 0;
+    movie_confirm_ms = 0;
+    movie_post_ms = (uint32_t)plat_now_ms();
+    movie_awaiting_start = 1;
+    fake_simple_button(MCP_BGMT_REC);
+    while (!RECORDING && waited < 2000) {
         msleep(50);
         waited += 50;
     }
-    return movie_start_poll();
+    return plat_video_start_poll();
 }
 int plat_video_start_poll(void)
 {
-    return movie_start_poll();
+    if (RECORDING) {
+        movie_awaiting_start = 0;
+        if (!movie_confirm_ms) movie_confirm_ms = (uint32_t)plat_now_ms();
+        /* Canon's recorder ran after all: its clip follows the file counter. */
+        if (RECORDING_H264) movie_raw_second = -1;
+        return 0;
+    }
+    if (!movie_awaiting_start) return -1;
+    if (movie_start_result(0, movie_since(movie_post_ms)) < 0) {
+        movie_awaiting_start = 0;
+        return -1;
+    }
+    return 1;
 }
 void plat_last_clip(char *out, int cap)
 {
-    struct card_info *card;
-    static const char *exts[] = { ".MOV", ".MP4", 0 };
-    static const char *prefixes[] = { "MVI_", "IMG_", 0 };
     if (!out || cap < 1) return;
     out[0] = 0;
-    if (!video_last_clip[0]) {
-        card = get_shooting_card();
-        if (card && video_file_before >= 0 && card->file_number > video_file_before) {
-            int p;
-            for (p = 0; prefixes[p]; p++) {
-                if (dcim_logical_file(prefixes[p], card->file_number, exts,
-                                      video_last_clip, (int)sizeof(video_last_clip)) == 0)
-                    break;
-            }
-            if (!video_last_clip[0])
-                (void)dcim_numbered_file(card->file_number, exts, video_last_clip, (int)sizeof(video_last_clip));
-        }
-    }
+    if (!video_last_clip[0]) movie_find_clip();
     if (!video_last_clip[0]) return;
     strncpy(out, video_last_clip, (size_t)cap - 1);
     out[cap - 1] = 0;
@@ -1172,31 +1308,38 @@ int plat_video_stop(void)
 {
     struct card_info *card = get_shooting_card();
     int waited = 0;
-    static const char *exts[] = { ".MOV", ".MP4", 0 };
-    static const char *prefixes[] = { "MVI_", "IMG_", 0 };
-    schedule_movie_end();
-    while (RECORDING && waited < 4000) {
+    if (RECORDING && !movie_confirm_ms) movie_confirm_ms = (uint32_t)plat_now_ms();
+    while (RECORDING && waited < 8000) {
+        const char *block = plat_video_block_reason();
+        int raw = plat_video_recorder() == MOVIE_REC_RAW;
+        int wanted = raw && movie_posts ? movie_raw_wanted() : 1;
+        int since = movie_posts ? movie_since(movie_post_ms) : 0;
+        int act;
+        act = raw ? movie_raw_stop_action(1, movie_since(movie_confirm_ms), movie_posts, since, wanted)
+                  : movie_stop_action(1, movie_since(movie_confirm_ms), movie_posts, since);
+        if (act == MOVIE_STOP_POST) {
+            /* A blocked button is not a press. Leave and let the worker retry.
+             * While waiting it does not matter: Canon locks its UI as it stops. */
+            if (block && block[0]) break;
+            fake_simple_button(MCP_BGMT_REC);
+            if (movie_posts < 2) movie_posts++;
+            movie_post_ms = (uint32_t)plat_now_ms();
+        }
+        if (wanted && movie_posts >= 2 && movie_since(movie_post_ms) > 500) break;
         msleep(50);
         waited += 50;
     }
     if (RECORDING) return -1;
-    video_last_clip[0] = 0;
+    movie_posts = 0;
+    movie_awaiting_start = 0;
+    movie_confirm_ms = 0;
     waited = 0;
-    while (card && video_file_before >= 0 && card->file_number == video_file_before && waited < 3000) {
+    while (movie_raw_second < 0 && card && video_file_before >= 0 &&
+           card->file_number == video_file_before && waited < 3000) {
         msleep(50);
         waited += 50;
     }
-    /* Require the file counter to advance; do not bind an older clip number. */
-    if (card && video_file_before >= 0 && card->file_number > video_file_before) {
-        int p;
-        for (p = 0; prefixes[p]; p++) {
-            if (dcim_logical_file(prefixes[p], card->file_number, exts,
-                                  video_last_clip, (int)sizeof(video_last_clip)) == 0)
-                break;
-        }
-        if (!video_last_clip[0])
-            (void)dcim_numbered_file(card->file_number, exts, video_last_clip, (int)sizeof(video_last_clip));
-    }
+    movie_find_clip();
     return 0;
 }
 /* Mirrors imac_preview() in src/vram.c: the 5D4 port maps completed Imac
@@ -1496,8 +1639,6 @@ const char *plat_unavailable_reason(const char *tool)
     if (common) return common;
     if (strcmp(tool, "photo_bracket") == 0)
         return "exposure compensation has no validated Canon setter on this port";
-    if (strcmp(tool, "video_start") == 0 || strcmp(tool, "video_stop") == 0)
-        return "Canon movie start is not enabled on this 5D4 port";
     return NULL;
 }
 #endif

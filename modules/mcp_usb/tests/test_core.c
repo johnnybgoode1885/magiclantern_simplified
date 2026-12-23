@@ -3955,6 +3955,113 @@ static void pending_start(char *json, const char *op)
            "preserve the limit without claiming an idle camera");
 }
 
+static void test_movie_button_policy(void)
+{
+    char json[2048];
+    int tick;
+    expect(movie_start_block(0, 1, 0, 0, 0, 0) != 0, "photo Live View is not a movie start");
+    expect(movie_start_block(1, 0, 0, 0, 0, 0) != 0, "movie mode without Live View is refused");
+    expect(movie_start_block(1, 1, 1, 0, 0, 0) != 0, "paused Live View is refused");
+    expect(movie_start_block(1, 1, 0, 1, 0, 0) != 0, "an open menu is refused");
+    expect(movie_start_block(1, 1, 0, 0, 1, 0) != 0, "a held half-shutter is refused");
+    expect(movie_start_block(1, 1, 0, 0, 0, 1) != 0, "a Canon UI lock is refused");
+    expect(movie_start_block(1, 1, 0, 0, 0, 0) == 0, "movie Live View may post the record button");
+    expect(movie_stop_action(0, 5000, 0, 0) == MOVIE_STOP_DONE, "an idle stop does not post");
+    expect(movie_stop_action(1, 500, 0, 0) == MOVIE_STOP_WAIT, "stop waits for Canon's one second minimum");
+    expect(movie_stop_action(1, 1100, 0, 0) == MOVIE_STOP_POST, "stop posts once the minimum has elapsed");
+    expect(movie_stop_action(1, 5000, 1, 1000) == MOVIE_STOP_WAIT, "a posted stop is not repeated immediately");
+    expect(movie_stop_action(1, 5000, 1, 2500) == MOVIE_STOP_POST, "one retry if the stop press is still recording");
+    expect(movie_stop_action(1, 9000, 2, 5000) == MOVIE_STOP_WAIT, "no third record press");
+    expect(movie_start_result(1, 100) == 0, "recording confirms the start");
+    expect(movie_start_result(0, 100) == 1, "a fresh press stays pending");
+    expect(movie_start_result(0, 8000) == -1, "a start that never records fails");
+    plat_set_profile(4);
+    for (tick = 0; tick < 1001; tick++) plat_now_ms();
+    mcp_host_failpoint = 39;
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":9160,\"method\":\"tools/call\",\"params\":{\"name\":\"video_start\",\"arguments\":{\"backend\":\"canon\",\"max_duration_s\":5},\"_mcp\":{\"op_id\":\"movie-lv\"}}}", json, sizeof(json));
+    expect(strstr(json, "NOT_AVAILABLE_IN_STATE") != 0, "video_start refuses when movie Live View is blocked");
+    expect(strstr(json, "movie Live View is not active") != 0, "the refusal names movie Live View");
+    expect(!plat_is_recording() && !mcp_recording_owned, "a refused start does not record");
+}
+
+extern int plat_host_raw_on, plat_host_start_as, plat_host_saving;
+
+static void video_call(char *json, int cap, int id, const char *tool, const char *args)
+{
+    char req[512];
+    int i;
+    for (i = 0; i < 1001; i++) plat_now_ms();
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":%d,\"method\":\"tools/call\",\"params\":{\"name\":\"%s\","
+             "\"arguments\":%s,\"_mcp\":{\"op_id\":\"rec-%d\"}}}", id, tool, args, id);
+    rpc(req, json, cap);
+}
+
+static void test_video_recorders(void)
+{
+    static const char canon[] = "{\"backend\":\"canon\"}", raw[] = "{\"backend\":\"ml_raw\"}", rec[] = "{\"recording_id\":\"rec-1\"}";
+    char json[2048], name[16];
+    expect(movie_backend_block(MOVIE_REC_CANON, 0, 0, 0) == 0 && movie_backend_block(MOVIE_REC_CANON, 1, 1, 0) != 0,
+           "Canon needs the ML RAW switch off");
+    expect(movie_backend_block(MOVIE_REC_RAW, 1, 1, 0) == 0 && movie_backend_block(MOVIE_REC_RAW, 0, 1, 0) != 0,
+           "ML RAW needs its switch on");
+    expect(movie_backend_block(MOVIE_REC_RAW, 1, 0, 0) != 0 && movie_backend_block(MOVIE_REC_RAW, 1, 1, 1) != 0,
+           "ML RAW needs 1080p25 and the shooting card");
+    expect(movie_raw_stop_action(1, 5000, 0, 0, 0) == MOVIE_STOP_POST, "ML RAW gets its first stop press");
+    expect(movie_raw_stop_action(1, 9000, 1, 5000, 0) == MOVIE_STOP_WAIT, "no second press while ML RAW is saving");
+    expect(movie_raw_stop_action(1, 9000, 1, 5000, 1) == MOVIE_STOP_POST, "one more press if ML RAW still records");
+    expect(movie_raw_stop_action(1, 9000, 2, 5000, 1) == MOVIE_STOP_WAIT, "no third ML RAW press");
+    expect(movie_raw_name(name, sizeof(name), 13 * 3600 + 30 * 60 + 58, 0) == 0 && !strcmp(name, "R133058.MLV"), "ML RAW clip name");
+    expect(movie_raw_name(name, sizeof(name), 86400 + 5, 26) == 0 && !strcmp(name, "R000005Z.MLV"), "ML RAW name past midnight with a suffix");
+    expect(movie_raw_name(name, sizeof(name), 0, 27) < 0 && movie_raw_name(name, 12, 0, 0) < 0, "ML RAW name bounds");
+
+    mcp_reset();
+    plat_set_writes_unlocked(1);
+    plat_set_profile(4);
+    plat_host_raw_on = 1;
+    video_call(json, sizeof(json), 9201, "video_start", canon);
+    expect(strstr(json, "ML RAW video is on") && !plat_is_recording(), "canon is refused while ML RAW is on");
+    video_call(json, sizeof(json), 9202, "video_start", raw);
+    expect(strstr(json, "\"recorder\":\"ml_raw\"") && plat_is_recording(), "ML RAW starts and is named");
+    video_call(json, sizeof(json), 9203, "video_status", rec);
+    expect(strstr(json, "\"recorder\":\"ml_raw\"") != NULL, "status names the running recorder");
+    plat_host_saving = 1;
+    video_call(json, sizeof(json), 9204, "video_stop", rec);
+    expect(strstr(json, "still saving") && mcp_recording_owned, "a saving ML RAW clip stays owned");
+    plat_host_saving = 0;
+    video_call(json, sizeof(json), 9205, "video_stop", rec);
+    expect(strstr(json, "\"finalized\":true") && strstr(json, ".MLV"), "the saved clip is the MLV");
+    plat_host_raw_on = 0;
+    video_call(json, sizeof(json), 9206, "video_start", raw);
+    expect(strstr(json, "ML RAW video is off") && !plat_is_recording(), "ml_raw is refused while the switch is off");
+
+    plat_host_start_as = MOVIE_REC_RAW;
+    video_call(json, sizeof(json), 9207, "video_start", canon);
+    expect(strstr(json, "ML RAW started instead of Canon video; stopped, clip /DCIM/") && !plat_is_recording() &&
+           !mcp_video_needs_finalize(), "the wrong recorder is stopped and reported");
+    plat_host_saving = 1;
+    video_call(json, sizeof(json), 9208, "video_start", canon);
+    expect(strstr(json, "still recording") && mcp_recording_owned && mcp_video_max_s == 1, "a wrong recorder that keeps running stays owned");
+    plat_host_saving = 0;
+    plat_host_start_as = 0;
+    video_call(json, sizeof(json), 9209, "video_stop", rec);
+    expect(strstr(json, "\"finalized\":true") && !plat_is_recording(), "and can be stopped");
+
+    video_call(json, sizeof(json), 9210, "video_start", canon);
+    mcp_host_failpoint = 10;
+    video_call(json, sizeof(json), 9211, "video_stop", rec);
+    mcp_host_failpoint = 0;
+    expect(strstr(json, "OUTCOME_UNKNOWN") && mcp_video_stop_unknown, "an unnamed clip is unknown first");
+    mcp_lease_finalize_only = 1;
+    video_call(json, sizeof(json), 9212, "fs_list", "{\"volume\":\"sd\",\"path\":\"/DCIM\"}");
+    expect(strstr(json, "only video_stop") == NULL && strstr(json, "\"ok\":true"), "the card can be read to find the clip");
+    video_call(json, sizeof(json), 9213, "video_stop", rec);
+    expect(strstr(json, "\"finalized\":false") && !mcp_video_needs_finalize() && !mcp_lease_finalize_only,
+           "asking again releases the camera");
+    mcp_reset();
+    plat_set_writes_unlocked(1);
+    plat_set_profile(4);
+}
+
 static void test_video_start_after_rpc(void)
 {
     char json[2048];
@@ -4148,8 +4255,10 @@ int main(void)
     test_svcrev_batch_full_report();
     test_svcrev_ml_batch_full_report();
     test_svcrev_video_late_start();
+    test_movie_button_policy();
     test_svcrev_bracket_offset_range();
     test_svcrev_append_size_wrap();
+    test_video_recorders();
     test_video_start_after_rpc();
     test_read_pressure();
     mcp_shutdown();

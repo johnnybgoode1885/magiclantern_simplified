@@ -735,9 +735,21 @@ int plat_photo_capture(int autofocus, char *file_out, int fcap)
 }
 /* Hold the simulated shooting task until the test explicitly completes it. */
 static int fake_start_pending;
+/* ML RAW switch, and which recorder a start really runs (0: the wanted one). */
+int plat_host_raw_on;
+int plat_host_start_as;
+int plat_host_saving;
+static int fake_recorder;
+int plat_video_recorder(void) { return fake_recording ? fake_recorder : MOVIE_REC_NONE; }
+int plat_video_saving(void) { return fake_recording && plat_host_saving; }
+const char *plat_video_backend_block(int want) { return movie_backend_block(want, plat_host_raw_on, 1, 0); }
+static int fake_started_as(void)
+{
+    return plat_host_start_as ? plat_host_start_as : plat_host_raw_on ? MOVIE_REC_RAW : MOVIE_REC_CANON;
+}
 void plat_host_complete_start(int started)
 {
-    if (fake_start_pending && started) fake_recording = fake_lv = 1;
+    if (fake_start_pending && started) { fake_recording = fake_lv = 1; fake_recorder = fake_started_as(); }
     fake_start_pending = 0;
 }
 int plat_video_start_poll(void)
@@ -754,6 +766,7 @@ int plat_video_start(void)
     }
     if (fake_recording) return -1;
     fake_recording = 1;
+    fake_recorder = fake_started_as();
     fake_lv = 1;
     /* Failpoint 37: recording begins only after the start poll has given up. */
     if (mcp_host_failpoint == 37) {
@@ -767,6 +780,7 @@ int plat_video_stop(void)
     char native[64];
     mcp_out o;
     int was = fake_recording;
+    if (was && plat_host_saving) return -1;
     fake_recording = 0;
     if (!was) return 0;
     fake_clip[0] = 0;
@@ -777,7 +791,7 @@ int plat_video_stop(void)
     mcp_out_init(&o, fake_clip, (int)sizeof(fake_clip));
     mcp_puts(&o, "/DCIM/VID_");
     mcp_put_i32(&o, fake_clip_n++);
-    mcp_puts(&o, ".MOV");
+    mcp_puts(&o, fake_recorder == MOVIE_REC_RAW ? ".MLV" : ".MOV");
     mcp_out_init(&o, native, (int)sizeof(native));
     mcp_puts(&o, "B:");
     mcp_puts(&o, fake_clip);
@@ -952,6 +966,14 @@ int plat_module_set_enabled(const char *name, int enabled)
     int i;
     for (i = 0; i < 4; i++) if (strcmp(module_names[i], name) == 0) { modules_en[i] = enabled; return 0; }
     return -1;
+}
+const char *plat_video_block_reason(void)
+{
+    if (mcp_host_failpoint == 39) {
+        mcp_host_failpoint = 0;
+        return "movie Live View is not active";
+    }
+    return 0;
 }
 int plat_is_fake(void) { return 1; }
 const char *plat_backend_name(void) { return "host"; }

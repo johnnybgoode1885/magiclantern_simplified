@@ -29,64 +29,162 @@ def recorder_stack():
         assert calls == [('RAW4K_STACK_BYTES', entry)], calls
 
 
-def tracked_movie_start():
-    # Exercise the actual scheduler and platform timeout with a synthetic
-    # shooting task. This port keeps native movie control disabled.
-    src = (modules.parent / 'src/shoot.c').read_text()
-    ml = (modules / 'mcp_usb/platform_ml.c').read_text()
-    start = src[src.index('enum { START_IDLE,'):src.index('void movie_end()')]
-    schedule = src[src.index('void schedule_movie_start()'):src.index('static int movie_end_flag')]
-    dispatch = src[src.index('        if (movie_start_flag)'):src.index('        if (movie_end_flag)')]
-    platform = ml[ml.index('int plat_video_start(void)'):ml.index('void plat_last_clip(')]
-    run("""
-#include <assert.h>
-#define CONFIG_MOVIE
-static int recording, ready, presses, elapsed, trigger;
-#define RECORDING recording
-#define RECORDING_H264_STARTED recording
-#define cli() 0
-#define sei(irq) ((void)(irq))
-#define NotifyBox(...) ((void)0)
-#define ensure_movie_mode() ((void)0)
-#define get_halfshutter_pressed() 0
-#define job_state_ready_to_take_pic() ready
-#define press_rec_button() (++presses)
-struct card_info { int file_number; };
-#define get_shooting_card() ((struct card_info *)0)
-static int video_file_before;
-static char video_last_clip[96];
-static void msleep(int ms) {
-    elapsed += ms;
-    if (trigger && elapsed >= trigger) recording = 1;
+def movie_button():
+    # The real camera-side start, stop and clip lookup, driven by a simulated
+    # record button, clock and card for Canon's recorder and for ML RAW.
+    folder = modules / 'mcp_usb'
+    ml = (folder / 'platform_ml.c').read_text()
+    code = ml[ml.index('static int video_file_before'):ml.index('/* Mirrors imac_preview()')]
+    lock = code.index('static int movie_ui_locked(void)')
+    code = code[:lock] + code[code.index('static int movie_since('):]
+    run('#pragma GCC diagnostic ignored "-Wstringop-truncation"\n'
+        '#define _GNU_SOURCE\n#define MCP_HOST\n#include <assert.h>\n#include <time.h>\n'
+        f'#include "{folder / "movie_rec.c"}"\n' + """
+enum { NONE, CANON, RAW };
+static int now = 100000, raw_on, raw_card, running, wanted, presses, proxy, menu;
+static int lock_ms, locked_until; /* Canon holds its UI lock while it stops */
+static int start_at, ignore, warm = 1000, drain, end_at, old_mlite;
+static int video_mode_resolution, video_mode_fps = 25;
+static struct card_info { int file_number; const char *drive_letter; } card = { 100, "B" };
+static char files[32][64];
+static int nfiles;
+#define RECORDING (running != NONE)
+#define RECORDING_H264 (running == CANON)
+#define RECORDING_RAW (running == RAW)
+static struct card_info *get_shooting_card(void) { return &card; }
+static const char *get_dcim_dir(void) { return "B:/DCIM/100EOS5D"; }
+static int get_config_var(const char *k) {
+    if (!strcmp(k, "raw.video.enabled")) return raw_on;
+    assert(!strcmp(k, "raw.5d4.card"));
+    return raw_card;
 }
-""" + start + schedule + platform + """
-static void shoot_step(void) {
-""" + dispatch + """
+static void LoadCalendarFromRTC(struct tm *t) {
+    int s = 86390 + (now - 100000) / 1000;
+    memset(t, 0, sizeof(*t));
+    t->tm_hour = s / 3600 % 24; t->tm_min = s / 60 % 60; t->tm_sec = s % 60;
+}
+static int file_size32(const char *path, uint32_t *size) {
+    for (int i = 0; i < nfiles; i++) if (!strcmp(files[i], path)) { *size = 1; return 0; }
+    return -1;
+}
+static void create(const char *name) { assert(nfiles < 32); snprintf(files[nfiles++], 64, "%s/%s", get_dcim_dir(), name); }
+static int dcim_logical_file(const char *pre, int n, const char *const *ext, char *out, int cap) {
+    char path[64]; uint32_t size; (void)ext;
+    snprintf(path, sizeof(path), "%s/%s%04d.MOV", get_dcim_dir(), pre, n);
+    if (file_size32(path, &size)) return -1;
+    snprintf(out, cap, "%s", path + 2);
+    return 0;
+}
+static int dcim_numbered_file(int n, const char *const *ext, char *out, int cap) { (void)n; (void)ext; (void)out; (void)cap; return -1; }
+int plat_now_ms(void) { return now; }
+const char *plat_video_block_reason(void) { return menu ? "ML menu is open" : now < locked_until ? "Canon UI lock is held" : 0; }
+static void ml_notify_cbr(const char *event, void *data) {
+    unsigned *r = data;
+    assert(!strcmp(event, "5d4_raw_test") && r[0] == 32);
+    if (old_mlite) return;
+    r[1] = 1; r[6] = wanted;
+}
+static void raw_file(void) {
+    struct tm t; char name[24], path[64]; uint32_t size;
+    LoadCalendarFromRTC(&t);
+    for (int n = 0; ; n++) {
+        snprintf(name, sizeof(name), "R%02d%02d%02d%.1s.MLV", t.tm_hour, t.tm_min, t.tm_sec, n ? &"ABCDEFGH"[n - 1] : "");
+        snprintf(path, sizeof(path), "%s/%s", get_dcim_dir(), name);
+        if (file_size32(path, &size)) { create(name); return; }
+    }
+}
+static void fake_simple_button(int button) {
+    assert(button == 0x1E && !menu);
+    presses++;
+    if (ignore) { ignore--; return; }
+    if (running == CANON && lock_ms) { locked_until = now + lock_ms; end_at = locked_until; }
+    else if (running == CANON) { char n[24]; running = NONE; snprintf(n, sizeof(n), "IMG_%04d.MOV", ++card.file_number); create(n); }
+    else if (running == RAW) { if (wanted) { wanted = 0; end_at = now + drain; } }
+    else start_at = now + warm;
+}
+static void msleep(int ms) {
+    now += ms;
+    if (start_at && now >= start_at) {
+        start_at = 0;
+        if (raw_on && !proxy) { running = RAW; wanted = 1; raw_file(); } else running = CANON;
+    }
+    if (end_at && now >= end_at) { end_at = 0; running = NONE; }
+}
+""" + code + """
+static void fresh(void) { assert(!running); presses = 0; now += 60000; }
+static void clip_is(const char *want) {
+    char clip[96];
+    plat_last_clip(clip, sizeof(clip));
+    if (strcmp(clip, want)) { fprintf(stderr, "clip '%s', expected '%s'\\n", clip, want); assert(0); }
 }
 int main(void) {
-    ready = 1;
-    assert(plat_video_start() == 1 && elapsed == 2000 && !presses);
-    assert(video_file_before == -1);
-    assert(!schedule_movie_start_tracked());
-    schedule_movie_start(); /* cannot replace the tracked request */
-    trigger = 4600;
-    shoot_step();
-    assert(presses == 1 && plat_video_start_poll() == 0);
-    recording = trigger = 0;
-    assert(plat_video_start() == 1);
-    recording = 1; /* manual start before our task could run */
-    assert(plat_video_start_poll() == 1);
-    shoot_step();
-    assert(presses == 1 && plat_video_start_poll() < 0);
-    recording = ready = 0;
-    assert(plat_video_start() == 1);
-    shoot_step();
-    assert(plat_video_start_poll() < 0 && presses == 1);
-    ready = 1;
-    schedule_movie_start();
-    assert(plat_video_start() < 0);
-    shoot_step();
-    assert(presses == 2 && plat_video_start_poll() < 0);
+    char want[96];
+    /* Canon: one press each way, named by the file counter. */
+    assert(!plat_video_backend_block(CANON) && plat_video_backend_block(RAW));
+    assert(!plat_video_start() && plat_video_recorder() == MOVIE_REC_CANON && presses == 1);
+    assert(!plat_video_stop() && presses == 2);
+    clip_is("/DCIM/100EOS5D/IMG_0101.MOV");
+    /* Canon locks its UI while it stops: wait for it, without a second press. */
+    fresh(); assert(!plat_video_start()); lock_ms = 900;
+    assert(!plat_video_stop() && presses == 2 && !running);
+    /* A lock that outlasts the retry time still gets no second press. */
+    fresh(); assert(!plat_video_start()); lock_ms = 4000;
+    assert(plat_video_stop() < 0 && presses == 2 && running);
+    msleep(4000); assert(!plat_video_stop() && presses == 2);
+    lock_ms = 0;
+    /* A menu opened before the stop: refused without a press. */
+    fresh(); assert(!plat_video_start()); menu = 1;
+    assert(plat_video_stop() < 0 && presses == 1); menu = 0;
+    assert(!plat_video_stop() && presses == 2);
+    /* A lost stop press is repeated once, never twice. */
+    fresh(); assert(!plat_video_start()); ignore = 1;
+    assert(!plat_video_stop() && presses == 3);
+    fresh(); assert(!plat_video_start()); ignore = 9;
+    assert(plat_video_stop() < 0 && presses == 3 && !plat_video_saving());
+    assert(plat_video_stop() < 0 && presses == 3);
+    ignore = 0; running = NONE; movie_posts = 0;
+
+    /* ML RAW across midnight. An old clip already has the first name. */
+    raw_on = 1; now = 108000; locked_until = 0; presses = 0; warm = 1500;
+    assert(plat_video_backend_block(CANON) && !plat_video_backend_block(RAW));
+    video_mode_fps = 24; assert(plat_video_backend_block(RAW)); video_mode_fps = 25;
+    raw_card = 1; assert(plat_video_backend_block(RAW)); raw_card = 0;
+    create("R235959.MLV"); create("R000000.MLV"); create("R000002.MLV");
+    assert(!plat_video_start() && plat_video_recorder() == MOVIE_REC_RAW && presses == 1);
+    drain = 3000;
+    assert(!plat_video_stop() && presses == 2); /* saving outlasts the 2.5 s retry */
+    snprintf(want, sizeof(want), "%s", files[nfiles - 1] + 2);
+    assert(strstr(want, "MLV"));
+    clip_is(want);
+    /* A long save: stopped, still saving, no further press. */
+    fresh(); assert(!plat_video_start()); drain = 12000;
+    assert(plat_video_stop() < 0 && plat_video_saving() && presses == 2);
+    assert(!plat_video_stop() && presses == 2 && !running);
+    snprintf(want, sizeof(want), "%s", files[nfiles - 1] + 2);
+    clip_is(want);
+    /* A lost RAW stop press is repeated once if the recorder says so. */
+    fresh(); assert(!plat_video_start()); ignore = 1; drain = 0;
+    assert(!plat_video_stop() && presses == 3);
+    /* A recorder without the status query never gets a second press. */
+    fresh(); assert(!plat_video_start()); old_mlite = 1; drain = 3000;
+    assert(!plat_video_stop() && presses == 2);
+    old_mlite = 0;
+    /* The menu opened while saving does not matter: nothing is pressed. */
+    fresh(); assert(!plat_video_start()); drain = 12000;
+    assert(plat_video_stop() < 0); menu = 1;
+    assert(!plat_video_stop() && presses == 2); menu = 0;
+
+    /* The switch is on but Canon's recorder ran: use the file counter. */
+    fresh(); proxy = 1;
+    assert(!plat_video_start() && plat_video_recorder() == MOVIE_REC_CANON && !plat_video_stop());
+    snprintf(want, sizeof(want), "/DCIM/100EOS5D/IMG_%04d.MOV", card.file_number);
+    clip_is(want);
+    /* No recording at all: no clip, even with an older one present. */
+    proxy = 0; fresh(); ignore = 1;
+    assert(plat_video_start() == 1); now += 8000;
+    assert(plat_video_start_poll() < 0);
+    clip_is("");
+    return 0;
 }
 """)
 
@@ -1790,7 +1888,7 @@ if __name__ == '__main__':
     formatter = Path(__file__).resolve().parent / 'tests' / 'unsigned_host.c'
     run(f'#include "{formatter}"\n')
     recorder_stack()
-    tracked_movie_start()
+    movie_button()
     dma_ownership()
     capture_worker()
     jpeg_completion()

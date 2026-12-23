@@ -6,6 +6,11 @@ static int shot_count(int *count)
     return plat_shutter_count_per_shot() && plat_shutter_count(count) == 0;
 }
 
+static const char *recorder_name(int recorder)
+{
+    return recorder == MOVIE_REC_RAW ? "ml_raw" : recorder == MOVIE_REC_CANON ? "canon" : "unknown";
+}
+
 static int saved_file_bytes(const char *logical, uint32_t *size)
 {
     char dest[8];
@@ -685,6 +690,7 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
     }
     if (strcmp(name, "video_start") == 0) {
         char backend[12], job[MCP_ID_MAX];
+        int want;
         const char *why = plat_unavailable_reason(name);
         if (why && why[0]) {
             mcp_err_set(err, "UNSUPPORTED", why, 0, "not_applied");
@@ -714,16 +720,21 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
                         0, "not_applied");
             return -1;
         }
-        if (strcmp(backend, "ml_raw") == 0 && !plat_is_fake()) {
-            mcp_err_set(err, "UNSUPPORTED", "ML RAW recording control is not validated for MCP", 0, "not_applied");
-            return -1;
-        }
+        want = strcmp(backend, "ml_raw") == 0 ? MOVIE_REC_RAW : MOVIE_REC_CANON;
         {
             uint32_t max_duration = 0;
             if (json_get_u32(args, "max_duration_s", &max_duration, 0, err) < 0) return -1;
             if (max_duration > 3600) {
                 mcp_err_set(err, "OUT_OF_RANGE", "max duration must be 0..3600 seconds", 0, "not_applied");
                 return -1;
+            }
+            {
+                const char *block = plat_video_block_reason();
+                if (!block || !block[0]) block = plat_video_backend_block(want);
+                if (block && block[0]) {
+                    mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", block, 0, "not_applied");
+                    return -1;
+                }
             }
             int started_at = plat_now_ms();
             int status = plat_video_start();
@@ -737,6 +748,8 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
             }
             mcp_video_start_ms = started_at;
             mcp_video_max_s = max_duration;
+            mcp_video_want = want;
+            mcp_video_stop_misses = 0;
             mcp_recording_owned = status == 0;
             if (status > 0) {
                 mcp_out d;
@@ -751,13 +764,37 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
                 mcp_puts(&d, mcp_recording_owned ? "true}" : "false}");
                 return -1;
             }
+            if (plat_video_recorder() != want) {
+                char msg[160], clip[80];
+                mcp_out m;
+                int stopped = plat_video_stop() == 0 && !plat_is_recording();
+                clip[0] = 0;
+                if (stopped) {
+                    plat_last_clip(clip, (int)sizeof(clip));
+                    mcp_clear_capture_state();
+                } else {
+                    mcp_video_max_s = 1; /* the worker keeps trying */
+                }
+                mcp_bump_revision();
+                mcp_out_init(&m, msg, (int)sizeof(msg));
+                mcp_puts(&m, want == MOVIE_REC_RAW ? "Canon video started instead of ML RAW; "
+                                                   : "ML RAW started instead of Canon video; ");
+                mcp_puts(&m, stopped ? "stopped, clip " : "it is still recording, use video_stop");
+                if (stopped) mcp_puts(&m, clip[0] ? clip : "not identified");
+                mcp_err_set(err, "OUTCOME_UNKNOWN", msg, 0, "unknown");
+                return -1;
+            }
         }
         if (mcp_job_create("succeeded", "rec-1", job) < 0) job[0] = 0;
         mcp_bump_revision();
         mcp_write_ok_prefix(r);
         mcp_puts(r, "{\"job_id\":");
         mcp_put_job_id(r, job);
-        mcp_puts(r, ",\"state\":\"succeeded\",\"recording_id\":\"rec-1\",\"max_duration_s\":");
+        mcp_puts(r, ",\"state\":\"succeeded\",\"recording_id\":\"rec-1\",\"recorder\":");
+        mcp_put_json_str(r, recorder_name(want));
+        if (want == MOVIE_REC_RAW)
+            mcp_puts(r, ",\"note\":\"ML prepares the card first; the first frame can come 1 to 8 s later\"");
+        mcp_puts(r, ",\"max_duration_s\":");
         mcp_put_u32(r, mcp_video_max_s);
         mcp_putc(r, '}');
         mcp_write_ok_suffix(r);
@@ -780,6 +817,8 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
         mcp_write_ok_prefix(r);
         mcp_puts(r, "{\"state\":");
         mcp_put_json_str(r, plat_is_recording() ? "recording" : "idle");
+        mcp_puts(r, ",\"recorder\":");
+        if (plat_is_recording()) mcp_put_json_str(r, recorder_name(plat_video_recorder())); else mcp_puts(r, "null");
         mcp_puts(r, ",\"start_pending\":");
         mcp_puts(r, mcp_video_start_pending ? "true" : "false");
         mcp_puts(r, ",\"elapsed_ms\":");
@@ -834,8 +873,19 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
                 mcp_write_ok_suffix(r);
                 return 0;
             }
-            mcp_err_set(err, "OUTCOME_UNKNOWN", "recording stopped but the clip file was not identified", 0, "unknown");
-            return -1;
+            if (++mcp_video_stop_misses < 2) {
+                mcp_err_set(err, "OUTCOME_UNKNOWN", "recording stopped but the clip file was not identified", 0, "unknown");
+                return -1;
+            }
+            /* Asked twice. Nothing records, so do not hold the camera for it. */
+            mcp_clear_capture_state();
+            mcp_bump_revision();
+            mcp_apply_deferred_expired_lock();
+            mcp_write_ok_prefix(r);
+            mcp_puts(r, "{\"state\":\"unknown\",\"finalized\":false,\"file\":null,"
+                        "\"reason\":\"recording stopped; the clip was not identified and is no longer tracked\"}");
+            mcp_write_ok_suffix(r);
+            return 0;
         }
         if (mcp_video_pending_clip[0] == '/') {
             char clip[80];
@@ -882,14 +932,15 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
             mcp_err_set(err, "PERMISSION_DENIED", "recording was not started by MCP", 0, "not_applied");
             return -1;
         }
-        if (!plat_is_recording() && !plat_is_fake()) {
-            mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "camera is not recording", 0, "not_applied");
-            return -1;
-        }
+        /* An owned recording that already ended is finalized below. */
         {
         uint64_t free_before = 0, free_after = 0;
         int have_free_before = plat_shooting_free(&free_before) == 0;
         if (plat_video_stop() < 0) {
+            if (plat_video_saving()) {
+                mcp_err_set(err, "TIMEOUT", "ML RAW stopped and is still saving; call video_stop again", 1, "unknown");
+                return -1;
+            }
             mcp_err_set(err, "IO_ERROR", "recording did not stop", 1, "unknown");
             return -1;
         }
@@ -921,6 +972,7 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
             if (!have) {
                 mcp_video_stop_unknown = 1;
                 mcp_apply_deferred_expired_lock();
+                mcp_video_stop_misses = 1;
                 mcp_err_set(err, "OUTCOME_UNKNOWN", "recording stopped but the clip file was not identified", 0, "unknown");
                 return -1;
             }
