@@ -8,12 +8,27 @@ static uint32_t bulk_hid, bulk_off, bulk_len, bulk_got, bulk_rc;
  * while worker_in_poll makes the handler refuse every operation. */
 static uint8_t *bulk_buf;
 static int bulk_last_read_ms;
+static uint32_t bulk_completed_ms;
+static int bulk_burst;
+
+/* Short waits only while adjacent chunks are likely. The worker still
+ * yields between polls and all card I/O stays off the PTP task. */
+int mcp_worker_delay_ms(void)
+{
+    if (bulk_state == 1) return 2;
+    if (bulk_burst) {
+        if ((uint32_t)plat_now_ms() - bulk_completed_ms < 100u) return 2;
+        bulk_burst = 0;
+    }
+    return 20;
+}
 #ifdef MCP_HOST
 int mcp_host_defer_bulk;
 #endif
 
 void mcp_bulk_reset(void)
 {
+    bulk_burst = 0;
     bulk_state = 0;
     bulk_op = 0;
     bulk_hid = bulk_off = bulk_len = bulk_got = bulk_rc = 0;
@@ -184,6 +199,8 @@ void mcp_bulk_service(void)
             bulk_state = 3;
             return;
         }
+        bulk_completed_ms = (uint32_t)plat_now_ms();
+        bulk_burst = 1;
         asm volatile("" ::: "memory");
         bulk_state = 2;
         return;
@@ -195,6 +212,8 @@ void mcp_bulk_service(void)
             bulk_state = 3;
             return;
         }
+        bulk_completed_ms = (uint32_t)plat_now_ms();
+        bulk_burst = 1;
         asm volatile("" ::: "memory");
         bulk_state = 2;
         return;
