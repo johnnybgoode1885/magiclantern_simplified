@@ -1,4 +1,4 @@
-"""Check seven preview PNGs against ARM output and the real ML palette."""
+"""Check the preview PNGs against ARM output and the real ML palette."""
 from pathlib import Path
 import re
 import subprocess
@@ -19,8 +19,8 @@ with tempfile.TemporaryDirectory() as tmp:
                     '-Wl,-e,_start',tests/'panel_arm.c','-o',arm],check=True)
     subprocess.run(['cc','-O2',tests/'panel_preview.c','-lpng','-o',host],check=True)
     frames = subprocess.check_output(['qemu-arm','-cpu','cortex-r5',arm],timeout=10)
-    assert len(frames)==8*960*540
-    for i in range(8):
+    assert len(frames)==9*960*540
+    for i in range(9):
         path=out/f'panel-{i}.png'
         subprocess.run([host,str(i),path],check=True,cwd=root)
         rows=[(i*540+y)*960+120 for y in range(30,510)]

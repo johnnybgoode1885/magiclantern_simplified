@@ -249,8 +249,11 @@ def exercise(pipe):
     assert request(RAW, 0x52415720, upload=module)[0] == OK
     key(0)
     assert request(FILES, 5)[0] == ERROR
+    key(23)  # INFO marks the box, SET stores the choice
+    assert control.chooser(request, "status")["chooser"]
     key(9)  # SET
     key(10)
+    assert not control.chooser(request, "status")["chooser"]
     assert not control.run(inspect, "inspect")["selector_waiting"]
     assert request(RAW, control.BASE + 52)[0] == ERROR
     assert request(RAW, control.BASE + 32, download=True)[0] == ERROR

@@ -42,6 +42,9 @@ static void disk_poll(void)
                  * the startup path to wake playback and route the dials.
                  * A new SET is required before sharing the card again. */
                 popup=(struct usb_selector){0};
+                /* Without the list, sharing again would undo the eject.
+                 * Stay in PTP until the cable is unplugged. */
+                if (!usb_chooser) popup.connected=1;
             }
         }
     }

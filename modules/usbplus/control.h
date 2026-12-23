@@ -242,6 +242,9 @@ static int usb_control_request(struct ptp_context *ctx, uint32_t page, struct pt
             if (page != USB_CONTROL_BASE + 51)
             {
                 if (!idle || !usb_ptp_active() || sensor_cleaning) return 0;
+                /* Off from the host means PTP. Keep a choice remembered
+                 * on the camera if asking was already off. */
+                if (page == USB_CONTROL_BASE + 52 && usb_chooser) usb_default = USB_PTP;
                 usb_chooser = page == USB_CONTROL_BASE + 53;
             }
             r->param_count = 2;

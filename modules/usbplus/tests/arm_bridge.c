@@ -308,6 +308,9 @@ void _start(void)
     while (cfg->name && strcmp(cfg->name, "usb_chooser")) cfg++;
     CHECK(cfg->name && !strcmp(cfg->ref->key, "usb.chooser"));
     CHECK(cfg->ref->initial == 1 && *cfg->ref->value == 1);
+    cfg = __module_config_rawusb;
+    while (cfg->name && strcmp(cfg->name, "usb_default")) cfg++;
+    CHECK(cfg->name && !strcmp(cfg->ref->key, "usb.default") && !*cfg->ref->value);
     files_ready = 1;
     FIO_WriteFile(FIO_CreateFile("ML/LOGS/RAWTRACE.CSV"),"test\n",5);
     /* Minimal boot sector for read-only transport tests. */
@@ -344,6 +347,8 @@ void _start(void)
                 popup=(struct usb_selector){0};
                 usb_painted=1;
                 CHECK(usb_step(USB_PTP,1)==USB_FILES);
+                struct usb_selector quiet={0};
+                CHECK(usb_auto_poll(&quiet, 0, USB_FILES, 0) && !quiet.visible);
                 CHECK(!usb_select_poll(&popup, 1, 0, USB_FILES, 0));
                 if (hdr[1]==98) continue;
                 CHECK(usb_select_poll(&popup, 1, 0, USB_FILES, 800) == 1);

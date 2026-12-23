@@ -50,7 +50,7 @@ static int usb_backdrop_copy(int restore)
         if (indexed == usb_indexed)
             memcpy(indexed-USB_ORIGIN, usb_saved, USB_PIXELS);
         if (indexed == usb_indexed && rgba == usb_rgba &&
-            gui_state == usb_saved_gui && !!lv == usb_saved_lv && !gui_menu_shown())
+            (gui_state == usb_saved_gui || usb_play_attempted) && !!lv == usb_saved_lv && !gui_menu_shown())
         {
             memcpy(rgba, usb_saved+USB_PIXELS, 4*USB_PIXELS);
             usb_restores++;
