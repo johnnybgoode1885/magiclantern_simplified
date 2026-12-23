@@ -18,6 +18,17 @@ def run(program):
         subprocess.run([exe], check=True)
 
 
+def recorder_stack():
+    folder = modules / 'raw_video/mlv_lite'
+    source = (folder / 'mlv_lite_5d4.c').read_text()
+    restart = (folder / 'recorder_restart.h').read_text()
+    size = re.search(r'#define RAW4K_STACK_BYTES (\w+)', source)
+    assert size and int(size[1], 0) >= 8192
+    for text, entry in ((source, 'raw4k_task'), (restart, 'restart_worker')):
+        calls = re.findall(r'task_create\("raw4k_task",\s*[^,]+,\s*([^,]+),\s*(\w+)', text)
+        assert calls == [('RAW4K_STACK_BYTES', entry)], calls
+
+
 def tracked_movie_start():
     # Exercise the actual scheduler and platform timeout with a synthetic
     # shooting task. This port keeps native movie control disabled.
@@ -1778,6 +1789,7 @@ common = '#include <stdint.h>\n#include <stdio.h>\n#include <assert.h>\n'
 if __name__ == '__main__':
     formatter = Path(__file__).resolve().parent / 'tests' / 'unsigned_host.c'
     run(f'#include "{formatter}"\n')
+    recorder_stack()
     tracked_movie_start()
     dma_ownership()
     capture_worker()

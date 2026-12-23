@@ -90,7 +90,7 @@ static int restart_handoff(void)
     restart_phase = RR_STARTING;
     restart_old = get_current_task_id();
     restart_new = 0;
-    unsigned id = task_create("raw4k_task", 0x1c, 0x1000, restart_worker, 0);
+    unsigned id = task_create("raw4k_task", 0x1c, RAW4K_STACK_BYTES, restart_worker, 0);
     if (id && !(id & 1)) return 1;
     restart_phase = RR_REFUSED;
     return 0;
