@@ -546,7 +546,10 @@ int mcp_policy_check(const struct mcp_tool_desc *tool, const jobject *args, cons
         mcp_err_set(err, "UNSUPPORTED", "host-only tool", 0, "not_applied");
         return -1;
     }
-    if (mcp_lease_finalize_only) {
+    if (mcp_lease_finalize_only &&
+        /* Nothing is recording: reading the card helps to find the clip. */
+        !(tool->read_only && tool->profile == 0 && strncmp(tool->name, "fs_", 3) == 0 &&
+          !mcp_video_start_pending && !plat_is_recording())) {
         if (strcmp(tool->name, "video_stop") != 0 &&
             strcmp(tool->name, "video_status") != 0 &&
             strcmp(tool->name, "camera_info") != 0 &&

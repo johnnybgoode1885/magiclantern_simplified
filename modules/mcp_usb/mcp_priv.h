@@ -187,6 +187,10 @@ extern int mcp_video_start_pending;
 void mcp_reconcile_video_start(void);
 int mcp_video_needs_finalize(void);
 extern int mcp_video_stop_unknown;
+/* video_stop answers so far that could not name the clip. */
+extern int mcp_video_stop_misses;
+/* MOVIE_REC_* asked for by the last video_start. */
+extern int mcp_video_want;
 extern char mcp_video_pending_clip[80];
 extern int mcp_watch_until_ms;
 char plat_drive_letter(const char *volume);
@@ -379,6 +383,22 @@ void plat_delay_ms(int ms);
 int plat_video_start(void);
 int plat_video_start_poll(void);
 int plat_video_stop(void);
+/* Non-NULL when video_start must not post the record button. */
+const char *plat_video_block_reason(void);
+const char *movie_start_block(int movie, int lv, int paused, int menu,
+                              int halfshutter, int ui_locked);
+enum { MOVIE_STOP_WAIT = 0, MOVIE_STOP_POST = 1, MOVIE_STOP_DONE = 2 };
+int movie_stop_action(int recording, int rec_age_ms, int posts, int since_post_ms);
+int movie_start_result(int recording, int since_post_ms);
+enum { MOVIE_REC_NONE = 0, MOVIE_REC_CANON = 1, MOVIE_REC_RAW = 2 };
+const char *movie_backend_block(int want, int raw_on, int fhd25, int other_card);
+int movie_raw_stop_action(int recording, int rec_age_ms, int posts, int since_post_ms, int still_wanted);
+int movie_raw_name(char *out, int cap, int second_of_day, int number);
+/* Which recorder runs now, and why the wanted one cannot start (or NULL). */
+int plat_video_recorder(void);
+const char *plat_video_backend_block(int want);
+/* ML RAW accepted the stop and is still writing its buffers. */
+int plat_video_saving(void);
 void plat_last_clip(char *out, int cap);
 int plat_lv_enable(void);
 int plat_lv_disable(void);

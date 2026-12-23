@@ -10,6 +10,8 @@ int mcp_confirm_each = 1;
 int mcp_recording_owned;
 int mcp_video_start_pending;
 int mcp_video_stop_unknown;
+int mcp_video_stop_misses;
+int mcp_video_want;
 char mcp_video_pending_clip[80];
 int mcp_expired_lock;
 int mcp_lease_finalize_only;
@@ -154,6 +156,9 @@ void mcp_reconcile_video_start(void)
     if (status > 0) return;
     mcp_video_start_pending = 0;
     mcp_recording_owned = status == 0;
+    /* The other recorder took the button: let the duration limit end it now. */
+    if (mcp_recording_owned && mcp_video_want && plat_video_recorder() != mcp_video_want)
+        mcp_video_max_s = 1;
     if (!mcp_recording_owned) {
         mcp_video_max_s = 0;
         mcp_video_start_ms = 0;
@@ -166,6 +171,7 @@ void mcp_clear_capture_state(void)
     mcp_video_start_pending = 0;
     mcp_recording_owned = 0;
     mcp_video_stop_unknown = 0;
+    mcp_video_stop_misses = 0;
     mcp_video_pending_clip[0] = 0;
     mcp_video_max_s = 0;
     mcp_video_start_ms = 0;
