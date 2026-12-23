@@ -63,6 +63,17 @@ static int bulk_match(int op, uint32_t hid, uint32_t off, uint32_t len)
     return bulk_op == op && bulk_hid == hid && bulk_off == off && bulk_len == len;
 }
 
+int mcp_bulk_pending_read(uint32_t id)
+{
+    return bulk_state != 0 && bulk_op == 1 && bulk_hid == id;
+}
+
+static void read_delivered(mcp_handle *h, uint32_t offset, uint32_t got)
+{
+    h->read_ms = (uint32_t)plat_now_ms();
+    h->read_active = offset + got < h->size - h->offset;
+}
+
 static int bulk_file_read_now(mcp_handle *h, uint32_t offset, uint32_t length,
                              uint8_t *out, uint32_t *got, uint32_t *rc)
 {
@@ -70,7 +81,6 @@ static int bulk_file_read_now(mcp_handle *h, uint32_t offset, uint32_t length,
     int is_dir = 0;
     uint32_t now_size = 0, now_mtime = 0, now_attr = 0;
     char now_etag[48];
-    h->closed = 0;
     if (h->offset > h->size) {
         *rc = PTP_RC_PARAM;
         return -1;
@@ -862,6 +872,7 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
                     return -1;
                 }
                 if (bulk_file_read_now(h, offset, length, out, &got, rc) < 0) return -1;
+                read_delivered(h, offset, got);
                 *out_len = got;
                 return 0;
             }
@@ -870,6 +881,7 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
                 asm volatile("" ::: "memory");
                 if (reply) *reply = bulk_buf;
                 else memcpy(out, bulk_buf, bulk_got);
+                read_delivered(h, offset, bulk_got);
                 *out_len = bulk_got;
                 bulk_state = 0;
                 return 0;

@@ -91,7 +91,8 @@ typedef struct {
     char sha256[65];
     uint8_t *blob;       /* memory-backed uploads and preview frames */
     uint32_t blob_cap;
-    int closed;
+    uint32_t read_ms;
+    int read_active;
     uint32_t etag_seq;
 } mcp_handle;
 
@@ -240,6 +241,7 @@ mcp_handle *mcp_handle_find_id(uint32_t id);
 mcp_handle *mcp_handle_find_str(const char *id);
 void mcp_handle_release(mcp_handle *h);
 void mcp_stage_gc(void);
+int mcp_bulk_pending_read(uint32_t id);
 void mcp_bulk_service(void);
 void mcp_bulk_reset(void);
 int mcp_bulk_ensure(void);
