@@ -373,47 +373,54 @@ static void mix_span(const char *native, uint32_t off, uint32_t n, uint32_t *mix
     mix_bytes(mix, buf, (int)got);
 }
 
+struct list_page {
+    char *names;
+    int ncap, count, *dirs;
+    uint32_t *sizes, *mtimes;
+};
+
+static void copy_entry(void *ctx, const char *name, int dir, uint32_t size, uint32_t mtime)
+{
+    struct list_page *page = ctx;
+    int i = page->count++;
+    memcpy(page->names + i * page->ncap, name, strlen(name) + 1);
+    if (page->dirs) page->dirs[i] = dir;
+    if (page->sizes) page->sizes[i] = size;
+    if (page->mtimes) page->mtimes[i] = mtime;
+}
+
+int plat_fs_list_page(const char *native, int start, int limit, char *names, int ncap,
+                      int *dirs, uint32_t *sizes, uint32_t *mtimes, int *more, int *walked)
+{
+    struct list_page page = {names, ncap, 0, dirs, sizes, mtimes};
+    if (!names) return -1;
+    return plat_fs_walk(native, start, limit, ncap, 0, copy_entry, &page, more, walked);
+}
+
+static void mix_entry(void *ctx, const char *name, int dir, uint32_t size, uint32_t mtime)
+{
+    uint32_t *mix = ctx;
+    mix_bytes(mix, (const uint8_t *)name, (int)strlen(name));
+    *mix ^= size * 131u;
+    *mix ^= mtime;
+    if (dir) *mix ^= 0x80000000u;
+}
+
 static void etag_of_file(const char *native, uint32_t size, uint32_t mtime, int is_dir, char *out, int cap)
 {
     uint32_t mix = size ^ (mtime * 16777619u);
     mcp_out o;
     mix_bytes(&mix, (const uint8_t *)native, (int)strlen(native));
     if (is_dir) {
-        struct etag_page { char names[32][128]; int isdirs[32]; uint32_t sizes[32], mtimes[32]; };
-        struct etag_small { char names[8][128]; int isdirs[8]; uint32_t sizes[8], mtimes[8]; } small;
-        struct etag_page *big = plat_alloc(sizeof(*big));
-        char *names = big ? &big->names[0][0] : &small.names[0][0];
-        int *isdirs = big ? big->isdirs : small.isdirs;
-        uint32_t *sizes = big ? big->sizes : small.sizes;
-        uint32_t *mtimes = big ? big->mtimes : small.mtimes;
-        int page = big ? 32 : 8;
-        int start = 0, filled, walked, i, has_more = 0;
-        /* One walk per page. Per-index plat_fs_list restarts FindFirst and stalls the body.
-         * Entries are mixed one by one, so the page size does not change the etag. */
-        while (start < 4096) {
-            int want = page;
-            if (start + want > 4096) want = 4096 - start;
-            walked = 0;
-            filled = plat_fs_list_page(native, start, want, names, 128,
-                                       isdirs, sizes, mtimes, &has_more, &walked);
-            if (filled < 0) {
-                mix ^= 0xA5A5A5A5u ^ (uint32_t)start;
-                break;
-            }
-            if (walked == 0) break;
-            for (i = 0; i < filled; i++) {
-                const char *name = names + i * 128;
-                mix_bytes(&mix, (const uint8_t *)name, (int)strlen(name));
-                mix ^= sizes[i] * 131u;
-                mix ^= mtimes[i];
-                if (isdirs[i]) mix ^= 0x80000000u;
-            }
-            start += walked;
-            if (!has_more) break;
+        /* Keep the original order and truncation marker without reopening
+         * the directory for every page. Skipped names consume budget too. */
+        int walked = 0, more = 0;
+        if (plat_fs_walk(native, 0, 4096, 128, 4096, mix_entry, &mix, &more, &walked) < 0) {
+            out[0] = 0;
+            return;
         }
-        if (start == 4096 && has_more) mix ^= 0x33333333u;
-        mix ^= (uint32_t)start * 17u;
-        if (big) plat_free(big);
+        if (more) mix ^= 0x33333333u;
+        mix ^= (uint32_t)walked * 17u;
     } else if (size) {
         /* Weak etag: size/mtime/path plus first and last 256 bytes.
          * Full-file mix reopens FIO for every chunk and stalls list/stat on the body.

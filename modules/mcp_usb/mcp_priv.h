@@ -323,6 +323,10 @@ int plat_fs_space(const char *volume, uint64_t *free_bytes, uint64_t *total_byte
 int plat_fs_stat(const char *native, int *is_dir, uint32_t *size, uint32_t *mtime, uint32_t *attr);
 int plat_fs_probe(const char *native, int *is_dir, uint32_t *size);
 int plat_fs_list(const char *native, int index, char *name, int ncap, int *is_dir, uint32_t *size, uint32_t *mtime);
+typedef void (*mcp_entry_fn)(void *ctx, const char *name, int dir, uint32_t size, uint32_t mtime);
+/* A zero visit budget means only the returned-entry limit applies. */
+int plat_fs_walk(const char *native, int start, int limit, int ncap, int budget,
+                 mcp_entry_fn visit, void *ctx, int *has_more, int *walked);
 /* One directory walk: fill up to `limit` entries starting at 0-based `start`.
  * `names` holds `limit` consecutive buffers of `ncap` bytes each.
  * Returns filled count, or -1 on failure. *has_more is set when more remain.

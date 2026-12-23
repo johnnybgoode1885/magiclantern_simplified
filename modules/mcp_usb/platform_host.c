@@ -252,10 +252,9 @@ int plat_fs_stat(const char *native, int *is_dir, uint32_t *size, uint32_t *mtim
     *attr = f->is_dir ? 0x10 : 0x20;
     return 0;
 }
-int plat_fs_list_page(const char *native, int start, int limit,
-                      char *names, int ncap,
-                      int *is_dir, uint32_t *size, uint32_t *mtime,
-                      int *has_more, int *walked)
+int plat_host_dir_walks;
+int plat_fs_walk(const char *native, int start, int limit, int ncap, int budget,
+                 mcp_entry_fn visit, void *ctx, int *has_more, int *walked)
 {
     int i, seen = 0, filled = 0;
     fake_file *dir;
@@ -264,7 +263,8 @@ int plat_fs_list_page(const char *native, int start, int limit,
     char vol[4];
     if (has_more) *has_more = 0;
     if (walked) *walked = 0;
-    if (start < 0 || limit < 1 || !names || ncap < 2) return -1;
+    if (start < 0 || limit < 1 || !visit || ncap < 2) return -1;
+    plat_host_dir_walks++;
     ensure_seed();
     dir = find_file(native);
     if (!dir || !dir->is_dir) return -1;
@@ -276,7 +276,6 @@ int plat_fs_list_page(const char *native, int start, int limit,
     prefix[MCP_PATH_MAX - 1] = 0;
     for (i = 0; i < MCP_FS_FILES; i++) {
         const char *rest;
-        char *slot;
         if (!files[i].used || strcmp(files[i].volume, vol) != 0) continue;
         if (strcmp(files[i].path, prefix) == 0) continue;
         if (strcmp(prefix, "/") == 0) {
@@ -293,7 +292,7 @@ int plat_fs_list_page(const char *native, int start, int limit,
             seen++;
             continue;
         }
-        if (filled >= limit) {
+        if (filled >= limit || (budget && seen - start >= budget)) {
             if (has_more) *has_more = 1;
             break;
         }
@@ -301,12 +300,7 @@ int plat_fs_list_page(const char *native, int start, int limit,
             seen++;
             continue;
         }
-        slot = names + filled * ncap;
-        strncpy(slot, rest, (size_t)ncap - 1);
-        slot[ncap - 1] = 0;
-        if (is_dir) is_dir[filled] = files[i].is_dir;
-        if (size) size[filled] = files[i].size;
-        if (mtime) mtime[filled] = files[i].mtime;
+        visit(ctx, rest, files[i].is_dir, files[i].size, files[i].mtime);
         filled++;
         seen++;
     }

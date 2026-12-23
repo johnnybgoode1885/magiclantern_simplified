@@ -104,20 +104,45 @@ static void test_schema_prop_exact(void)
            "schema property lookup must match exact keys, not prefixes");
 }
 
-static void test_dir_etag_page_size(void)
+extern int plat_host_dir_walks;
+static void test_dir_etag_walk(void)
 {
     char a[64], b[64], path[64];
-    int i;
-    plat_fs_mkdir("B:/ETAGDIR");
-    for (i = 0; i < 20; i++) {
-        snprintf(path, sizeof(path), "B:/ETAGDIR/F%02d.TXT", i);
-        plat_fs_write_all(path, (const uint8_t *)path, (uint32_t)strlen(path));
+    int i, start = 0, more = 0, walked = 0;
+    uint32_t mix, size, mtime, attr;
+    int isdir;
+    const char *dir = "B:/ETAGDIR";
+    plat_fs_mkdir(dir);
+    for (i = 0; i < 40; i++) {
+        snprintf(path, sizeof(path), "%s/F%02d.TXT", dir, i);
+        expect(plat_fs_write_all(path, (const uint8_t *)path, (uint32_t)strlen(path)) == 0,
+               "seed a directory larger than a page");
     }
-    mcp_etag_of_path("B:/ETAGDIR", a, sizeof(a));
-    mcp_host_failpoint = 7;
-    mcp_host_fail_skip = 0;
-    mcp_etag_of_path("B:/ETAGDIR", b, sizeof(b));
-    expect(a[0] && strcmp(a, b) == 0, "directory etag does not depend on the listing page size");
+    /* Reference digest from the old paginated traversal. */
+    expect(plat_fs_stat(dir, &isdir, &size, &mtime, &attr) == 0 && isdir, "stat directory");
+    mix = size ^ (mtime * 16777619u);
+    for (i = 0; dir[i]; i++) mix = mix * 16777619u ^ (uint8_t)dir[i];
+    do {
+        char names[8][128];
+        int dirs[8], j;
+        uint32_t sizes[8], times[8];
+        int n = plat_fs_list_page(dir, start, 8, names[0], 128, dirs, sizes, times, &more, &walked);
+        if (n <= 0) break;
+        for (i = 0; i < n; i++) {
+            for (j = 0; names[i][j]; j++) mix = mix * 16777619u ^ (uint8_t)names[i][j];
+            mix ^= sizes[i] * 131u ^ times[i] ^ (dirs[i] ? 0x80000000u : 0);
+        }
+        start += walked;
+    } while (more);
+    expect(start == 40, "pagination visits every child");
+    plat_host_dir_walks = 0;
+    mcp_etag_of_path(dir, a, sizeof(a));
+    expect(plat_host_dir_walks == 1, "a directory etag uses one traversal");
+    snprintf(b, sizeof(b), "e%u-%u-%u", size, mtime, mix ^ (uint32_t)start * 17u);
+    expect(strcmp(a, b) == 0, "streamed digest matches paginated metadata");
+    plat_fs_write_all(path, (const uint8_t *)"x", 1);
+    mcp_etag_of_path(dir, b, sizeof(b));
+    expect(strcmp(a, b) != 0, "a change beyond page one changes the directory etag");
 }
 
 static void test_schema_decode(void)
@@ -3993,7 +4018,7 @@ int main(void)
     test_json();
     test_schema_prop_exact();
     test_schema_decode();
-    test_dir_etag_page_size();
+    test_dir_etag_walk();
     test_schema_pattern_and_item_len();
     test_path();
     test_hello_and_info();

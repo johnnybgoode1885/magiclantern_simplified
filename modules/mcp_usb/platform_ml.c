@@ -315,17 +315,15 @@ int plat_fs_stat(const char *native, int *isdir, uint32_t *size, uint32_t *mtime
     return 0;
 }
 
-int plat_fs_list_page(const char *native, int start, int limit,
-                      char *names, int ncap,
-                      int *isdir, uint32_t *size, uint32_t *mtime,
-                      int *has_more, int *walked)
+int plat_fs_walk(const char *native, int start, int limit, int ncap, int budget,
+                 mcp_entry_fn visit, void *ctx, int *has_more, int *walked)
 {
     struct fio_file *file;
     struct fio_dirent *dir;
     int seen = 0, filled = 0;
     if (has_more) *has_more = 0;
     if (walked) *walked = 0;
-    if (start < 0 || limit < 1 || !names || ncap < 2) return -1;
+    if (start < 0 || limit < 1 || !visit || ncap < 2) return -1;
     file = alloc_fio_file();
     if (!file) return -1;
     dir = FIO_FindFirstEx(native, file);
@@ -335,7 +333,6 @@ int plat_fs_list_page(const char *native, int start, int limit,
     }
     do {
         struct file_info info = convert_fio_file_info(file);
-        char *slot;
         int di;
         uint32_t sz, mt;
         /* An empty directory yields one entry with an empty name. */
@@ -346,7 +343,7 @@ int plat_fs_list_page(const char *native, int start, int limit,
             seen++;
             continue;
         }
-        if (filled >= limit) {
+        if (filled >= limit || (budget && seen - start >= budget)) {
             if (has_more) *has_more = 1;
             break;
         }
@@ -355,9 +352,6 @@ int plat_fs_list_page(const char *native, int start, int limit,
             seen++;
             continue;
         }
-        slot = names + filled * ncap;
-        strncpy(slot, info.name, (size_t)ncap - 1);
-        slot[ncap - 1] = 0;
         di = (info.mode & 0x10) ? 1 : 0;
         sz = info.size;
         mt = 0;
@@ -374,9 +368,7 @@ int plat_fs_list_page(const char *native, int start, int limit,
                 if (src == 0) sz = fsz;
             }
         }
-        if (isdir) isdir[filled] = di;
-        if (size) size[filled] = sz;
-        if (mtime) mtime[filled] = mt;
+        visit(ctx, info.name, di, sz, mt);
         filled++;
         seen++;
     } while (FIO_FindNextEx(dir, file) == 0);
