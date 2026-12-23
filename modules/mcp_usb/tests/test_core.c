@@ -3770,6 +3770,8 @@ static void test_bulk_queued(void)
     plat_fs_mkdir("B:/MCPSTG");
     plat_fs_write_all("B:/MCPSTG/QW", (const uint8_t *)"", 0);
     mcp_host_defer_bulk = 1;
+    mcp_bulk_reset();
+    expect(mcp_worker_delay_ms() == 20, "idle worker retains normal cadence");
     w = mcp_handle_alloc(2);
     expect(w != NULL, "queued write handle");
     if (!w) goto done;
@@ -3782,6 +3784,7 @@ static void test_bulk_queued(void)
     memcpy(in, data, 32);
     expect(mcp_wire(MCP_SUB_BULK_WRITE, w->id, 0, 0, 32, in, 32, out, sizeof(out), &out_len, &rc) < 0 && rc == PTP_RC_BUSY,
            "a staged write is queued for the worker");
+    expect(mcp_worker_delay_ms() == 2, "queued work shortens the next wait");
     expect(mcp_bulk_rx(32, &rc) == NULL && rc == PTP_RC_BUSY, "a retry while queued is drained and answered BUSY");
     mcp_worker_housekeeping();
     in = mcp_bulk_rx(32, &rc);
@@ -3790,6 +3793,9 @@ static void test_bulk_queued(void)
     memcpy(in, data, 32);
     expect(mcp_wire(MCP_SUB_BULK_WRITE, w->id, 0, 0, 32, in, 32, out, sizeof(out), &out_len, &rc) == 0,
            "the retried chunk completes");
+    expect(mcp_worker_delay_ms() == 2, "write completion keeps the burst active");
+    for (i = 0; i < 101; i++) plat_now_ms();
+    expect(mcp_worker_delay_ms() == 20, "a stalled host cannot leave the worker polling rapidly");
     expect(w->received == 32 && plat_fs_read("B:/MCPSTG/QW", 0, back, 32, &got) == 0 && got == 32 &&
            memcmp(back, data, 32) == 0, "the worker wrote the received bytes");
 
@@ -3805,6 +3811,9 @@ static void test_bulk_queued(void)
     expect(mcp_wire_ex(MCP_SUB_BULK_READ, r->id, 0, 0, MCP_BULK_CHUNK, NULL, 0, out, sizeof(out), &out_len, &reply, &rc) == 0 &&
            out_len == MCP_BULK_CHUNK && reply && memcmp(reply, data, MCP_BULK_CHUNK) == 0,
            "the read is served from the transfer buffer");
+    expect(mcp_worker_delay_ms() == 2, "read completion keeps the burst active");
+    mcp_bulk_reset();
+    expect(mcp_worker_delay_ms() == 20, "reset ends rapid polling");
     expect(mcp_wire_ex(MCP_SUB_BULK_READ, r->id, 0, 0, 16, NULL, 0, out, sizeof(out), &out_len, &reply, &rc) < 0 &&
            rc == PTP_RC_BUSY, "a second read is queued");
     mcp_worker_housekeeping();

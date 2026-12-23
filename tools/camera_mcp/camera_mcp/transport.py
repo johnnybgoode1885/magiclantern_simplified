@@ -23,6 +23,12 @@ ROOT = Path(__file__).resolve().parents[1]
 SIM = Path(__file__).resolve().parents[3] / "modules" / "mcp_usb" / "tests" / "mcp_sim"
 
 
+def _bulk_pause(busy: int) -> None:
+    # The first BUSY normally queues the chunk. Back off on a slow card
+    # without imposing a full idle poll interval on every transfer.
+    time.sleep((0.003, 0.006, 0.012, 0.020)[min(busy, 4) - 1])
+
+
 def _validate_hello(hello: dict) -> dict:
     if hello.get("magic") != "MLMP":
         raise RuntimeError("HELLO magic mismatch")
@@ -229,7 +235,7 @@ class SimTransport:
             rc, _ = self.call(BULK_WRITE, handle, offset & 0xFFFFFFFF, offset >> 32, len(data), data)
             if rc == 0x2019:
                 busy += 1
-                time.sleep(0.02)
+                _bulk_pause(busy)
         if rc != 0x2001:
             raise RuntimeError("BULK_WRITE failed")
 
@@ -241,7 +247,7 @@ class SimTransport:
             rc, data = self.call(BULK_READ, handle, offset & 0xFFFFFFFF, offset >> 32, length, b"")
             if rc == 0x2019:
                 busy += 1
-                time.sleep(0.02)
+                _bulk_pause(busy)
         if rc != 0x2001:
             raise RuntimeError("BULK_READ failed")
         if len(data) > length:
@@ -686,7 +692,7 @@ class UsbTransport:
             rc, _ = self.call(BULK_WRITE, handle, offset & 0xFFFFFFFF, offset >> 32, len(data), data)
             if rc == 0x2019:
                 busy += 1
-                time.sleep(0.02)
+                _bulk_pause(busy)
         if rc != self.OK:
             raise RuntimeError("BULK_WRITE failed")
 
@@ -698,7 +704,7 @@ class UsbTransport:
             rc, data = self.call(BULK_READ, handle, offset & 0xFFFFFFFF, offset >> 32, length, b"")
             if rc == 0x2019:
                 busy += 1
-                time.sleep(0.02)
+                _bulk_pause(busy)
         if rc != self.OK:
             raise RuntimeError("BULK_READ failed")
         if len(data) > length:

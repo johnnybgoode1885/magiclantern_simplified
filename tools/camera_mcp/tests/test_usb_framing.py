@@ -6,6 +6,7 @@ import struct
 import sys
 import time
 import unittest
+from unittest.mock import Mock, patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -189,6 +190,22 @@ class CancelSlotTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 1.0)
         self.assertIn(transport.CANCEL, calls)
         self.assertEqual(calls[-1], transport.ACK, calls)
+
+
+class BulkRetryTests(unittest.TestCase):
+    def test_chunk_retries_back_off_and_reset(self):
+        for cls in (transport.SimTransport, UsbTransport):
+            with self.subTest(cls=cls), patch.object(transport.time, "sleep") as sleep:
+                tx = object.__new__(cls)
+                busy = (0x2019, b"")
+                tx.call = Mock(side_effect=[busy] * 5 + [(0x2001, b"abc"), busy, (0x2001, b"")])
+                self.assertEqual(tx.bulk_read(9, 17, 3), b"abc")
+                tx.bulk_write(9, 20, b"def")
+                self.assertEqual([c.args[0] for c in sleep.call_args_list],
+                                 [0.003, 0.006, 0.012, 0.020, 0.020, 0.003])
+                calls = [c.args for c in tx.call.call_args_list]
+                self.assertEqual(calls[:6], [(transport.BULK_READ, 9, 17, 0, 3, b"")] * 6)
+                self.assertEqual(calls[6:], [(transport.BULK_WRITE, 9, 20, 0, 3, b"def")] * 2)
 
 
 if __name__ == "__main__":

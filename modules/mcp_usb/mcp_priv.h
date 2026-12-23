@@ -243,6 +243,7 @@ void mcp_handle_release(mcp_handle *h);
 void mcp_stage_gc(void);
 int mcp_bulk_pending_read(uint32_t id);
 void mcp_bulk_service(void);
+int mcp_worker_delay_ms(void);
 void mcp_bulk_reset(void);
 int mcp_bulk_ensure(void);
 void mcp_bulk_trim(int force);

@@ -182,7 +182,7 @@ static void mcp_worker(void *arg)
             }
             worker_in_poll = 0;
         }
-        msleep(20);
+        msleep(mcp_worker_delay_ms());
     }
     worker_alive = 0;
 }
