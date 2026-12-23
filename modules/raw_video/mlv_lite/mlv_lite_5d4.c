@@ -2176,6 +2176,9 @@ static void lj_lv_auto_restart(int now)
         NotifyBox(5000, "RAW lossless: MENU twice, then Record");
 }
 
+/* The recorder draws its OSD inside an active recording session. A
+ * cache miss also runs the font rasterizer on this same task stack. */
+#define RAW4K_STACK_BYTES 0x2000
 #include "recorder_restart.h"
 #include "jp_dispatch.h"
 
@@ -2916,6 +2919,6 @@ void mlv_lite_5d4_init(volatile int *raw_video_enabled, int *buffers, int *write
     if (raw_lossless && lv && movie_is_fhd25())
         lj_arm();
     task_running = 1;
-    task_create("raw4k_task", 0x1c, 0x1000, raw4k_task, 0);
+    task_create("raw4k_task", 0x1c, RAW4K_STACK_BYTES, raw4k_task, 0);
     menu_add("RAW video", raw4k_menu, COUNT(raw4k_menu));
 }
