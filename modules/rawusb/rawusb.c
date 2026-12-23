@@ -2222,6 +2222,7 @@ static unsigned int rawusb_init(void)
     rawusb_crc_init();
 #ifdef USB_COMBINED
     usb_last_service = usb_valid_mode(usb_last_service);
+    usb_default = usb_valid_mode(usb_default);
     usb_service = USB_PTP;
     if (usb_chooser) usb_select_poll(&popup, !!usb_cable_in(), 1, usb_last_service, get_ms_clock());
     files_ready = usb_files_register();
@@ -2301,6 +2302,7 @@ MODULE_INFO_END()
 MODULE_CONFIGS_START()
     MODULE_CONFIG(usb_last_service)
     MODULE_CONFIG(usb_chooser)
+    MODULE_CONFIG(usb_default)
 MODULE_CONFIGS_END()
 #endif
 

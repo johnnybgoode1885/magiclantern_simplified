@@ -33,13 +33,13 @@ struct menu_entry {
     char *name;
     void (*select)(int);
     void (*update)(void);
-    char *help;
+    char *help, *help2;
 };
 enum { MODULE_KEY_WHEEL_LEFT=1, MODULE_KEY_WHEEL_RIGHT, MODULE_KEY_WHEEL_UP,
        MODULE_KEY_WHEEL_DOWN, MODULE_KEY_PRESS_SET, MODULE_KEY_PRESS_HALFSHUTTER,
        MODULE_KEY_MENU, MODULE_KEY_PLAY, MODULE_KEY_TRASH, MODULE_KEY_UNPRESS_SET,
        MODULE_KEY_PRESS_LEFT, MODULE_KEY_PRESS_UP, MODULE_KEY_PRESS_RIGHT,
-       MODULE_KEY_PRESS_DOWN, MODULE_KEY_REC };
+       MODULE_KEY_PRESS_DOWN, MODULE_KEY_REC, MODULE_KEY_INFO };
 #define BMP_W_MINUS -120
 #define BMP_H_MINUS -30
 #define BMP_TOTAL_WIDTH 960
@@ -56,7 +56,8 @@ enum { MODULE_KEY_WHEEL_LEFT=1, MODULE_KEY_WHEEL_RIGHT, MODULE_KEY_WHEEL_UP,
 #include "../build/usb_masks.h"
 #endif
 static unsigned ml_shutdown_requested, paints, rows, lit, texts;
-static int display_is_on(void) {return 1;}
+static int lcd_dark;
+static int display_is_on(void) {return !lcd_dark;}
 
 static void bmp_fill(int col,int x,int y,int w,int h)
 {
@@ -101,12 +102,157 @@ static void usb_scratch_release(void) { usb_scratch_size = 0; }
 static int mirroring;
 static int usb_mirror_active(void) { return mirroring; }
 static void usb_mirror_close(void) { mirroring = 0; }
-enum { GUIMODE_PLAY = 2 };
+enum { GUIMODE_PLAY = 1 };
 static int sensor_cleaning, mode;
 static int get_gui_mode(void) { return mode; }
-static void SetGUIRequestMode(int m) { assert(m != mode); mode=m; }
+static int mode_stuck;
+static void SetGUIRequestMode(int m) { assert(m != mode); if (!mode_stuck) mode=m; }
 static int disk_start(void) {return 1;}
 #include "../ui.h"
+static void replug(void)
+{
+    cable=0; now+=1000; usb_poll_ui();
+    assert(!popup.connected && usb_service==USB_PTP);
+    cable=1; now+=1000;
+}
+static void ask(int mode, int remember)
+{
+    replug();
+    usb_poll_ui(); now+=750; usb_poll_ui(); now+=250; usb_poll_ui();
+    assert(popup.visible && usb_painted && !popup.remember);
+    popup.cursor=mode;
+    if (remember) assert(!usb_key(MODULE_KEY_INFO) && popup.remember);
+    assert(popup.visible && usb_chooser);
+    assert(!usb_key(MODULE_KEY_PRESS_SET) && !usb_key(MODULE_KEY_UNPRESS_SET));
+    assert(!popup.visible);
+}
+/* LCD off at idle, then a disk picked, then a replug while playback closes. */
+static void playback(void)
+{
+    lv=gui_state=mode=RECORDING=ml_shutdown_requested=sensor_cleaning=0;
+    unavailable=busy=usb_scratch_size=mirroring=streaming=rawusb_stopping=0;
+    usb_disconnect_pending=usb_transaction=usb_play_attempted=0;
+    disk_state=DISK_OFF; usb_chooser=files_ready=1;
+    lcd_dark=1;
+    replug();
+    usb_poll_ui(); now+=750; usb_poll_ui();
+    assert(popup.visible && usb_painted && !mode); /* drawn in the dark */
+    now+=20; usb_poll_ui();
+    assert(mode==GUIMODE_PLAY);
+    unsigned before=paints;
+    now+=20; usb_poll_ui(); assert(paints==before); /* still dark */
+    lcd_dark=0;
+    for (int i=0; i<5; i++) { now+=20; usb_poll_ui(); }
+    assert(paints==before+5);
+    now+=1500; usb_poll_ui(); before=paints;
+    now+=20; usb_poll_ui(); assert(paints==before); /* back to 300 ms */
+    popup.cursor=USB_RAMDISK;
+    assert(!usb_key(MODULE_KEY_PRESS_SET) && !usb_key(MODULE_KEY_UNPRESS_SET));
+    assert(disk_state==DISK_PENDING);
+    mode_stuck=1;
+    usb_poll_ui(); now+=100; usb_poll_ui();
+    assert(!usb_painted && usb_play_attempted==2 && disk_state==DISK_PENDING); /* playback still has the card */
+    mode_stuck=mode=0;
+    usb_poll_ui(); usb_poll_ui();
+    assert(!usb_play_attempted && disk_state==DISK_RUNNING);
+    disk_state=DISK_OFF; usb_service=USB_PTP;
+
+    ask(USB_PTP,0);
+    now+=300; mode_stuck=1; usb_poll_ui();
+    assert(usb_play_attempted==2);
+    cable=0; now+=20; usb_poll_ui(); cable=1; now+=20; usb_poll_ui();
+    now+=750; usb_poll_ui();
+    assert(popup.visible && usb_play_attempted==2 && !usb_painted);
+    mode_stuck=mode=0;
+    now+=20; usb_poll_ui(); assert(usb_painted && !usb_play_attempted);
+    now+=150; usb_poll_ui(); assert(mode==GUIMODE_PLAY && usb_play_attempted==1);
+    puts("list before playback, dark LCD, disk waits for playback, replug while closing passed");
+}
+
+/* INFO marks the box, SET stores the mode, Prefs brings the list back. */
+static void test_remember(void)
+{
+    lv=gui_state=mode=RECORDING=0;
+    usb_chooser=1; usb_default=USB_PTP;
+    ask(USB_FILES,0);
+    assert(usb_chooser && usb_default==USB_PTP && usb_service==USB_FILES);
+    /* INFO twice clears the box. Nothing is stored before SET. */
+    ask(USB_PTP,0);
+    replug();
+    usb_poll_ui(); now+=750; usb_poll_ui(); now+=250; usb_poll_ui();
+    assert(!usb_key(MODULE_KEY_INFO) && popup.remember && usb_chooser);
+    assert(!usb_key(MODULE_KEY_INFO) && !popup.remember);
+    assert(!usb_key(MODULE_KEY_INFO));
+    replug(); /* unplugged with the box marked but no SET */
+    assert(usb_chooser);
+    for (int m=USB_PTP; m<USB_RAMDISK; m++)
+    {
+        usb_chooser=1;
+        ask(m,1);
+        assert(!usb_chooser && usb_default==m && usb_service==m);
+        usb_last_service=USB_WEBCAM; /* a host tool changed mode since */
+        for (int n=0;n<3;n++)
+        {
+            replug();
+            unsigned before=paints;
+            usb_poll_ui();
+            assert(usb_service==m && !usb_waiting());
+            now+=5000; usb_poll_ui();
+            assert(usb_service==m && paints==before && !mode);
+        }
+    }
+    /* A recording at plug-in delays an ordinary mode, never loses it. */
+    usb_default=USB_FILES;
+    replug();
+    RECORDING=1; usb_poll_ui(); now+=5000; usb_poll_ui();
+    assert(usb_service==USB_PTP && popup.pending);
+    RECORDING=0; usb_poll_ui();
+    assert(usb_service==USB_FILES && !popup.pending);
+    /* A host control that takes PTP first is not overridden. */
+    replug();
+    RECORDING=1; usb_poll_ui(); RECORDING=0;
+    assert(usb_enter()); usb_claim_ptp(); usb_files_leave();
+    usb_poll_ui();
+    assert(usb_service==USB_PTP && !usb_waiting());
+    /* Remembered card sharing starts once, and an eject stays ejected. */
+    usb_chooser=1;
+    ask(USB_RAMDISK,1);
+    assert(!usb_chooser && usb_default==USB_RAMDISK && disk_state==DISK_PENDING);
+    now+=300; usb_poll_ui(); usb_poll_ui(); usb_poll_ui();
+    assert(disk_state==DISK_RUNNING);
+    disk_state=DISK_DONE; usb_poll_ui();
+    for (int n=0;n<20;n++) { now+=1000; usb_poll_ui(); }
+    assert(!disk_state && usb_service==USB_PTP && !usb_waiting());
+    replug();
+    usb_poll_ui(); now+=2999; usb_poll_ui();
+    assert(!disk_state && popup.pending);
+    now++; usb_poll_ui();
+    assert(disk_state==DISK_PENDING && usb_service==USB_RAMDISK);
+    disk_state=DISK_DONE; usb_poll_ui();
+    /* Not shared later if Live View or a recording was on at plug-in. */
+    for (int n=0;n<2;n++)
+    {
+        replug();
+        unsigned notes=shown;
+        lv=!n; RECORDING=n;
+        usb_poll_ui(); now+=4000; usb_poll_ui();
+        lv=RECORDING=0;
+        now+=9000; usb_poll_ui();
+        assert(!disk_state && usb_service==USB_PTP && !usb_waiting() && shown==notes+1);
+    }
+    /* Prefs turns the question on again with the box clear, and off again
+     * for the service in use. */
+    usb_prefs[1].select(1);
+    assert(usb_chooser);
+    ask(USB_DATA,0);
+    assert(usb_chooser);
+    usb_prefs[1].select(1);
+    assert(!usb_chooser && usb_default==USB_DATA);
+    usb_prefs[1].update();
+    replug(); usb_poll_ui();
+    assert(usb_service==USB_DATA);
+    puts("INFO box, remembered modes, eject, refusal and Prefs passed");
+}
 int main(void)
 {
     memset(indexed,0x37,sizeof(indexed));
@@ -142,22 +288,28 @@ int main(void)
     assert(!paints && !mode && popup.pending && !popup.visible);
     now = 750;
     usb_poll_ui();
-    assert(!paints && mode==GUIMODE_PLAY && usb_service==USB_PTP);
-    now = 999;
+    /* The list comes first, then playback opens under it. */
+    assert(paints==1 && !mode && usb_first_paint_ms==750 && usb_service==USB_PTP);
+    now = 899;
     usb_poll_ui();
-    assert(!paints && !usb_first_paint_ms);
+    assert(paints==1 && !mode);
+    now = 900;
+    usb_poll_ui();
+    assert(paints==1 && mode==GUIMODE_PLAY);
+    now = 950;
+    usb_poll_ui();
+    assert(paints==2 && mode==GUIMODE_PLAY);
     now = 1000;
     usb_poll_ui();
-    assert(usb_first_paint_ms == 1000);
-    assert(paints==1 && !shown && popup.cursor == USB_FILES);
+    assert(paints==3 && !shown && popup.cursor == USB_FILES);
     assert(rows==6 && lit==1);
 #ifdef USB_CUD_MENU
     for (int mode=0; mode<USB_MODES; mode++)
     {
-        usb_panel_paint(mode,0);
+        usb_panel_paint(mode,0,mode&1);
         assert(rows==6 && lit==1 && texts>5000);
     }
-    usb_panel_paint(1,1);
+    usb_panel_paint(1,1,0);
     unsigned seen[80]={0}, levels=0;
     for (int y=0;y<80;y++)
         for (int x=0;x<720;x++)
@@ -166,7 +318,7 @@ int main(void)
     assert(levels>=12);
     puts("CUD menu coverage, pixel bounds, six rows and selection passed");
 #else
-    assert(texts==18);
+    assert(texts==20);
 #endif
     assert(!usb_files_enter(5) && usb_waiting());
     struct event e={.param=3,.arg=4};
@@ -180,6 +332,9 @@ int main(void)
     usb_poll_ui();
     assert(usb_saved && !usb_restores);
     busy=0;
+    usb_poll_ui();
+    assert(mode==GUIMODE_PLAY && !usb_painted); /* let playback finish opening */
+    now = 1150;
     usb_poll_ui();
     assert(!mode && usb_restores==1 && !usb_saved && !usb_waiting());
     for(unsigned i=0;i<sizeof(indexed);i++) assert(indexed[i]==0x37);
@@ -226,7 +381,7 @@ int main(void)
     now += 800;
     usb_poll_ui();
     assert(popup.visible && popup.cursor == USB_FILES);
-    assert(usb_first_paint_ms == 1000);
+    assert(usb_first_paint_ms == 750);
     now += 3600000;
     usb_poll_ui();
     assert(popup.visible && usb_key(0));
@@ -275,7 +430,7 @@ int main(void)
     popup.cursor=USB_RAMDISK;
     assert(!usb_key(MODULE_KEY_PRESS_SET) && disk_state==DISK_PENDING);
     assert(!usb_enter() && !usb_files_enter(5));
-    usb_poll_ui(); usb_poll_ui();
+    now+=300; usb_poll_ui(); usb_poll_ui(); usb_poll_ui();
     assert(disk_state==DISK_RUNNING && !usb_painted);
     assert(!usb_key(MODULE_KEY_PRESS_SET) && !disk_stop);
     disk_state=DISK_DONE;
@@ -294,5 +449,7 @@ int main(void)
     disk_state=DISK_DONE;cable=0;usb_poll_ui();
     assert(!usb_waiting() && !disk_state);
     puts("eject reopens selector, PTP remains active, no auto-export, unplug clean");
+    test_remember();
+    playback();
     puts("boot, reconnect, mode, lease and disconnect guards passed");
 }

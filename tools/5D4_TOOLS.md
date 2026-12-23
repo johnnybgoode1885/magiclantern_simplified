@@ -223,10 +223,12 @@ Turn a dial or move the joystick to navigate. The highlight is a suggestion.
 PTP accepts host controls immediately, even during the startup delay.
 Remote status, mode changes and updates dismiss the list. Passive `inspect`
 and `chooser status` leave it open. SET confirms a different service.
-Use **Prefs → USB chooser** or `python3 tools/5d4_control.py chooser off`
-to start future connections directly in PTP. Use `chooser on` to restore
-the list on reconnect. Normal ML config saving persists the setting.
-Native disks still require the list and physical SET. Switch other services
+Press INFO on the list to mark "Don't ask again", then SET. Future connections
+start that mode directly. **Prefs → Ask USB mode** brings the list back.
+`python3 tools/5d4_control.py chooser off` starts future connections in PTP,
+unless a mode is already remembered. `chooser on` restores the list on
+reconnect. Normal ML config saving persists the setting. The host cannot
+select a native disk, only SET on the camera can. Switch other services
 under **Prefs → USB mode**. For Files, install fusepy and libfuse, select Files
 first and run the first command. Run the second in another terminal before
 changing modes. If only DCIM/MISC appears, the fallback is active. Unmount

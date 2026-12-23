@@ -70,9 +70,9 @@ int main(int argc,char **argv)
 {
     assert(argc==3);
     int mode=atoi(argv[1]);
-    assert(mode>=0 && mode<=7);
+    assert(mode>=0 && mode<=8);
     files_ready=mode!=6;
-    usb_panel_paint(mode>5?1:mode,mode==7);
+    usb_panel_paint(mode>5?1:mode,mode==7,mode==8);
     png_image image={.version=PNG_IMAGE_VERSION,.width=720,.height=480,.format=PNG_FORMAT_RGB};
     return !png_image_write_to_file(&image,argv[2],0,screen,0,NULL);
 }

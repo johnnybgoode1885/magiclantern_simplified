@@ -30,7 +30,8 @@ labels = [
     ('Unavailable', 26, 300), ('Select', 26, 120), ('SET', 22, 55),
     ('OK', 26, 62), ('Busy. Select again.', 25, 360),
     ('File storage', 32, 265), ('SD card (read/write)', 25, 300),
-    ('Camera FS', 32, 265), ('SD RW (LV read only)', 25, 300)
+    ('Camera FS', 32, 265), ('SD RW (LV read only)', 25, 300),
+    ("Don't ask again", 26, 240), ('INFO', 22, 56)
 ]
 
 def generate(path):

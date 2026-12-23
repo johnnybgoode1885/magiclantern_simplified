@@ -29,6 +29,12 @@ int main(void)
     assert(!usb_select_poll(&s, 1, 0, USB_DATA, UINT32_MAX-500));
     assert(usb_select_poll(&s, 1, 0, USB_DATA, 300) == 1 && s.cursor == USB_DATA);
     assert(usb_select_poll(&s, 0, 0, USB_DATA, 400) == -1);
+    assert(usb_auto_poll(&s, 0, USB_FILES, 500) && s.connected && !s.visible);
+    s = (struct usb_selector){0};
+    assert(!usb_auto_poll(&s, 1, USB_FILES, 500) && usb_auto_poll(&s, 0, USB_FILES, 501));
+    s = (struct usb_selector){0};
+    assert(!usb_auto_poll(&s, 0, USB_RAMDISK, UINT32_MAX-500));
+    assert(!usb_auto_poll(&s, 0, USB_RAMDISK, 2498) && usb_auto_poll(&s, 0, USB_RAMDISK, 2499));
     struct ptp_context ctx = {0, send_mock};
     assert(!usb_send_buffer(&ctx, bytes, 0));
     assert(usb_send_buffer(&ctx, bytes, sizeof(bytes)) && calls == 3 && offset == sizeof(bytes));

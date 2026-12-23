@@ -1,5 +1,12 @@
 /* Canon-style USB choice screen. Coordinates are in the 720x480 LCD area.
  * Use ML's indexed bitmap, never a Canon-owned dialog or direct RGBA write. */
+static void usb_checkbox(int x, int y, int checked)
+{
+    bmp_fill(COLOR_WHITE, x, y, 26, 26);
+    bmp_fill(COLOR_BLACK, x+2, y+2, 22, 22);
+    if (checked) bmp_fill(COLOR_ORANGE, x+6, y+6, 14, 14);
+}
+
 #if !defined(USB_PANEL_CLASSIC) && !defined(USB_CUD_MENU)
 #include "build/usb_masks.h"
 #endif
@@ -38,7 +45,7 @@ static void usb_label(unsigned id, int x, int cy, int selected, int muted)
     }
 }
 
-static void usb_panel_paint(int selected, int error)
+static void usb_panel_paint(int selected, int error, int remember)
 {
     bmp_fill(COLOR_BLACK, BMP_W_MINUS, BMP_H_MINUS, BMP_TOTAL_WIDTH, BMP_TOTAL_HEIGHT);
     usb_label(0, 40, 43, 1, 0);
@@ -68,6 +75,11 @@ static void usb_panel_paint(int selected, int error)
             bmp_fill(COLOR_WHITE, 46-j, 458-j, 1+2*j, 1);
         }
         usb_label(10, 72, 445, 1, 0);
+        bmp_fill(COLOR_WHITE, 176, 427, 72, 36);
+        bmp_fill(COLOR_BLACK, 178, 429, 68, 32);
+        usb_label(19, 187, 445, 1, 0);
+        usb_checkbox(262, 432, remember);
+        usb_label(18, 300, 445, 1, 0);
     }
     bmp_fill(COLOR_WHITE, 557, 427, 64, 36);
     bmp_fill(COLOR_BLACK, 559, 429, 60, 32);

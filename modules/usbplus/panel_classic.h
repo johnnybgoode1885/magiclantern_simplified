@@ -1,6 +1,6 @@
 /* Shared 720x480 safe area on the 5D4 LCD. All rendering runs from the
  * shoot callback. The ML refresh task owns the Canon XIMR submission. */
-static void usb_panel_paint(int selected, int error)
+static void usb_panel_paint(int selected, int error, int remember)
 {
     const char *const detail[] = {
         "Camera control", "Requires helper", "Stream Bayer frames", "Live preview", "SD card (read/write)", "SD RW (LV read only)"
@@ -24,7 +24,14 @@ static void usb_panel_paint(int selected, int error)
     }
     bmp_fill(COLOR_GRAY(30), 32, 416, 656, 2);
     bmp_printf(FONT(FONT_MED, error ? COLOR_ORANGE : COLOR_WHITE, COLOR_BLACK),
-               36, 432, "%s", error ? "Busy or unavailable. Choose again." : "Dial or joystick to select");
+               36, 432, "%s", error ? "Busy or unavailable. Choose again." : "Select");
+    if (!error)
+    {
+        bmp_fill(COLOR_WHITE, 138, 430, 74, 34);
+        bmp_printf(FONT(FONT_MED, COLOR_BLACK, COLOR_WHITE), 148, 431, "INFO");
+        usb_checkbox(226, 434, remember);
+        bmp_printf(FONT_MED, 264, 432, "Don't ask again");
+    }
     bmp_fill(COLOR_WHITE, 502, 430, 68, 34);
     bmp_printf(FONT(FONT_MED, COLOR_BLACK, COLOR_WHITE), 514, 431, "SET");
     bmp_printf(FONT_MED, 582, 432, "Confirm");

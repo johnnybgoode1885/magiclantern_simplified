@@ -26,10 +26,10 @@ static void bmp_fill(int c,int x,int y,int w,int h)
 #include "../panel.h"
 void _start(void)
 {
-    for (int i=0;i<8;i++)
+    for (int i=0;i<9;i++)
     {
         files_ready=i!=6;
-        usb_panel_paint(i<6?i:1,i==7);
+        usb_panel_paint(i<6?i:1,i==7,i==8);
         unsigned pos=0;
         while (pos<sizeof(pixels))
         {

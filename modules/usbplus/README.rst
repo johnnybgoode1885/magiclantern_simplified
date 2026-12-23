@@ -14,13 +14,23 @@ USB mode
 Connect at startup or while idle. The full-screen list highlights the
 last choice until SET confirms. PTP stays active while browsing. Use the dial or joystick to navigate.
 Host controls accept PTP and dismiss the list. Inspect leaves it open.
-Turn off Prefs > USB chooser to start each connection in PTP without the
-list. Switch later under Prefs > USB mode. Restore the chooser for native
-storage, which requires physical SET. Normal config saving remembers both settings.
 
 Unmount or stop capture first. Files starts read-only. Enable USB
 card writes only before mounting if needed. RAW uses stock 1080p25
 movie LV. Webcam sends preview. Both require Linux companion tools.
+
+Remember the choice
+-------------------
+
+Press INFO to mark "Don't ask again", then SET. Later connections start
+that mode without the list. Turn on Prefs > Ask USB mode to see the list
+again. Switch once under Prefs > USB mode. Normal config saving keeps the
+choice, so switch the camera off normally afterwards.
+
+A remembered File storage or Camera FS shares the card three seconds after
+every connection. It is skipped, and USB stays in PTP, if a recording is
+running, or for File storage if Live View is on. After an eject the camera
+stays in PTP until the cable is unplugged.
 
 Display
 -------
