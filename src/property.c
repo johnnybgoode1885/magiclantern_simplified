@@ -42,23 +42,32 @@ static void global_token_handler(void * token)
     global_token = token;
 }
 
+/* Canon copies the ID list when a slave registers. Without CONFIG_UNREGISTER_PROP
+ * that slave cannot be replaced, so IDs added later (modules, Lua scripts) go to
+ * Canon as extra slaves. Each needs its own token for _prop_cleanup.
+ * From the EOS R6 port. */
+#define PROP_EXTRA_SLAVES 8
+static int registered;          /* the first slave has been sent to Canon */
+static int registered_props;    /* property_list entries sent to Canon */
+static int extra_slaves;
+static void * extra_token[PROP_EXTRA_SLAVES];
+#define EXTRA_TOKEN_HANDLER(i) \
+    static void extra_token_##i(void * token) { extra_token[i] = token; }
+EXTRA_TOKEN_HANDLER(0) EXTRA_TOKEN_HANDLER(1) EXTRA_TOKEN_HANDLER(2) EXTRA_TOKEN_HANDLER(3)
+EXTRA_TOKEN_HANDLER(4) EXTRA_TOKEN_HANDLER(5) EXTRA_TOKEN_HANDLER(6) EXTRA_TOKEN_HANDLER(7)
+static void (* const extra_token_handlers[PROP_EXTRA_SLAVES])(void *) = {
+    extra_token_0, extra_token_1, extra_token_2, extra_token_3,
+    extra_token_4, extra_token_5, extra_token_6, extra_token_7,
+};
+
 //~ static int current_prop_handler = 0;
 
-static void *
-global_property_handler(
-    unsigned        property,
-    void *          UNUSED_ATTR( priv ),
-    void *          buf,
-    unsigned        len
-)
-{
-    /* Canon stub */
-    extern void* _prop_cleanup(void* token, int property);
-    
-#ifdef CONFIG_5DC
-    if (property == 0x80010001) return (void*)_prop_cleanup(global_token, property);
-#endif
+/* Canon stub */
+extern void* _prop_cleanup(void* token, int property);
 
+static void
+prop_dispatch(unsigned property, void * priv, void * buf, unsigned len)
+{
     for (int entry = 0; entry < actual_num_handlers; entry++)
     {
         struct prop_handler *handler = &property_handlers[entry];
@@ -83,8 +92,37 @@ global_property_handler(
             }
         }
     }
+}
+
+static void *
+global_property_handler(
+    unsigned        property,
+    void *          priv,
+    void *          buf,
+    unsigned        len
+)
+{
+#ifdef CONFIG_5DC
+    if (property == 0x80010001) return (void*)_prop_cleanup(global_token, property);
+#endif
+    prop_dispatch(property, priv, buf, len);
     return (void*)_prop_cleanup(global_token, property);
 }
+
+#if !defined(CONFIG_UNREGISTER_PROP)
+/* priv is the index of the extra slave */
+static void *
+extra_property_handler(
+    unsigned        property,
+    void *          priv,
+    void *          buf,
+    unsigned        len
+)
+{
+    prop_dispatch(property, NULL, buf, len);
+    return (void*)_prop_cleanup(extra_token[(uintptr_t) priv], property);
+}
+#endif
 
 
 void prop_add_handler (uint32_t property, void *handler)
@@ -109,6 +147,12 @@ void prop_add_handler (uint32_t property, void *handler)
 #if defined(POSITION_INDEPENDENT)
     handler[entry].handler = PIC_RESOLVE(handler[entry].handler);
 #endif
+    /* Every new property also adds a handler, so this bounds both arrays. */
+    if (actual_num_handlers >= COUNT(property_handlers))
+    {
+        bmp_printf(FONT_CANON, 0, 0, "Too many prop handlers");
+        return;
+    }
     property_handlers[actual_num_handlers].handler = handler;
     property_handlers[actual_num_handlers].property = property;
     actual_num_handlers++;
@@ -127,10 +171,6 @@ void prop_add_handler (uint32_t property, void *handler)
     {
         property_list[actual_num_properties] = property;
         actual_num_properties++;
-    }
-    if (actual_num_properties >= COUNT(property_list))
-    {
-        bmp_printf(FONT_CANON, 0, 0, "Too many prop handlers");
     }
 }
 
@@ -156,6 +196,7 @@ prop_unregister_handlers()
     {
         prop_unregister_slave(global_token);
         global_token = 0;
+        registered = 0;
     }
 #endif
 }
@@ -163,8 +204,11 @@ prop_unregister_handlers()
 static void
 prop_register_handlers()
 {
-    if (global_token == NULL)
+    if (!registered)
     {
+        /* The token arrives later, from Canon's property task. */
+        registered = 1;
+        registered_props = actual_num_properties;
         prop_register_slave(
             property_list,
             actual_num_properties,
@@ -172,7 +216,29 @@ prop_register_handlers()
             NULL,
             global_token_handler
         );
+        return;
     }
+
+#if !defined(CONFIG_UNREGISTER_PROP)
+    /* property_list has no duplicates, so no property reaches two slaves. */
+    int count = actual_num_properties - registered_props;
+    if (count <= 0) return;
+    if (extra_slaves >= PROP_EXTRA_SLAVES)
+    {
+        DryosDebugMsg(0, 15, "prop: no slave left for %d properties", count);
+        return;
+    }
+    int slave = extra_slaves++;
+    unsigned * list = &property_list[registered_props];
+    registered_props = actual_num_properties;
+    prop_register_slave(
+        list,
+        count,
+        extra_property_handler,
+        (void *)(uintptr_t) slave,
+        extra_token_handlers[slave]
+    );
+#endif
 }
 
 /* reset handler setup to the state after startup */
@@ -334,6 +400,15 @@ static int is_prop_allowed(uint32_t property)
     return 1;
 }
 #endif
+
+int prop_request_change_allowed(unsigned property)
+{
+#ifdef CONFIG_PROP_REQUEST_CHANGE
+    return is_prop_allowed(property);
+#else
+    return 0;
+#endif
+}
 
 /**
  * This is just a safe wrapper for changing camera settings (well... only slightly safer than Canon's)

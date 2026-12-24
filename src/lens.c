@@ -750,7 +750,20 @@ lens_focus_wait(void)
     lv_focus_error = 1;
 }
 
+/* wait until the camera can take a focus step (timeout 2 seconds) */
+static int lens_focus_ready(void)
+{
+    for (int i = 0; i < 100; i++)
+    {
+        if (!lv || is_manual_focus() || is_continuous_af()) return 0;
+        if (!mirror_down && lens_info.job_state == 0) return 1;
+        msleep(20);
+    }
+    return 0;
+}
+
 // this is compatible with all cameras so far, but allows only 3 speeds
+// returns 1 only if every step was accepted
 int
 lens_focus(
     int num_steps, 
@@ -771,6 +784,9 @@ lens_focus(
     if (is_manual_focus()) return 0;
     if (is_continuous_af()) return 0;
 
+    /* a refused property would look like a completed move */
+    if (!prop_request_change_allowed(PROP_LV_LENS_DRIVE_REMOTE)) return 0;
+
     if (num_steps < 0)
     {
         num_steps = -num_steps;
@@ -783,7 +799,7 @@ lens_focus(
     
     for (int i = 0; i < num_steps; i++)
     {
-        if (lv && !mirror_down && lens_info.job_state == 0)
+        if (lens_focus_ready())
         {
             if (wait)
             {
@@ -849,6 +865,12 @@ lens_focus(
                 /* open-loop delay, without waiting for confirmation; at least 10ms */
                 msleep(MAX(10, extra_delay));
             }
+        }
+        else
+        {
+            /* do not report skipped steps as done */
+            lv_focus_error = 1;
+            break;
         }
     }
 

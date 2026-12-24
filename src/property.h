@@ -678,6 +678,9 @@ prop_register_slave(
 
 // prop
 void prop_request_change( unsigned property, const void* addr, size_t len );
+
+/* 0 if prop_request_change would silently ignore this property */
+int prop_request_change_allowed( unsigned property );
 /** Get the current value of a property.
  *
  * int* data = 0;
