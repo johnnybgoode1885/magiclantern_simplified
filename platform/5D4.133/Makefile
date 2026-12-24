@@ -22,6 +22,7 @@ ML_BOOT_OBJ     = boot-d678.o
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/function_overrides.o
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/usb_hold.o
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/canon_ui.o
+ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/afma.o
 
 include ../Makefile
 .DEFAULT_GOAL := $(BUILD_DIR)/cam_complete

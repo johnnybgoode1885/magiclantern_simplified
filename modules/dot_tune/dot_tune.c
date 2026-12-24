@@ -19,6 +19,8 @@ extern void set_afma_mode(int mode);
 extern int get_afma_mode();
 extern int get_afma_max();
 extern int get_config_afma_wide_tele();
+extern int afma_can_change();
+extern void afma_halfpress(int pressed);
 
 /* lens.c */
 extern void restore_af_button_assignment();
@@ -37,8 +39,30 @@ static int afma_scan_range_index = 0;
 static int afma_scan_passes = 4;
 static int afma0;
 
+/* The saved values before a scan, so a failed scan restores both zoom ends. */
+static int afma0_wide, afma0_tele;
+
+/* Read by the USB service through dot_tune_report(). */
+enum { SCAN_IDLE, SCAN_RUNNING, SCAN_DONE, SCAN_FAILED };
+static volatile int scan_state = SCAN_IDLE;
+static int scan_result;
+static int8_t scan_score[41]; /* -20 .. +20, one step each */
+
+static void afma_restore()
+{
+    if (afma_mode == AFMA_MODE_PER_LENS && afma0_wide != afma0_tele)
+    {
+        set_afma(afma0_wide, AFMA_MODE_PER_LENS_WIDE);
+        set_afma(afma0_tele, AFMA_MODE_PER_LENS_TELE);
+        return;
+    }
+    set_afma(afma0, afma_mode);
+}
+
 static void afma_print_status(int8_t* score, int range_expand_factor)
 {
+    if (range_expand_factor == 1) memcpy(scan_score, score, sizeof(scan_score));
+
     int max = 4;
     for (int i = -20; i <= 20; i++)
         max = MAX(max, score[i+20]);
@@ -70,6 +94,8 @@ static void afma_print_status(int8_t* score, int range_expand_factor)
 
 static void afma_print_status_extended(int8_t* score, int range_display_min, int range_display_max)
 {
+    memcpy(scan_score, score + AFMA_MAX - 20, sizeof(scan_score));
+
     int max = 4;
     for (int i = -AFMA_MAX; i <= AFMA_MAX; i++)
         max = MAX(max, score[i+AFMA_MAX]);
@@ -144,7 +170,7 @@ static void afma_auto_tune_automatic()
     assign_af_button_to_halfshutter();
     msleep(100);
 
-    SW1(1,100);
+    afma_halfpress(1);
 
     // Phase 1: rapid edge detection
     int found_focus=0;
@@ -327,7 +353,7 @@ static void afma_auto_tune_automatic()
 
     }
 
-    SW1(0,100);
+    afma_halfpress(0);
     restore_af_button_assignment();
     beep();
 
@@ -350,6 +376,8 @@ static void afma_auto_tune_automatic()
     int afma = s / w;
     NotifyBox(10000, "New AFMA: %d", afma);
     set_afma(afma, afma_mode);
+    scan_result = afma;
+    scan_state = SCAN_DONE;
     msleep(300);
     afma_print_status_extended(score, range_display_min, range_display_max);
     //~ call("dispcheck"); // screenshot
@@ -358,8 +386,8 @@ static void afma_auto_tune_automatic()
     return;
 
 error:
-    set_afma(afma0, afma_mode);
-    SW1(0,100);
+    afma_restore();
+    afma_halfpress(0);
     restore_af_button_assignment();
     beep();
 }
@@ -375,7 +403,7 @@ static void afma_auto_tune_linear(int range_expand_factor)
     assign_af_button_to_halfshutter();
     msleep(100);
 
-    SW1(1,100);
+    afma_halfpress(1);
 
     for (int k = 0; k <= (afma_scan_passes-1)/2; k++)
     {
@@ -410,7 +438,7 @@ static void afma_auto_tune_linear(int range_expand_factor)
         }
     }
     
-    SW1(0,100);
+    afma_halfpress(0);
     restore_af_button_assignment();
     beep();
 
@@ -433,6 +461,8 @@ static void afma_auto_tune_linear(int range_expand_factor)
     int afma = s / w;
     NotifyBox(10000, "New AFMA: %d", afma);
     set_afma(afma, afma_mode);
+    scan_result = afma;
+    scan_state = SCAN_DONE;
     msleep(300);
     afma_print_status(score, range_expand_factor);
     //~ call("dispcheck"); // screenshot
@@ -442,7 +472,7 @@ static void afma_auto_tune_linear(int range_expand_factor)
         msleep(3000);
         beep();
         if (range_expand_factor == 1)
-            NotifyBox(5000, "Try scanning from -40 to +40.");
+            NotifyBox(5000, AFMA_MAX > 20 ? "Try scanning from -40 to +40." : "Double-check the focus target.");
         else if (range_expand_factor == 2)
             NotifyBox(5000, "Try scanning from -100 to +100.");
         else
@@ -453,17 +483,20 @@ static void afma_auto_tune_linear(int range_expand_factor)
     return;
 
 error:
-    set_afma(afma0, afma_mode);
-    SW1(0,100);
+    afma_restore();
+    afma_halfpress(0);
     restore_af_button_assignment();
     beep();
 }
 
-static void afma_auto_tune()
+static void afma_auto_tune_run()
 {
     if (get_afma_mode() == AFMA_MODE_DISABLED) return;
+    if (!afma_can_change()) return;
     
     afma0 = get_afma(afma_mode);
+    afma0_wide = get_afma(AFMA_MODE_PER_LENS_WIDE);
+    afma0_tele = get_afma(AFMA_MODE_PER_LENS_TELE);
     
     msleep(1000);
 
@@ -504,6 +537,15 @@ static void afma_auto_tune()
             afma_auto_tune_linear(5); // -100 .. +100
             break;
     }
+}
+
+static void afma_auto_tune()
+{
+    if (scan_state == SCAN_RUNNING) return;
+    scan_state = SCAN_RUNNING;
+    memset(scan_score, 0, sizeof(scan_score));
+    afma_auto_tune_run();
+    if (scan_state == SCAN_RUNNING) scan_state = SCAN_FAILED;
 }
 
 // for toggling
@@ -568,11 +610,14 @@ static MENU_UPDATE_FUNC(afma_generic_update)
 {
     if (!afma_mode)
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "AFMA is disabled.");
+    else if (!afma_can_change())
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Read-only: this build does not change AFMA.");
 }
 
 static MENU_SELECT_FUNC(afma_scan_range_toggle)
 {
-    int afma_index_max = 3;
+    /* wider scans only make sense where the camera accepts them */
+    int afma_index_max = AFMA_MAX > 20 ? 3 : 1;
     
     if (!lens_info.lens_exists)
         return;
@@ -701,7 +746,7 @@ static struct menu_entry afma_menu[] = {
                 .name = "AF microadjust",
                 .update = afma_display,
                 .select = afma_toggle,
-                .help  = "Adjust AFMA value manually. Range: -100...+100.",
+                .help  = "Adjust AFMA value manually.",
             },
             MENU_EOL
         },
@@ -750,6 +795,66 @@ static struct menu_entry afma_mode_menu_wide_tele[] =
         .icon_type = IT_DICE_OFF,
     },
 };
+
+/* USB service entry points (modules/mcp_usb), imported weakly. */
+
+/* out: known, mode, wide, tele, all lenses, scan state, scan result, passes, scan mode.
+ * scores: 41 entries for -20 .. +20. */
+int dot_tune_report(int * out, int8_t * scores)
+{
+    out[0] = afma_can_change();
+    out[1] = get_afma_mode();
+    out[2] = get_afma(AFMA_MODE_PER_LENS_WIDE);
+    out[3] = get_afma(AFMA_MODE_PER_LENS_TELE);
+    out[4] = get_afma(AFMA_MODE_ALL_LENSES);
+    out[5] = scan_state;
+    out[6] = scan_result;
+    out[7] = afma_scan_passes;
+    out[8] = afma_mode;
+    memcpy(scores, scan_score, sizeof(scan_score));
+    return 1;
+}
+
+/* 1 = started; below 0 = refused, see plat_dottune_start */
+int dot_tune_start()
+{
+    if (scan_state == SCAN_RUNNING) return -1;
+    if (!afma_can_change()) return -2;
+    if (!lens_info.lens_exists) return -3;
+    afma_mode_sync();
+    if (afma_mode == AFMA_MODE_DISABLED) return -4;
+    if (is_movie_mode()) return -5;
+    if (!is_manual_focus()) return -6;
+    run_in_separate_task(afma_auto_tune, 0);
+    return 1;
+}
+
+/* Releasing the half-press ends the scan, which restores the old value. */
+int dot_tune_cancel()
+{
+    if (scan_state != SCAN_RUNNING) return 0;
+    afma_halfpress(0);
+    return 1;
+}
+
+int dot_tune_halfpress(int pressed)
+{
+    if (scan_state == SCAN_RUNNING) return -1;
+    afma_halfpress(pressed);
+    return 1;
+}
+
+/* Puts saved values back: mode 0 .. 2, values -20 .. +20. */
+int dot_tune_set(int mode, int wide, int tele, int all)
+{
+    if (scan_state == SCAN_RUNNING) return -1;
+    if (!afma_can_change()) return -2;
+    set_afma(wide, AFMA_MODE_PER_LENS_WIDE);
+    set_afma(tele, AFMA_MODE_PER_LENS_TELE);
+    set_afma(all, AFMA_MODE_ALL_LENSES);
+    set_afma_mode(mode);
+    return 1;
+}
 
 static unsigned int dottune_init()
 {

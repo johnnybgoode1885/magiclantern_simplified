@@ -93,6 +93,13 @@ extern int halfshutter_5d4(void);
 #endif
 #define HALFSHUTTER_PRESSED halfshutter_5d4()
 
+/* Canon's exposure display block at 0xADA8 (literal 0xAE28 at FE48E4F0,
+ * minus 0x80). FE48E1EE reads its state at +0x1C, FE48E1F6 its signed level
+ * at +0x1D, the same offsets as on earlier ports. FE6FA97A clamps the level
+ * to +/-96. Static trace; autoexpo agrees with Canon's exposure on a camera. */
+#define AE_STATE (*(const volatile int8_t *)(0xADA8 + 0x1C))
+#define AE_VALUE (*(const volatile int8_t *)(0xADA8 + 0x1D))
+
 #define NUM_PICSTYLES 11 // 5D4: Auto + Fine Detail, 3 sharpness controls
 
 #define AUDIO_MONITORING_HEADPHONES_CONNECTED 0

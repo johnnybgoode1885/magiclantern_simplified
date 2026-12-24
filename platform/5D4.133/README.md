@@ -453,8 +453,17 @@ presets can change which modules load.
 - rawusb remains selectable because it accepts USB build updates and probes.
 - The ZIP excludes crop_rec (only OFF) and dual_iso (no CMOS tables). sd_clock lacks
   a 5D4 backend. silent requires RAW redirection, which is a no-op here.
-- autoexpo and ettr lack AE/BV hooks. deflick needs photo RAW and histogram
-  support. dot_tune lacks AFMA access. img_name lacks prefix write permission.
+- autoexpo reads Canon's exposure display block at 0xADA8. On a camera it
+  matched Canon's Auto ISO brightness once the meter had settled. Hold the
+  half-press for about a second: a shot right after a pause can be dark. ettr stays
+  hidden because it needs a photo RAW histogram.
+- deflick meters the small linear image inside each saved full-size CR2.
+  tests/meter.c compares it with full RAW decodes. It needs no image review.
+- dot_tune changes AF microadjustment (0x80040027), which is saved in the
+  camera. CONFIG_5D4_AFMA_WRITES in internals.h allows it. Note the original
+  value before a scan. A completed scan is not verified on a camera yet.
+- img_name is display-only. 0x01000007 is the factory code here and must not
+  be written. Canon's File name menu sets the prefix (0x02050004/08/09).
 - mlv_play and pic_view remain excluded. Last-take review in mlv_lite
   has its own limited software decoder. mlv_snd uses legacy audio DMA. selftest needs unavailable palette
   and DMA functions. The generic recorders assume control of RAW buffers.
