@@ -18,6 +18,9 @@
 // we have to wait until the AFMA change is operated into Canon firmware
 static int afma_ack = 0;
 
+// until Canon reports the current settings, afma_buf is empty and must not be sent
+static int afma_seen = 0;
+
 static void afma_wait_ack()
 {
     for (int i = 0; i < 50; i++)
@@ -27,11 +30,36 @@ static void afma_wait_ack()
     }
 }
 
+/* The 5D4 build can leave changes disabled. Never update the local copy
+ * then, or the menu would show a value that the camera does not have. */
+int afma_can_change()
+{
+#if defined(CONFIG_5D4) && !defined(CONFIG_5D4_AFMA_WRITES)
+    return 0;
+#else
+    return afma_seen;
+#endif
+}
+
+/* The 5D4 port does not allow the generic remote shutter property. Canon's
+ * own function at FE4AEB92 sends 0x80020015 with its two-byte length. */
+void afma_halfpress(int pressed)
+{
+#ifndef CONFIG_5D4
+    SW1(pressed, 100);
+#elif defined(CONFIG_5D4_AFMA_WRITES)
+    void (*canon_remote_sw1)(int) = (void *)0xfe4aeb93;
+    canon_remote_sw1(!!pressed);
+    msleep(100);
+#endif
+}
+
 PROP_HANDLER(PROP_AFMA)
 {
     ASSERT(len == sizeof(afma_buf));
     memcpy(afma_buf, buf, sizeof(afma_buf));
     afma_ack = 1;
+    afma_seen = 1;
 }
 
 int get_afma(int mode)
@@ -60,7 +88,7 @@ int get_afma(int mode)
 
 void set_afma(int value, int mode)
 {
-    if (ml_shutdown_requested) return;
+    if (ml_shutdown_requested || !afma_can_change()) return;
 
     value = COERCE(value, -AFMA_MAX, AFMA_MAX);
 
@@ -95,6 +123,8 @@ void set_afma(int value, int mode)
 
 void set_afma_mode(int mode)
 {
+    if (!afma_can_change()) return;
+
     AFMA_MODE = COERCE(mode, 0, 2);
     
     afma_ack = 0;

@@ -14,6 +14,11 @@ static char default_prefix[8];
 static char prefix[8];
 static int key = -1;
 
+/* On the 5D4 the prefix is chosen in Canon's own File name menu, and the
+ * number properties are not verified. Only show the names there. */
+static int names_read_only = 0;
+#define READ_ONLY_HELP "Display only on this camera. Set it in Canon menu: File name."
+
 /* prefix has 4 characters - encode it as 32-bit integer */
 static CONFIG_INT("image.prefix", prefix_enc, 0);
 
@@ -60,6 +65,8 @@ static IME_UPDATE_FUNC(file_prefix_enter_upd)
 
 static MENU_SELECT_FUNC(file_prefix_enter)
 {
+    if (names_read_only) return;
+
     snprintf(prefix, sizeof(prefix), "%s", get_file_prefix());
 
     ime_base_start(
@@ -76,6 +83,13 @@ static MENU_SELECT_FUNC(file_prefix_enter)
 
 static MENU_UPDATE_FUNC(file_prefix_upd)
 {
+    if (names_read_only)
+    {
+        MENU_SET_VALUE("%s", get_file_prefix());
+        MENU_SET_WARNING(MENU_WARN_INFO, READ_ONLY_HELP);
+        return;
+    }
+
     /* fixme: update menu backend so it doesn't require so many workarounds */
     switch (key)
     {
@@ -116,6 +130,13 @@ static int folder_num_dirty = 0;
 
 static void file_folder_number_refresh()
 {
+    if (names_read_only)
+    {
+        file_num = get_shooting_card()->file_number;
+        folder_num = get_shooting_card()->folder_number;
+        return;
+    }
+
     int file_num_canon_latest = get_shooting_card()->file_number;
     int folder_num_canon_latest = get_shooting_card()->folder_number;
     if (file_num_canon != file_num_canon_latest)
@@ -176,6 +197,12 @@ static MENU_UPDATE_FUNC(file_number_upd)
 
     MENU_SET_VALUE("%04d", file_num);
 
+    if (names_read_only)
+    {
+        MENU_SET_WARNING(MENU_WARN_INFO, "Display only on this camera.");
+        return;
+    }
+
     if (file_num_dirty)
     {
         MENU_SET_RINFO("Restart");
@@ -216,6 +243,12 @@ static MENU_UPDATE_FUNC(folder_number_upd)
 
     /* fixme: hackish */
     bmp_printf(FONT(FONT_LARGE, COLOR_GRAY(50), 0), 50, 350, "Next image: %s", next_image_filename(0));
+
+    if (names_read_only)
+    {
+        MENU_SET_WARNING(MENU_WARN_INFO, "Display only on this camera.");
+        return;
+    }
 
     if (folder_num_dirty)
     {
@@ -296,12 +329,14 @@ static struct menu_entry img_name_menu[] =
 
 static unsigned int img_name_init()
 {
+    names_read_only = is_camera("5D4", "*");
+
     /* get default prefix at startup */
     /* fixme: what if user changes it from Canon menu? */
     snprintf(default_prefix, sizeof(default_prefix), "%s", get_file_prefix());
 
     /* set image prefix from config file, if any saved */
-    if (prefix_enc)
+    if (prefix_enc && !names_read_only)
     {
         /* note: CONFIG_INT's are of type int, which is int32_t on our target */
         /* fixme: compile time assert to check sizeof(int) */

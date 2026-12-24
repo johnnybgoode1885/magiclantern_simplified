@@ -76,6 +76,12 @@ const uint32_t prop_write_allow [] =
      * ResumeLiveView. Canon writes the same 4-byte values through the same
      * function: start at FE24BE92 and FE21E9D2, stop at FE1371B0. */
     PROP_LV_ACTION,
+
+#ifdef CONFIG_5D4_AFMA_WRITES
+    /* AF microadjustment, 16 bytes. Canon's setters at FE4B7084..FE4B70C0
+     * send the same property. Saved in the camera. */
+    0x80040027,
+#endif
 };
 
 // anything not listed above will allow reads but not writes

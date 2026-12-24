@@ -25,4 +25,13 @@
 #define CONFIG_INCREASE_MAX_TASKS 16
 
 #define CONFIG_TASK_STRUCT_V2
+
+// AF microadjustment has separate wide and tele values, as on the 5D3.
+// CONFIG_AFMA_EXTENDED (+/-100) is not verified here, so Canon's +/-20 applies.
+#define CONFIG_AFMA
+#define CONFIG_AFMA_WIDE_TELE
+
+// Microadjustment is saved in the camera. This opt-in lets Dot-Tune change it.
+// Without it, Dot-Tune only shows the current values.
+#define CONFIG_5D4_AFMA_WRITES
 #define CONFIG_TASK_ATTR_STRUCT_V4
