@@ -16,8 +16,8 @@ static int play_row(void *ctx,unsigned y,const uint16_t *row,unsigned w,unsigned
     unsigned depth=bits<play_depth?bits:play_depth;
     if (play_render_color)
     {
-        /* EOS R mlv_play quality switch, adapted to the 5D4 RGGB writer.
-         * Keep only the selected red/green pairs. Ignore a trailing odd row. */
+        /* EOS R mlv_play quality switch, adapted to the 5D4 GBRG writer.
+         * Keep the even-row pair (G B) for the odd row (R G). Ignore a trailing odd row. */
         unsigned pairs=play_h/2;
         if (!pairs || y/2>=pairs) return 1;
         unsigned a=(y/2)*play_rows/pairs;
@@ -35,10 +35,18 @@ static int play_row(void *ctx,unsigned y,const uint16_t *row,unsigned w,unsigned
             else
             {
                 unsigned shift=14-depth;
-                unsigned g=(rg[2*x+1]+row[col]+1)/2;
-                unsigned r=rg[2*x]<<shift,b=row[col+1]<<shift;
-                play_image[a*PLAY_W+x]=grade_pixel(play_current,play_bggr?b:r,g<<shift,
-                                                      play_bggr?r:b,x,a,play_seed);
+                unsigned g,r,b;
+                if (play_bggr)
+                {   /* Legacy 0x00010102 clips: unchanged mapping. */
+                    g=(rg[2*x+1]+row[col]+1)/2;
+                    b=rg[2*x]<<shift; r=row[col+1]<<shift;
+                }
+                else
+                {   /* GBRG: G B / R G. */
+                    g=(rg[2*x]+row[col+1]+1)/2;
+                    b=rg[2*x+1]<<shift; r=row[col]<<shift;
+                }
+                play_image[a*PLAY_W+x]=grade_pixel(play_current,r,g<<shift,b,x,a,play_seed);
             }
         }
         return 1;

@@ -58,12 +58,13 @@ static int clip_meta_read(const char *path,struct clip_meta *out)
         if (!bits || w<360 || w>2248 || w%8 || rows<2 || rows>1265 ||
             clip_word(b+16)!=(w|(rows<<16)) || clip_word(b+44)!=14 ||
             clip_word(b+36)!=w*14/8 || clip_word(b+40)!=w*14/8*rows ||
-            (cfa!=0x02010100 && cfa!=0x00010102)) return 0;
+            (cfa!=0x02010100 && cfa!=0x01000201 && cfa!=0x00010102)) return 0;
         if (!i) meta=(struct clip_meta){h.fileGuid,0,h.fileCount,w,rows,bits,
                                         sizeof h+bytes,h.audioClass,cfa==0x00010102};
         else if (meta.guid!=h.fileGuid || meta.chunks!=h.fileCount || meta.w!=w ||
             meta.h!=rows || meta.bits!=bits || meta.sound!=h.audioClass ||
             meta.bggr!=(cfa==0x00010102)) return 0;
+        /* Clips tagged 0x02010100 by earlier builds hold GBRG data too. */
         meta.frames+=h.videoFrameCount;
     }
     *out=meta;

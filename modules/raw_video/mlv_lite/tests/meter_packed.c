@@ -19,10 +19,10 @@ static int packed_tests(uint32_t *raw)
     MP(red==0xfed*4 && green1==0xabc*4 && green2==0x456*4 && blue==0x123*4);
     v.bits=v.precision=14;
     meter_quad(stream,&v,&red,&green1,&green2,&blue);
-    MP(red==0x2af0 && green1==0x1230 && green2==0x3fb5 && blue==0x560);
+    MP(green1==0x2af0 && blue==0x1230 && red==0x3fb5 && green2==0x560);
     v.precision=10;
     meter_quad(stream,&v,&red,&green1,&green2,&blue);
-    MP(green2==0x3fb0);
+    MP(red==0x3fb0 && green2==0x560);
     v=(struct meter_raster){6156,2166,0,0,4104,2166,12,12};
     MP(meter_geometry(&v));
     v.x=4; MP(!meter_geometry(&v));

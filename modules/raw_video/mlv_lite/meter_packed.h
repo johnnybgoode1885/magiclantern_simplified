@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 /* Bounds refer to the original owned allocation, before crop compaction.
- * RAW12 is GBRG, LJ input RAW14 is RGGB even at reduced output precision. */
+ * RAW12 and LJ input RAW14 are both GBRG (greens at (0,0) and (1,1)). */
 struct meter_raster {
     unsigned pitch, rows, x, y, width, height, bits, precision;
 };
@@ -48,8 +48,8 @@ static inline void meter_quad(const volatile uint16_t *p, const struct meter_ras
     }
     else
     {
-        *r = (a & mask)&keep; *g1 = (a>>16)&mask&keep;
-        *g2 = (z & mask)&keep; *b = (z>>16)&mask&keep;
+        *g1 = (a & mask)&keep; *b = (a>>16)&mask&keep;
+        *r = (z & mask)&keep; *g2 = (z>>16)&mask&keep;
     }
 }
 #endif

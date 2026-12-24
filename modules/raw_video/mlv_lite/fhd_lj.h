@@ -2202,7 +2202,7 @@ static void record_lj_session(void)
     out_bpp = 14;
     out_black = 2048 >> (14 - lj_bits);
     out_white = (1u << lj_bits) - 1;
-    out_cfa = FHD_CFA_RGGB;
+    out_cfa = FHD_CFA_GBRG;
     out_rawc_y = 3;
     out_lj92 = 1;
     fps_nom = 25000;                /* Canon 1080p25; need sustained ≥24.976 */
