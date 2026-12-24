@@ -2352,6 +2352,14 @@ static MENU_SELECT_FUNC(hdrplus_select)
         hdrplus_mode = (hdrplus_mode + (delta > 0 ? 1 : 2)) % 3;
 }
 
+/* RAW+JPEG makes Canon keep a larger still buffer, leaving about 155 MB
+ * of shooting memory instead of about 485 MB (HW, 2026-12-23). */
+static MENU_UPDATE_FUNC(shoot_buffer_update)
+{
+    if (raw_5d4_shoot_mode && (((unsigned)pic_quality >> 16) & 0xff) != 0x06)
+        MENU_SET_WARNING(MENU_WARN_ADVICE, "Canon photo quality has JPEG: ~330 MB less buffer. Set RAW.");
+}
+
 static MENU_UPDATE_FUNC(hdrplus_update)
 {
     if (hdrplus_mode && (!movie_is_4k25() || raw4k_write_live || raw4k_half_rate))
@@ -2807,9 +2815,10 @@ static struct menu_entry raw4k_menu[] = {
     },
     {
         .name = "Extra RAW buffer", .priv = &raw_5d4_shoot_mode, .max = LJ_SHOOT_MAX_MODE,
-        .choices = CHOICES("OFF", "64 MiB", "128 MiB", "256 MiB", "384 MiB", "Max (test)"),
-        .help = "Buffer frames during SD stalls. 384 MiB default. OFF saves RAM.",
-        .help2 = "Fixed sizes reserve 64 MiB. Max may leave only 4 MiB free.",
+        .choices = CHOICES("OFF", "64 MiB", "128 MiB", "256 MiB", "384 MiB", "Max"),
+        .update = shoot_buffer_update,
+        .help = "Buffer frames during SD stalls. Max default. OFF saves RAM.",
+        .help2 = "Needs Canon photo quality RAW only. RAW+JPEG costs ~330 MB.",
     },
 };
 
