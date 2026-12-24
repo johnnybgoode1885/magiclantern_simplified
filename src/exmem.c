@@ -787,8 +787,12 @@ int _srm_get_free_space()
 }
 #endif // ~CONFIG_MEMORY_SRM_NOT_WORKING
 
-static void exmem_init()
+/* Called from _mem_init, before the first malloc: when Canon's small pools are
+ * low, even an early malloc (e.g. the screen buffer) falls back to these. */
+void exmem_init()
 {
+    if (alloc_sem)
+        return;
     alloc_sem = create_named_semaphore(NULL, SEM_CREATE_LOCKED);
     free_sem = create_named_semaphore(NULL, SEM_CREATE_LOCKED);
 #ifndef CONFIG_MEMORY_SRM_NOT_WORKING
@@ -796,7 +800,6 @@ static void exmem_init()
 #endif
 }
 
-INIT_FUNC("exmem", exmem_init);
 
 
 //#define CONFIG_RSCMGR_UNUSED_SPACE_TEST

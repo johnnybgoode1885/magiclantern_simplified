@@ -1170,7 +1170,14 @@ void boot_post_init_task(void)
     int launched = 0;
 #endif
     boot_mark("GUI wait", "");
-    for (int i = 0; i < 50; i++)
+#ifdef CONFIG_5D4
+    /* With CF and SD cards in, Canon's GUI starts only after about 6 s. ML must
+     * not start before it: that asserts (KerQueue.c:522, Err 70). */
+    const int gui_wait_steps = 1200;
+#else
+    const int gui_wait_steps = 50;
+#endif
+    for (int i = 0; i < gui_wait_steps; i++)
     {
 #ifdef CONFIG_5D4
         if (!launched && boot_gui_ready)
@@ -1190,6 +1197,12 @@ void boot_post_init_task(void)
     set_window_closed = 1;
     if (launched)
         return;
+    if (!ml_gui_initialized)
+    {
+        /* Leave the camera to Canon instead of starting ML too early. */
+        magic_off = 1;
+        return;
+    }
 #endif
     task_create("ml_init", 0x1e, 0x4000, my_big_init_task, 0 );
 

@@ -1085,6 +1085,11 @@ void _mem_init()
     if (mem_sem == NULL)
         mem_sem = create_named_semaphore("mem_sem", SEM_CREATE_UNLOCKED);
 
+#ifndef CONFIG_INSTALLER
+    extern void exmem_init();
+    exmem_init();
+#endif
+
     for (int a = 0; a < COUNT(allocators); a++)
     {
         if (allocators[a].init)
