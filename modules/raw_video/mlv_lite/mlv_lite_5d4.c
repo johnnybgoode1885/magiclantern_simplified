@@ -101,6 +101,9 @@ static int out_width = WIDTH, out_height = HEIGHT, out_x, out_y;
 /* Output sample format: 4K is RAW12 GBRG; 1080p is 16-bit (see fhd_*). */
 static int out_bpp = 12, out_black = 512, out_white = 4095;
 #define FHD_CFA_RGGB 0x02010100u
+/* LJ92 1080p data is GBRG like 4K: greens at (0,0) and (1,1) in decoded
+ * clips. */
+#define FHD_CFA_GBRG 0x01000201u
 static uint32_t out_cfa = 0x01000201;
 static int out_rawc_y;           /* nonzero: write RAWC with this vertical/3 sampling */
 static int out_lj92;             /* frames are LJ92 streams (MLVI video class flag) */
@@ -310,7 +313,7 @@ static int write_headers(FILE *file, uint32_t frames, uint32_t audio_frames, int
     rawi.raw_info.active_area.y2 = out_height;
     rawi.raw_info.active_area.x2 = out_width;
     rawi.raw_info.exposure_bias[1] = 1;
-    /* 4K GBRG and FHD RGGB retain their phase through even crop offsets. */
+    /* 4K and LJ92 FHD are GBRG and retain their phase through even crop offsets. */
     rawi.raw_info.cfa_pattern = out_cfa;
     rawi.raw_info.calibration_illuminant1 = raw_info.calibration_illuminant1;
     memcpy(rawi.raw_info.color_matrix1, raw_info.color_matrix1, sizeof(rawi.raw_info.color_matrix1));
