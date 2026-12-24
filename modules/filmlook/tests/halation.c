@@ -25,7 +25,7 @@ static int take_semaphore(struct semaphore *s,int timeout) {
 static void give_semaphore(struct semaphore *s) {assert(s->busy);s->busy=0;}
 uint32_t ml_refresh_display_needed;
 enum {IDLE,READY,MOVIE};
-static int halation,hdmi_code,monochrome,bypass,load_request,applied,settling,
+static int burn_busy,motion_kind,motion_wear=3,halation,grain,hdmi_code,monochrome,bypass,load_request,applied,settling,
            restore_state,enabled=1,applied_mode=MOVIE,shortcut_ready=READY,draw,mode=MOVIE;
 static unsigned tick;
 static const char *status;
@@ -34,6 +34,10 @@ static const char *status;
 #define panel_matches(m) 1
 #define active(report) mode
 #define NotifyBox(...) abort()
+#define ABS(a) ((a)<0?-(a):(a))
+static int lcd_only=1,files_ready;
+static struct {int gray;} own;
+#define view(report) mode
 #include "../halo_lcd.h"
 static void step(void) {tick+=160;halo_update();}
 /* The blur divides by a reciprocal; compare with plain division. */
@@ -101,11 +105,74 @@ int main(void) {
     mode=MOVIE;edge(0);step();assert(!halo->visible);
     edge(600);step();assert(halo->visible);
     monochrome=1;step();assert(!halo->visible);
+    monochrome=0;
+    /* With looks in the tables, the panel state does not matter. */
+    lcd_only=0;applied=-1;step();assert(!halo->visible);
+    files_ready=1;step();assert(halo->visible && (lcd[k+198]&0xffff)!=0xffff);
+    own.gray=1;step();assert((lcd[k+198]&0xffffff)==0xffffff && lcd[k-3]==0xff987654);
+    own.gray=0;step();assert((lcd[k+198]&0xffff)!=0xffff);
+    own.gray=1;step();mode=0;step();assert(!halo->visible && !lcd[k+198]);mode=MOVIE;
     halation=0;step();assert(!halo);
     assert(lcd[k-1]==0xff123456 && lcd[k-3]==0xff987654);
     lcd[k-1]=lcd[k-3]=0;
     for(int i=0;i<960*540;i++) assert(!lcd[i]);
-    puts("Halation edge, motion, bypass and LCD ownership passed");
+    /* Grain: right strength for the tone, clean black and white, leaves other pixels alone,
+     * takes over from and gives way to the glow, and goes without a trace. */
+    own.gray=0;files_ready=1;grain=10;ml_refresh_display_needed=0;
+    for(int tone=0;tone<3;tone++) {
+        uint32_t v=tone==0?128:tone==1?2:253;
+        for(int i=0;i<464*506;i++) frame[i]=v<<24|0x800000|v<<8|0x80;
+        lcd[k-1]=0xff123456;for(int n=0;n<9;n++) step();
+        int64_t sum=0,sq=0;int count=0,most=0;
+        for(int y=0;y<504;y++) for(int x=0;x<900;x++) {
+            uint32_t p=lcd[(18+y)*960+30+x];
+            if(p==0xff123456) continue;
+            assert((p&0xffffff)==0xffffff || !(p&0xffffff));
+            int a=p>>24,d=(p&0xffffff)?a*(255-(int)v):-a*(int)v;     /* level change, 1/255 */
+            sum+=d;sq+=(int64_t)d*d/256;count++;if(ABS(d)>most) most=ABS(d);
+        }
+        assert(lcd[k-1]==0xff123456);
+        long var=(long)(sq*256/count),mean=(long)(sum/count);
+#ifndef ARM_REPLAY
+        printf("Grain 10 on level %d: noise %ld/100 of a level, mean %ld/100\n",(int)v,(long)root((unsigned)(var/7))*265/255,mean*100/255);
+#endif
+        if(!tone) assert(root((unsigned)var)/255>=2 && root((unsigned)var)/255<=5 && ABS(mean)<255/2);
+        else assert(most<255*4);
+    }
+    halation=3;edge(600);step();step();step();step();step();assert((lcd[k+198]>>16&255)==255 && lcd[k-100]!=lcd[k-104]);
+    grain=0;halation=1;for(int n=0;n<5;n++) step();assert(!lcd[k-100] && lcd[k+198]);
+    grain=GRAIN_MAX;for(int n=0;n<5;n++) step();
+    halation=0;grain=0;step();assert(!halo && lcd[k-1]==0xff123456);lcd[k-1]=0;
+    for(int i=0;i<960*540;i++) assert(!lcd[i]);
+    /* Film and tape faults: 4:3 gate, Canon's pixels untouched, a new picture each time, no trace after. */
+    for(motion_kind=1;motion_kind<MOTIONS;motion_kind++) {
+        for(int i=0;i<464*506;i++) frame[i]=0x80808080;
+        lcd[k-1]=0xff123456;motion_wear=10;
+        int moved=0,dirt=0,bands=0;
+        for(int n=0;n<200;n++) {
+            unsigned sum=0,heavy=0;
+            step();
+            for(int y=0;y<504;y+=2) for(int x=0;x<900;x+=2) {
+                uint32_t p=lcd[(18+y)*960+30+x];
+                sum=sum*31+p;
+                if(x>=114 && x<786 && (p>>24)>95 && p!=0xff123456) heavy++;
+            }
+            static unsigned last;moved+=sum!=last;last=sum;dirt+=heavy;bands+=heavy>900;
+            assert(lcd[k-1]==0xff123456);
+        }
+        assert(moved==200 && dirt);
+        int narrow=motion_kind==MOTION_8 || motion_kind==MOTION_VHS;
+        assert((lcd[270*960+30+50]==0xff000000)==narrow && lcd[270*960+30+450]!=0xff000000);
+#ifndef ARM_REPLAY
+        printf("Motion %d: %d heavy tiles a picture, %d of 200 with a tracking band or long marks\n",motion_kind,dirt/200,bands);
+#endif
+        mode=0;step();assert(!halo->visible && lcd[k-1]==0xff123456);mode=MOVIE;lcd[k-1]=0;
+        for(int i=0;i<960*540;i++) assert(!lcd[i]);
+    }
+    motion_kind=1;step();step();assert(halo && halo->visible);
+    burn_busy=1;step();assert(!halo->visible);burn_busy=0;step();assert(halo->visible);
+    motion_kind=0;step();assert(!halo);
+    puts("Halation edge, motion, bypass and LCD ownership passed, with grain");
     return 0;
 }
 

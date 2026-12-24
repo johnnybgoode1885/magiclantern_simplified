@@ -1,6 +1,7 @@
 #pragma once
 static int applied=-1, applied_mode;
-enum { LATCH_FRAMES=3, STOCK_FRAMES=5, RESTORE_FRAMES=15, STALL_MS=1500, UNLOAD_MS=5000 };
+enum { LATCH_FRAMES=3, STOCK_FRAMES=5, RESTORE_FRAMES=15, STALL_MS=1500, UNLOAD_MS=5000,
+       HOLD_FRAMES=50, MAX_LOSSES=3 };
 static int settling;
 static int16_t current_matrix[9], previous_matrix[9];
 static int previous_valid;
@@ -8,7 +9,7 @@ static unsigned changes,restored;
 static const char *status="Off";
 
 enum { INACTIVE, PHOTO, MOVIE };
-static int active(int report) {
+static int view(int report) {
     if(stop || ml_shutdown_requested || !enabled || !lv || lv_paused || RECORDING ||
        gui_menu_shown() || !display_is_on() || gui_state || RD(0x6fc0)) return INACTIVE;
     int movie=is_movie_mode();
@@ -23,6 +24,7 @@ static int active(int report) {
     }
     return movie ? MOVIE : PHOTO;
 }
+static int active(int report) {return lcd_only?view(report):INACTIVE;}
 
 /* Count distinct buffer transitions, never repeated polls of a single frame.
  * Keep watching during compare so returning to a look needs no second wait. */
@@ -70,6 +72,7 @@ static unsigned transitions,previous_buffer;
 enum matrix_id { UNKNOWN, CURRENT, PREVIOUS };
 static enum matrix_id reset_target;
 static unsigned last_transition;
+static unsigned stalled_buffer;
 
 static enum matrix_id recognized_matrix(void) {
     if(panel_matches(current_matrix)) return CURRENT;
@@ -97,6 +100,18 @@ static void fault(void){
     if(!stop && !ml_shutdown_requested) NotifyBox(3000,"Film simulation: restart camera");
 }
 
+/* Canon owns the panel again. Keep the preview enabled so the look can
+ * return once stock color is confirmed. */
+static void release(const char *reason) {
+    previous_valid=0;
+    applied=-1;
+    settling=0;
+    restore_state=IDLE;
+    watch.mode=INACTIVE;
+    status=failure?failure:reason;
+    failure=NULL;
+}
+
 static void begin_verification(int mode) {
     start_window();
     watch.mode=INACTIVE;
@@ -116,6 +131,12 @@ static void hide(void){
         watch.mode=INACTIVE;
         status="Restore pending";
         return;
+    }
+    /* After a stall, wait for the feed before checking or writing again. */
+    if(stalled_buffer) {
+        unsigned p=RD(0x3c938);
+        if(!p || p==stalled_buffer) return;
+        stalled_buffer=0;
     }
     int mode=is_movie_mode()?MOVIE:PHOTO;
     int entering=restore_state!=VERIFYING || watch.mode!=mode;
@@ -155,10 +176,21 @@ static void hide(void){
         return;
     }
     /* Stock must appear within the recovery window. Let a run already
-     * underway finish, but never extend it for a failed observation. */
+     * underway finish, but never extend it for a failed observation.
+     * Only a look of ours that survives its reset needs a restart. */
     if((transitions>=RESTORE_FRAMES && !watch.frames) ||
-       transitions>=RESTORE_FRAMES+STOCK_FRAMES-1 ||
-       (unsigned)get_ms_clock()-last_transition>=STALL_MS) fault();
+       transitions>=RESTORE_FRAMES+STOCK_FRAMES-1) {
+        if(recognized_matrix()!=UNKNOWN) fault();
+        else release("Non-stock panel");
+        return;
+    }
+    /* A mode change can stop the feed for longer than this. */
+    if((unsigned)get_ms_clock()-last_transition>=STALL_MS) {
+        stalled_buffer=RD(0x3c938);
+        restore_state=DEFERRED;
+        watch.mode=INACTIVE;
+        status="Restore pending";
+    }
 }
 
 static void disable_look(const char *reason) {
@@ -166,11 +198,78 @@ static void disable_look(const char *reason) {
     enabled=0;
     hide();
 }
+/* Canon reprograms the panel during a mode change, sometimes before the
+ * mode properties update. Try again, but give up if the look never holds. */
+static unsigned losses;
+static void lose_look(const char *reason) {
+    if(++losses>MAX_LOSSES) disable_look(reason);
+    else hide();
+}
+/* Custom LUT: the built-in LUTs, then LOOK1 to LOOK4 on the card. */
+static int card_slot(void) {return lut_pick-LUTS;}
 static int current(void) {
     if(family==0) return (unsigned)stock%STOCKS;
     if(family==1) return STOCKS+(unsigned)recipe%SONY;
-    if(family==3) return STOCKS+SONY+(unsigned)minolta%MINOLTA_COUNT;
+    if(family==2 && (unsigned)lut_pick<LUTS) return STOCKS+SONY+lut_pick;
+    if(family==3) return STOCKS+SONY+LUTS+(unsigned)process%PROCESSES;
     return BUILTINS;
+}
+static const char *custom_note="Loading LUT";
+static struct own own;
+/* A new stock or age sets the haze and grain that go with it. A value changed by hand
+ * stays until then. */
+static void follow_haze(const char *name,int key) {
+    int now=(key*(EXPIRED_MAX+1)+limit(expired,0,EXPIRED_MAX))*2+!!monochrome;
+    if(haze_for==now) return;
+    haze=own_haze(name,monochrome||own.gray,limit(expired,0,EXPIRED_MAX));
+    grain=own_grain(name,limit(expired,0,EXPIRED_MAX));
+    haze_for=now;
+}
+/* Table and id of the picked stock, or -1 with the reason in name. When the
+ * pick changes, the sliders and halation move to what the stock does. */
+static int pick(struct lut *lut,const char **name) {
+    static int own_key=-1;
+    int i=current(),key=i;
+    if(i<STOCKS) {
+        *lut=(struct lut){9,stocks[i].rgb};*name=stocks[i].name;
+    } else if(i<BUILTINS) {
+        int row=i-STOCKS;
+        if(last_recipe!=row) {recipe_table(row,sony);last_recipe=row;}
+        *lut=(struct lut){9,sony};*name=row<SONY?recipes[row].name:mix_name(row-SONY);
+    } else {
+        if(!custom.rgb || loaded!=card_slot()) {
+            own_key=-1;*name=custom_note;
+            if(monochrome) follow_haze("",key);
+            return -1;
+        }
+        *lut=custom;*name="Custom LUT";key+=loaded;
+    }
+    if(own_key!=key) {own=measure(*lut);own_key=key;}
+    if(preset!=key) {
+        warmth=own.warmth;saturation=own.saturation;contrast=own.contrast;halation=stock_halation(i);
+        preset=key;
+    }
+    follow_haze(*name,key);
+    return key;
+}
+/* The look picked in the menu. Returns its id, or -1 with the reason in name. */
+static int choose_look(struct look *look,const char **name) {
+    *look=(struct look){.mono=monochrome};
+    int i=pick(&look->lut,name);
+    int old=limit(expired,0,EXPIRED_MAX);
+    int h=limit(haze,0,HAZE_MAX);
+    look->expired=old || h;
+    if(look->expired && (look->mono || i>=0)) age_curves(look->age,*name,look->mono||own.gray,old,h);
+    if(look->mono) {*name="Monochrome";return 0x40000000+old*(HAZE_MAX+1)+h;}
+    if(i<0) return -1;
+    int a=(unsigned)amount<=4?amount:4;
+    int w=step_limit(warmth),s=step_limit(saturation),c=step_limit(contrast);
+    look->strength=a*64;
+    look->warmth=w-own.warmth;
+    look->saturation=gain(s,own.saturation);
+    look->contrast=gain(c,own.contrast);
+    if(!a && !old && !h && !look->warmth && !look->saturation && !look->contrast) {*name="Original";return -1;}
+    return (((((i*5+a)*11+w+5)*11+s+5)*11+c+5)*(EXPIRED_MAX+1)+old)*(HAZE_MAX+1)+h;
 }
 static void poll(void){
     if(restore_state==FAILED) {enabled=0;return;}
@@ -179,6 +278,7 @@ static void poll(void){
     if(inactive) {
         shortcut_ready=BLOCKED;
         bypass=0;
+        losses=0;
     }
     if(restore_state!=IDLE) {hide();return;}
     /* A menu request may outlive both the menu and the restore. Service it
@@ -218,36 +318,21 @@ static void poll(void){
         if(!panel_matches(current_matrix)) {
             /* Canon can latch a submitted matrix on a later frame. */
             if(settling && transitions<LATCH_FRAMES) return;
-            disable_look(settling?"Look not latched":"LCD changed");
+            lose_look(settling?"Look not latched":"LCD changed");
             return;
         }
         settling=0;
         previous_valid=0;
+        if(transitions>=HOLD_FRAMES) losses=0;
         shortcut_ready=READY;
     }
     int i=current(),mono=monochrome;
-    struct lut look;
-    const char *name;
-    if(mono) {look=(struct lut){0};name="Monochrome";}
-    else if(i<STOCKS) {
-        look=(struct lut){9,stocks[i].rgb};name=stocks[i].name;
-    } else if(i<BUILTINS) {
-        int key=i-STOCKS;
-        if(last_recipe!=key) {recipe_table(key,sony);last_recipe=key;}
-        look=(struct lut){9,sony};name=key<SONY?recipes[key].name:minolta_styles[key-SONY].name;
-    } else {
-        if(!custom.rgb || loaded!=slot) {hide();status="Load custom LUT";return;}
-        look=custom;name="Custom LUT";
-    }
-
-    int a=(unsigned)amount<=4?amount:4;
-    int w=warmth>=-5 && warmth<=5?warmth:0;
-    int sat=saturation>=-5 && saturation<=5?saturation:0;
-    int id=((i*5+a)*11+w+5)*11+sat+5;
-    if(mono) id=100000;
-    if(!mono && !a && !w && !sat){
+    struct look look;
+    const char *name="Original";
+    int id=choose_look(&look,&name);
+    if(id<0){
         if(applied>=0) hide();
-        else status="Original";
+        else status=name;
         return;
     }
     if(applied==id) {
@@ -255,9 +340,9 @@ static void poll(void){
         return;
     }
     int16_t m[9]={2048,0,0,0,0,0,0,0,0};
-    if(!mono) fit_matrix(m,look,a*64,w,sat);
+    if(!mono) fit_matrix(m,look.lut,look.strength,look.warmth,look.saturation,look.contrast,look.expired?(const int16_t (*)[AGE_NODES])look.age:NULL);
     if(active(0)!=mode || bypass || mono!=monochrome || i!=current()) return;
-    if(applied>=0 && !panel_matches(current_matrix)) {disable_look("LCD changed");return;}
+    if(applied>=0 && !panel_matches(current_matrix)) {lose_look("LCD changed");return;}
     if(applied<0 && !stock_controls()) {watch.mode=INACTIVE;status="Non-stock panel";return;}
     if(!RD(0x3c938)) {
         shortcut_ready=BLOCKED;

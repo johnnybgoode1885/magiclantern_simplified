@@ -5,6 +5,9 @@ import cv2
 import os, re
 sys.path.insert(0, os.environ['ML_LOOKS_DIR'])
 import looks
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+import filmtab
+import generate_luts
 with tempfile.TemporaryDirectory() as folder:
     root=Path(folder)
     if 'ML_5D4_RAM' in os.environ:
@@ -33,12 +36,22 @@ with tempfile.TemporaryDirectory() as folder:
     src=rgb[::5,:900:5]
     errors=[]
     header=Path('minolta.h').read_text()
-    mixes=re.findall(r'\{"[^"]+",\s*\{([^}]+)\}',header)
-    assert len(mixes)==8
+    mixes=re.findall(r'\{"[^"]+",\s*\{([^}]*,[^}]*)\}, *(\d+), *0\}',header)
+    assert len(mixes)==2
     references=[looks.render(src,label) for label in looks.catalogue()]
-    for mix in mixes:
+    n=len(looks.stocks())
+    references[n:n]=[filmtab.render(src,key)*255 for key in filmtab.EXTRA]
+    unit=src.reshape(-1,3)/255
+    colors,where=np.unique(unit,axis=0,return_inverse=True)
+    def printed(*look):
+        return (np.array([generate_luts.printed(c,*look) for c in colors])*255)[where.reshape(-1)].reshape(src.shape)
+    def film(sim): return (np.array([generate_luts.simulated(c,sim) for c in colors])*255)[where.reshape(-1)].reshape(src.shape)
+    references+=[film(mix) if isinstance(mix,dict) else
+        np.clip(src@(np.array(mix).reshape(3,3)/1000).T,0,255) for mix in generate_luts.LOOKS.values()]
+    references.append(printed())
+    for mix,contrast in mixes:
         m=np.fromstring(mix,sep=',').reshape(3,3)/1000
-        references.append(np.clip(src@m.T,0,255))
+        references.append(np.clip(127.5+(src@m.T-127.5)*(1+int(contrast or 0)/100),0,255))
     for expected,pixels in zip(references,results,strict=True):
         actual=((pixels[...,None]>>np.array([16,8,0],np.uint32))&255)
         errors.append(abs(actual.astype(int)-expected).mean())

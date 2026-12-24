@@ -4,6 +4,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "../matrix.h"
+#define WR(a,v) ((void)(a),(void)(v))
 enum {MODULE_KEY_WHEEL_UP=5,MODULE_KEY_WHEEL_DOWN,MODULE_KEY_WHEEL_LEFT,MODULE_KEY_WHEEL_RIGHT,
       MODULE_KEY_PRESS_SET,MODULE_KEY_UNPRESS_SET};
 #include "../keys.h"
@@ -15,6 +16,9 @@ static unsigned frame_ms=40,elapsed,delay=2,pending;
 static int16_t visible[9],queued[9];
 static int reset_pending;
 #define RD(x) ((x)==0x3c938 ? buffer : 0)
+#define ABS(a) ((a)<0?-(a):(a))
+#include "../lucky.h"
+#include "../presets.h"
 #define gui_menu_shown() menu
 #define display_is_on() 1
 #define is_movie_mode() mock_movie
@@ -32,13 +36,14 @@ static int set_panel(const int16_t *matrix) {
     pending=delay;
     return 0;
 }
-static int family,stock,recipe,minolta,slot,amount=4,warmth,saturation,monochrome;
+static int lcd_only=1;
+static int family,stock,recipe,process,lut_pick,amount=4,warmth,saturation,monochrome,contrast,halation,expired,haze,haze_for=-1,grain,preset=-1;
 static int loaded=-1,last_recipe=-1,bypass,load_request;
 static unsigned char sony[729][3];
 static struct lut custom;
 static unsigned loads;
 static void load_cube(int i) {
-    assert(!RECORDING && stock_ok && i==slot);
+    assert(!RECORDING && stock_ok && i==0);
     loads++;
 }
 #include "../preview.h"
@@ -136,6 +141,64 @@ static void interrupted_feed(int missing) {
     assert(shortcut_allowed(&s) && panel_matches(current_matrix));
 }
 
+/* Canon's mode setup bypasses the panel bank and drops anything queued. */
+static void canon_setup(void) {
+    memset(visible,0,sizeof(visible));
+    stock_ok=1;pending=0;
+}
+
+static void mode_changes(void) {
+    unsigned w=writes,z=resets;
+    mock_movie=1;video_mode_fps=25;video_mode_resolution=0;
+    frames(10);expect_live();assert(applied_mode==MOVIE);
+
+    /* FHD to 4K and back. LV drops out and the panel route changes. */
+    z=resets;
+    lv=0;poll();assert(restore_state==DEFERRED && enabled);
+    canon_setup();route=0;video_mode_resolution=1;lv=1;
+    frames(100);assert(enabled && !warnings && restore_state==DEFERRED);
+    lv=0;frames(5);route=1;video_mode_resolution=0;lv=1;
+    frames(12);expect_live();assert(resets==z && !warnings);
+
+    /* Canon resets the panel before the mode properties change. */
+    canon_setup();frames(3);assert(enabled);
+    video_mode_resolution=1;route=0;frames(20);assert(enabled && !warnings);
+    video_mode_resolution=0;route=1;frames(12);expect_live();
+    assert(resets==z && !warnings);
+
+    /* A second setup pass swallows a look submitted on arrival. */
+    menu=1;frames(8);menu=0;poll();frames(5);assert(settling);
+    canon_setup();frames(30);expect_live();assert(!warnings);
+
+    /* The feed freezes for five seconds with the route still valid. */
+    w=writes;z=resets;
+    video_mode_resolution=1;
+    for(int i=0;i<500;i++) {mock_clock+=10;poll();}
+    assert(enabled && !warnings && restore_state==DEFERRED);
+    assert(writes==w && resets<=z+1);
+    canon_setup();video_mode_resolution=0;
+    frames(20);expect_live();assert(!warnings);
+
+    /* Non-stock color after the change is left alone, then recovers. */
+    canon_setup();stock_ok=0;w=writes;z=resets;
+    frames(60);
+    assert(enabled && applied<0 && restore_state==IDLE && !warnings);
+    assert(writes==w && resets==z && !strcmp(status,"Non-stock panel"));
+    stock_ok=1;frames(6);expect_live();
+
+    /* A look that never holds gives up without asking for a restart. */
+    frames(HOLD_FRAMES);assert(!losses);
+    for(int i=0;i<=MAX_LOSSES;i++) {
+        assert(enabled);
+        canon_setup();frames(2);
+        for(int n=0;n<40 && enabled && !(restore_state==IDLE && applied>=0 && !settling);n++) frames(1);
+    }
+    frames(10);
+    assert(!enabled && !warnings && applied<0 && !strcmp(status,"LCD changed"));
+    enabled=1;frames(6);expect_live();
+    mock_movie=0;frames(8);expect_live();
+}
+
 int main(void) {
     assert(STOCKS>1);
     route=0;frames(10);assert(!writes);
@@ -191,16 +254,16 @@ int main(void) {
     RECORDING=0;poll();frames(6);expect_live();
     menu=1;frames(8);assert(applied<0);
     menu=0;monochrome=1;expect_live();assert(visible[0]==2048 && !visible[4]);
-    monochrome=0;amount=0;frames(8);assert(applied<0);
-    family=2;amount=4;frames(8);assert(!strcmp(status,"Load custom LUT"));
+    monochrome=0;amount=0;frames(8);assert(warmth==own.warmth);assert(applied<0);
+    family=2;lut_pick=LUTS;amount=4;frames(8);assert(!strcmp(status,"Loading LUT"));
     family=0;expect_live();
     /* An unexpected panel must never receive a stock write. */
     count=resets;
     visible[0]^=1;poll();frames(6);
-    assert(!enabled && resets==count && !stock_ok && !shortcut_ready);
+    assert(enabled && resets==count && !stock_ok && !shortcut_ready);
     stock_ok=1;frames(5);
-    assert(applied<0 && !strcmp(status,"LCD changed") && resets==count);
-    enabled=1;expect_live();
+    assert(applied<0 && resets==count);
+    expect_live();
 
     /* Close the menu before restoration completes. Load exactly once. */
     menu=1;poll();load_request=1;menu=0;frames(20);
@@ -233,12 +296,12 @@ int main(void) {
     frames(30);assert(stock_ok && applied<0 && !warnings);
     enabled=1;delay=2;expect_live();
 
-    family=3;
-    for(minolta=0;minolta<MINOLTA_COUNT;minolta++) {
+    family=2;
+    for(lut_pick=0;lut_pick<LUTS;lut_pick++) {
         poll();
         frames(3);
         assert(shortcut_ready && panel_matches(current_matrix));
-        assert(!strcmp(status,minolta_styles[minolta].name));
+        assert(!strcmp(status,film_luts[lut_pick].name));
     }
     family=0;
     expect_live();
@@ -249,9 +312,9 @@ int main(void) {
     bypass=0;expect_live();frame_ms=40;
 
     menu=1;frames(8);menu=0;delay=5;poll();frames(5);assert(settling);
-    delay=2;frames(3);assert(!enabled && restore_state==VERIFYING);
-    frames(8);assert(!strcmp(status,"Look not latched") && !warnings && stock_ok);
-    enabled=1;expect_live();
+    delay=2;frames(3);assert(enabled && restore_state==VERIFYING);
+    frames(30);assert(!warnings);expect_live();
+    mode_changes();
     /* Stock first seen on the last allowed frame still needs four more. */
     delay=RESTORE_FRAMES;bypass=1;poll();frames(RESTORE_FRAMES);
     assert(stock_ok && applied>=0 && !warnings);
@@ -260,5 +323,7 @@ int main(void) {
     fail_restore=1;bypass=1;poll();frames(15);
     assert(!enabled && warnings==1 && restore_state==FAILED && applied>=0);
     frames(20);assert(warnings==1);
+    enabled=1;restore_state=IDLE;applied=-1;stock_ok=1;fail_restore=0;
+    lcd_only=0;writes=0;frames(50);assert(!writes && !shortcut_ready);
     puts("Native preview transitions passed");
 }

@@ -17,7 +17,7 @@ int main(void){
         else recipe_table(i-STOCKS,table);
         int16_t m[9];
         for(int w=-5;w<=5;w++) for(int s=-5;s<=5;s++) for(int a=0;a<=4;a++){
-            fit_matrix(m,l,a*64,w,s);
+            fit_matrix(m,l,a*64,w,8*s,0,0);
             if(!w&&!s&&a==4) fwrite(m,sizeof(m),1,stdout);
         }
     }
@@ -31,8 +31,8 @@ int main(void){
         goal=sum(t[z:z+8,y:y+8,x:x+8] for z,y,x in grid(2)).reshape(-1,3)/8
         approx=(rgb@Y.T@m.T@np.linalg.inv(Y).T).clip(0,1)
         errs.append(np.abs(approx-goal).mean()*255)
-    assert len(matrices)==87
-    for i in range(79,87):
+    assert len(matrices)==95
+    for i in range(80,95):
         assert not np.any(np.all(matrices[:i]==matrices[i],axis=(1,2))), i
     print(len(matrices)*121*5,'preset/adjustment combinations, no undefined arithmetic detected')
     print('Estimated full-strength MAE on RGB midpoints %.2f/255, worst preset %.2f/255'%(np.mean(errs),max(errs)))

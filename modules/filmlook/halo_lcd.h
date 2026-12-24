@@ -5,9 +5,12 @@ extern uint32_t ml_refresh_display_needed;
 static struct halo_map *halo;
 static unsigned halo_last,halo_frame;
 
+/* The LCD must show a finished look, through the panel or the tables. */
 static int halo_ready(void) {
-    return halation>0 && halation<=3 && !hdmi_code && !monochrome && !bypass &&
-        !load_request && applied>=0 && applied_mode==MOVIE && !settling &&
+    if(burn_busy) return 0;                             /* the movie itself has the marks */
+    if((unsigned)halation>3 || (!halation && grain<=0 && !motion_kind) || hdmi_code || monochrome || bypass || load_request) return 0;
+    if(!lcd_only) return files_ready && view(0)==MOVIE;
+    return applied>=0 && applied_mode==MOVIE && !settling &&
         restore_state==IDLE && shortcut_ready==READY && active(0)==MOVIE &&
         panel_matches(current_matrix);
 }
@@ -44,7 +47,7 @@ static void halo_update(void) {
     if(!p) {
         halo_frame=0;
         if(halo && halo->visible) halo_submit(0);
-        if(halo && !halo->visible && (!enabled || !halation)) {free(halo);halo=NULL;}
+        if(halo && !halo->visible && (!enabled || (!halation && grain<=0 && !motion_kind))) {free(halo);halo=NULL;}
         return;
     }
     unsigned now=get_ms_clock();
@@ -53,17 +56,24 @@ static void halo_update(void) {
     halo_frame=p;
     if(!halo) {
         halo=malloc(sizeof(*halo));
-        if(!halo) {halation=0;NotifyBox(2000,"Halation: no memory");return;}
+        if(!halo) {halation=grain=motion_kind=0;NotifyBox(2000,"Halation, grain: no memory");return;}
         memset(halo,0,sizeof(*halo));
+        grain_noise(halo->noise);
     }
     int level=halation;
-    if(level<1 || level>3 || halo_source()!=p) return;
+    if((unsigned)level>3 || halo_source()!=p) return;
     halo_sample(halo,HALO_INPUT(p));
     if(halo_source()!=p) {
         if(halo->visible) halo_submit(0);
         return;
     }
-    halo_compute(halo,level);
+    if(level) halo_compute(halo,level);
+    else memset(halo->alpha,0,sizeof(halo->alpha));
+    int kind=(unsigned)motion_kind<MOTIONS?motion_kind:0;
+    motion_step(&halo->motion,kind,motion_wear);
+    int g=motion_grain(kind,grain<0?0:grain>GRAIN_MAX?GRAIN_MAX:grain,halo->motion.wear);
+    if(g!=halo->grain) {grain_bands(halo->up,halo->down,g);halo->grain=g;}
+    halo->gray=own.gray;
     if(halo_ready() && halo_source() && !zebra_should_run()) halo_submit(1);
     else if(halo->visible) halo_submit(0);
 }
