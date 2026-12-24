@@ -78,6 +78,7 @@ modules/*/*/build
 modules/mcp_usb/tests/test_core
 modules/mcp_usb/tests/mcp_sim
 modules/long_mov/tests/test_long_mov
+modules/hfr_clip/tests/test_hfr_clip
 developer_guide/developer_guide.html
 developer_guide/developer_guide.pdf
 
