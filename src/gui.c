@@ -220,6 +220,11 @@ void ml_gui_main_task()
         void(*f)(struct event *) = funcs[index];
         if (f != NULL)
             f(event);
+#ifdef CONFIG_5D4
+        extern void live_menu_after_event();
+        if (!magic_is_off())
+            live_menu_after_event();
+#endif
     }
 }
 
