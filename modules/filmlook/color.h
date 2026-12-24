@@ -9,7 +9,7 @@ struct lut { int n; const unsigned char (*rgb)[3]; };
 static int clamp8(int v) {return v<0 ? 0 : v>255 ? 255 : v;}
 
 #include "minolta.h"
-enum { BUILTINS=STOCKS+SONY+MINOLTA_COUNT };
+enum { BUILTINS=STOCKS+SONY+LUTS+PROCESSES };
 
 static void sony_table(unsigned index, unsigned char out[729][3])
 {
@@ -31,7 +31,7 @@ static void sony_table(unsigned index, unsigned char out[729][3])
 static void recipe_table(unsigned key, unsigned char out[729][3])
 {
     if(key<SONY) sony_table(key,out);
-    else minolta_table(key-SONY,out);
+    else mix_table(key-SONY,out);
 }
 
 static int mix8(int a,int b,int t) {return (a*(256-t)+b*t+128)>>8;}

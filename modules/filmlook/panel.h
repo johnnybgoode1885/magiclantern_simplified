@@ -21,8 +21,15 @@ static uint32_t read_index(unsigned i) {
     while(i>=17){base+=512;i-=17;}
     return RD(base+4*i);
 }
+/* Canon's FHD setup passes NULL matrices for a bypassed Grady 1. FE2356C8
+ * then writes only its control words (+00, +20), so parameters from an
+ * earlier look or 4K setup stay behind. They have no effect on the image. */
+enum { PANEL_FIRST=34, PANEL_CONTROL2=PANEL_FIRST+8, PANEL_END=PANEL_FIRST+17 };
 static int stock_controls(void){
-    for(unsigned i=0;i<102;i++) if(read_index(i)!=baseline[i]) return 0;
+    for(unsigned i=0;i<102;i++) {
+        if(i>PANEL_FIRST && i<PANEL_END && i!=PANEL_CONTROL2) continue;
+        if(read_index(i)!=baseline[i]) return 0;
+    }
     return 1;
 }
 static int set_panel(const int16_t *matrix){

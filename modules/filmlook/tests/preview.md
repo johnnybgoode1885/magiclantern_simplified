@@ -30,7 +30,14 @@ The worker waits for a different nonzero buffer and checks the matrix
 before continuing. Restoration on exit remains a separate operation.
 
 A pending LUT load runs after recovery, even if the menu has closed.
-A failed restore disables preview until restart.
+A failed restore disables preview until restart. That now means one of our
+matrices is still active after its reset. Nothing else asks for a restart.
+
+Canon's display setup for FHD and 4K bypasses this panel bank but leaves its
+matrix words as they were. The stock check therefore ignores parameters of a
+bypassed bank. If Canon replaces the panel, the preview stays on and the look
+returns after five stock frames. Four losses without a 50-frame hold turn it
+off. A feed frozen for 1.5 seconds pauses recovery until a new frame arrives.
 
 Photo half-press requests restoration. A quick shutter press may beat
 the worker. Turn preview off before capture or recording. The worker
@@ -67,3 +74,14 @@ with mocked mode, descriptor and lock state. The optional workspace uses
 about 443 KiB. Two box filters spread luma above 195 toward darker cells.
 The 900 by 504 crop assumes a centered LCD image. Verify registration,
 translucency, refresh cadence and cleanup on hardware before relying on it.
+
+## Photo and movie looks
+
+```sh
+clang -g -O1 -fsanitize=address,undefined tests/files.c -lm -o /tmp/filmlook-files
+/tmp/filmlook-files [RAM4.BIN]
+```
+
+The test runs lucky.h and files.h on a synthetic or saved RAM image. It checks
+every written address, exact restoration, refusal of unknown tables, recording
+and photo locks, a Canon reload, and the color against a floating point model.
