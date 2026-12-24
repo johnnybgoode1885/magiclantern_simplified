@@ -266,7 +266,9 @@ static unsigned int lua_keypress_cbr(unsigned int ctx)
                 /* note: key.wait() will clear the buffer before starting to wait
                  * also msg_queue_post is not blocking, therefore, sending this
                  * to scripts not waiting for a key press should be harmless. */
-                msg_queue_post(script->key_mq, last_keypress);
+                /* scripts that never ran have no queue yet */
+                if (script->key_mq)
+                    msg_queue_post(script->key_mq, last_keypress);
             }
 
             /* done waiting */
@@ -662,7 +664,7 @@ void lua_set_cant_unload(lua_State * L, int cant_unload, int mask)
 {
     struct lua_script * script = lua_script(L);
 
-    if (mask & LUA_TASK_UNLOAD_MASK)
+    if (mask == LUA_TASK_UNLOAD_MASK)
     {
         /* the script started or stopped one task */
         script->tasks_started += (cant_unload ? 1 : -1);
@@ -671,7 +673,7 @@ void lua_set_cant_unload(lua_State * L, int cant_unload, int mask)
         {
             /* if there are still tasks running,
              * we cannot allow unloading yet */
-            mask &= ~LUA_TASK_UNLOAD_MASK;
+            return;
         }
     }
 

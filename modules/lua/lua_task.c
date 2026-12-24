@@ -42,10 +42,6 @@ static void lua_run_task(struct lua_task_func * lua_task_func)
             
             if(lua_rawgeti(L, LUA_REGISTRYINDEX, lua_task_func->function_ref) == LUA_TFUNCTION)
             {
-                /* script created a task;
-                 * it can't be unloaded while this task is running */
-                lua_set_cant_unload(L, 1, LUA_TASK_UNLOAD_MASK);
-
                 if (lua_task_func->disable_psave)
                 {
                     powersave_prohibit();
@@ -57,6 +53,7 @@ static void lua_run_task(struct lua_task_func * lua_task_func)
                 {
                     fprintf(stderr, "[%s] task error:\n%s\n", lua_get_script_filename(L), lua_tostring(L, -1));
                     lua_save_last_error(L);
+                    lua_pop(L, 1);  /* docall leaves the error on the shared stack */
                 }
                 luaL_unref(L, LUA_REGISTRYINDEX, lua_task_func->function_ref);
 
@@ -66,13 +63,6 @@ static void lua_run_task(struct lua_task_func * lua_task_func)
                 {
                     powersave_permit();
                 }
-
-                /* If all tasks started by the script are finished
-                 * _before_ the main task ends, the script can be unloaded.
-                 * Note: lua_set_cant_unload keeps a counter of tasks
-                 * (number of calls LUA_TASK_UNLOAD_MASK)
-                 */
-                lua_set_cant_unload(L, 0, LUA_TASK_UNLOAD_MASK);
             }
             else
             {
@@ -81,6 +71,13 @@ static void lua_run_task(struct lua_task_func * lua_task_func)
             }
 
         skip:
+            /* Undo the claim made in luaCB_task_create.
+             * If all tasks started by the script are finished
+             * _before_ the main task ends, the script can be unloaded.
+             * Note: lua_set_cant_unload keeps a counter of tasks
+             * (number of calls LUA_TASK_UNLOAD_MASK)
+             */
+            lua_set_cant_unload(L, 0, LUA_TASK_UNLOAD_MASK);
             give_semaphore(sem);
         }
         else
@@ -115,10 +112,21 @@ static int luaCB_task_create(lua_State * L)
     if(!func) return luaL_error(L, "malloc error\n");
 
     func->L = L;
+    lua_pushvalue(L, 1);    /* luaL_ref takes the top value, which may be an option */
     func->function_ref = luaL_ref(L, LUA_REGISTRYINDEX);
     func->disable_psave = disable_psave;
+
+    /* Claim the script before the task exists: it only runs once we give up the
+     * semaphore, and the script must not be unloaded before that. */
+    lua_set_cant_unload(L, 1, LUA_TASK_UNLOAD_MASK);
     uint32_t ret = (uint32_t) task_create("lua_script_task", priority, stack_size, lua_run_task, func);
-    if (ret & 1) return luaL_error(L, "task not started\n");
+    if (ret & 1)
+    {
+        lua_set_cant_unload(L, 0, LUA_TASK_UNLOAD_MASK);
+        luaL_unref(L, LUA_REGISTRYINDEX, func->function_ref);
+        free(func);
+        return luaL_error(L, "task not started\n");
+    }
     return 0;
 }
 
