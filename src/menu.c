@@ -5000,6 +5000,12 @@ static int menu_ensure_canon_dialog()
 
 static struct msg_queue *menu_redraw_queue = 0;
 
+#ifdef CONFIG_5D4
+/* the ML pages inside Canon's menu */
+#include "menu_pages_5d4.h"
+#include "menu_live_5d4.h"
+#endif
+
 static void
 menu_redraw_task()
 {
@@ -5015,6 +5021,11 @@ menu_redraw_task()
             //SJE FIXME - we see 0x9 errors.
             // There looks to be only one path where msg_queue_receive() returns 9,
             // might be useful to understand the cause
+#ifdef CONFIG_5D4
+            /* values on an ML page in Canon's menu can change by themselves */
+            if (live_shown || live_drawn)
+                fake_simple_button(MLEV_MENU_REDRAW);
+#endif
             continue;
         }
         else {
@@ -5026,6 +5037,10 @@ menu_redraw_task()
             //clrscr();
         }
         
+#ifdef CONFIG_5D4
+        if (live_drawn == DRAWN_OPENING)
+            fake_simple_button(MLEV_MENU_REDRAW);
+#endif
         if (gui_menu_shown())
         {
             if (get_halfshutter_pressed())
@@ -5245,6 +5260,11 @@ handle_ml_menu_keys(struct event * event)
     if (menu_shown || arrow_keys_shortcuts_active())
         handle_ml_menu_keyrepeat(event);
 
+#ifdef CONFIG_5D4
+    live_drawn_poll();
+    if (!menu_shown)
+        return live_menu_keys(event);
+#endif
     if (!menu_shown)
         return 1;
     if (!DISPLAY_IS_ON)
@@ -5642,6 +5662,14 @@ static void guimode_ml_menu_dec(void* priv) { guimode_ml_menu--; }
 void
 gui_stop_menu( )
 {
+#ifdef CONFIG_5D4
+    if (live_shown)
+    {
+        /* an action on an ML page in Canon's menu wants the menu out of the way */
+        SetGUIRequestMode(0);
+        return;
+    }
+#endif
     if (gui_menu_shown())
         give_semaphore(gui_sem);
 }
@@ -6448,6 +6476,10 @@ int handle_ml_menu_erase(struct event *event)
         int gui_state = GUISTATE_IDLE;
         #endif
 
+#ifdef CONFIG_5D4
+        if (!gui_menu_shown() && live_open())
+            return 0;
+#endif
         if (gui_state == GUISTATE_IDLE || (gui_menu_shown() && !beta_should_warn()))
         {
             give_semaphore( gui_sem );
