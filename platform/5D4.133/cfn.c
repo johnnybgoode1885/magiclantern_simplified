@@ -804,9 +804,9 @@ static void bulb_r116_task(void *unused)
          * CONFIG_BULB is not enabled.
          * Canon remains responsible for exposure.
          */
-        take_a_pic(AF_DISABLE);
+        int canceled = take_a_pic(AF_DISABLE);
 
-        bulb_r116_state = BULB_R116_TRIGGERED;
+        bulb_r116_state = canceled ? BULB_R116_CANCELED : BULB_R116_TRIGGERED;
     }
 }
 
