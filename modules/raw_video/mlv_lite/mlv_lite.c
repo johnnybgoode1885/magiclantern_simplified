@@ -140,7 +140,7 @@ static CONFIG_INT("raw.5d4.lj_area", raw_5d4_lj_area, 0);
 static CONFIG_INT("raw.5d4.half_rate", raw_5d4_half_rate, 0);
 /* Independent of the once-per-boot card warm-up. */
 static CONFIG_INT("raw.5d4.prewrite2", raw_5d4_prewrite, 1);
-CONFIG_INT("raw.5d4.shoot_mode", raw_5d4_shoot_mode, 4); /* 384 MiB */
+CONFIG_INT("raw.5d4.shoot_mode", raw_5d4_shoot_mode, 5); /* Max */
 static CONFIG_INT("raw.5d4.lossless", raw_5d4_lossless, 0);
 
 #define CARD_COUNT 2

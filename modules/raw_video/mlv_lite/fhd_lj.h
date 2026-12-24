@@ -97,6 +97,9 @@ static void lj_shoot_begin(int mode)
     if (!mode || !ml_only || lj_nareas != SRM_MAX_GRANTS || srm_late >= 0 ||
         !lj_start_requested()) return;
     lj_shoot_before = lj_shoot_available();
+    /* RAW+JPEG photo quality shrinks this pool by about 330 MB. */
+    if (lj_shoot_before < (320u << 20))
+        NotifyBox(4000, "RAW buffer short: Canon photo quality RAW");
     uint32_t want = lj_shoot_request(lj_shoot_before, mode);
     if (!want) { lj_shoot_result = "reserve"; return; }
     uint32_t begin = get_us_clock();
@@ -2703,7 +2706,9 @@ static void record_lj_session(void)
                 available=draw_remaining(&remaining, card, osd_last_ms, saved, free_bytes,
                                total_written + out.written, recording,
                                out.ok && !failures && lj_qhead - lj_qtail <= LJ_RUN_MAX);
-            if (recording && estimate_left && !backlog && saved && write_bytes)
+            /* Track the queue even while behind: that is when a scene
+             * heavier than the card needs the warning. Text only. */
+            if (recording && saved && write_bytes)
             {
                 uint32_t average=(uint32_t)(write_bytes/saved);
                 if (scene.heavy>average) average=scene.heavy;
@@ -2712,8 +2717,14 @@ static void record_lj_session(void)
                 if (trend.seconds)
                 {
                     bmp_fill(COLOR_EMPTY,40,12,220,22);
-                    bmp_printf(FONT_SMALL,40,12,"Queue fills ~%u s",trend.seconds);
+                    if (trend.rising>=8)
+                        bmp_printf(FONT_SMALL,40,12,"Too detailed ~%us: 12-bit",trend.seconds);
+                    else
+                        bmp_printf(FONT_SMALL,40,12,"Queue fills ~%u s",trend.seconds);
                 }
+            }
+            if (recording && estimate_left && !backlog && saved && write_bytes)
+            {
                 if (adaptive && scene.frames>=25 && remaining.rate)
                 {
                     unsigned rate=(scene.heavy*25u+(out_audio_ch?LJ_AUD_BPS:0));
