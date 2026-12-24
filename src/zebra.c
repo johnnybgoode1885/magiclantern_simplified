@@ -2217,10 +2217,12 @@ void get_spot_yuv_ex(int size_dxb, int dx, int dy, int* Y, int* U, int* V, int d
 {
     struct vram_info *  vram = get_yuv422_vram();
 
+    *Y = -1; // no preview frame
+    *U = *V = 0;
     if( !vram->vram )
         return;
     const uint16_t*     vr = (void*) vram->vram;
-    const unsigned      width = vram->width;
+    const unsigned      width = vram->pitch / 2; // pixels from one row to the next
     //~ const unsigned      pitch = vram->pitch;
     //~ const unsigned      height = vram->height;
     int                 x, y;
@@ -2291,7 +2293,7 @@ int get_spot_motion(int dxb, int xcb, int ycb, int draw)
     const uint16_t*     vr2 = (void*)get_fastrefresh_422_buf();
     uint8_t * const     bm = bmp_vram();
     if (!bm) return 0;
-    const unsigned      width = vram->width;
+    const unsigned      width = vram->pitch / 2; // pixels from one row to the next
     int                 x, y;
 
 
@@ -2354,7 +2356,7 @@ int get_spot_focus(int dxb)
     if( !vram->vram )
         return 0;
     const uint32_t*     vr = (uint32_t*) vram->vram; // 2px
-    const unsigned      width = vram->width;
+    const unsigned      width = vram->pitch / 2; // pixels from one row to the next
     //~ const unsigned      pitch = vram->pitch;
     //~ const unsigned      height = vram->height;
     int                 x, y;
@@ -2445,7 +2447,7 @@ static void spotmeter_step()
         spotmeter_erase();
     
     const uint16_t*     vr = (uint16_t*) vram->vram;
-    const unsigned      width = vram->width;
+    const unsigned      width = vram->pitch / 2; // pixels from one row to the next
     //~ const unsigned      pitch = vram->pitch;
     //~ const unsigned      height = vram->height;
     const unsigned      dxb = spotmeter_size;
