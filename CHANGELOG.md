@@ -2,6 +2,79 @@
 
 ## Unreleased 5D4 1.3.3 work
 
+### 2026-12-23 to 2026-12-24
+
+#### Menu and controls
+
+- Show ML settings as pages of Canon's own menu. The classic ML menu stays
+  available.
+- Bring back Auto Exposure, Deflicker, Dot-Tune and Image Name. Deflicker
+  meters each saved full-size CR2. Image Name is display only. Dot-Tune
+  changes the camera's saved AF microadjustment, and a full scan has not
+  been verified on a camera.
+- Add Canon's Auto Lighting Optimizer to the Expo menu.
+- Fix ISO values above 6400. ISO 8000 was shown and saved as 12800, and
+  32000 and above as Auto. Files recorded earlier keep the wrong value.
+- Sample the correct area of the preview for the spotmeter, automatic white
+  balance, motion detection and focus score.
+- Deliver camera events to modules and Lua scripts that load late. Keep Lua
+  scripts loaded while their tasks run.
+- Report focus steps that the camera refuses. Lens focus steps are still
+  blocked on the 5D4.
+- Show a cancelled Bulb Timer shot as cancelled.
+
+#### Movies and RAW recording
+
+- Add long_mov to record Canon movies past 29:59 by starting a new file
+  every 29 minutes. Tested with short 1080p25 files only.
+- Add hfr_clip for RAW clips of up to 1.4 seconds at 100 fps, 2256x764.
+  119.88 fps has not been tried.
+- Add mv_sharp to turn off Canon's movie sharpening. Checked in 1080p25.
+- Use the full RAW buffer by default and warn when photo quality or a
+  setting makes it smaller. Set photo quality to RAW only.
+- Tag 1080p LJ92 clips with their real GBRG color pattern. Earlier clips
+  have the wrong tag.
+- Keep complete frames when a card write fails partway, and report the
+  failure at the end of the clip.
+- Add experimental HDR+ merging for buffered 4K25 RAW12 takes and for two
+  consecutive CR2 photos. Neither has been checked on a camera.
+
+#### Film looks
+
+- Apply filmlook to JPEG files and Canon movies as well as Live View. RAW
+  data does not change.
+- Add Kodachrome 64, more Konica, Fuji and Kodak color films, expired film,
+  halation, matched white balance and grain in saved JPEG files.
+- Add 8, 16 and 35 mm film motion and VHS tape faults to 1080p movies up
+  to 29.97p. 8 mm and VHS were checked on a camera.
+
+#### Cards, startup and USB
+
+- Add cardfmt, which keeps ML and its settings when Canon formats the SD
+  card. ML/LOGS is not kept.
+- Fix Err 70 at startup with CF and SD cards inserted. ML now waits for
+  Canon's GUI, or stays off if it never starts.
+- Remember the USB mode instead of asking at every connection.
+- Start and stop Canon or ML RAW movies over USB with mcp_usb, and shorten
+  its waits during file transfers.
+- Recover complete frames from interrupted raw4 journals.
+
+### 2026-12-18 to 2026-12-22
+
+- Add the mcp_usb camera service and its computer tools for files,
+  settings, capture and movie format. Writes are off by default and need
+  approval. Add signed ML update packages with rollback.
+- Draw antialiased text in the ML menu and fix half-drawn screens.
+- Add a focus rehearsal and planning tools for framing and exposure, plus
+  Live View display aids.
+- Improve LJ92 recorder startup and buffering, and add on-camera review of
+  the last take. Split MLV files on exFAT cards by default.
+- Add an experimental 4K25 RAW14 capture path that uses both JPEG encoders.
+- Add computer tools to recover and verify clips. Keep Bayer metadata and
+  the default crop in DNG files from mlv_dump.
+- Load modules with ARM and Thumb calls between them, and place their
+  sections on the correct alignment.
+
 ### 2026-12-16
 
 - Default to a 384 MiB extra RAW buffer and Prewrite for 5D4 LJ92 card
