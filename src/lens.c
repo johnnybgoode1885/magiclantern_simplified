@@ -277,6 +277,10 @@ int raw2iso(int raw_iso)
         iso = 16000;
     else if (raw_iso == 133)
         iso = 20000;
+    else if (raw_iso == 139)
+        iso = 32000;
+    else if (raw_iso == 152)
+        iso = 102400;
     else if (iso > 100000)
         iso = ((iso+500)/1000) * 1000;
     else if (iso > 10000)
@@ -1524,7 +1528,7 @@ RAWVAL_FUNC(aperture)
 static void lensinfo_set_iso(int raw)
 {
     lens_info.raw_iso = raw;
-    lens_info.iso = RAW2VALUE(iso, raw);
+    lens_info.iso = raw2iso(raw);
     update_stuff();
 }
 
@@ -1609,7 +1613,7 @@ PROP_HANDLER( PROP_ISO_AUTO )
     #endif
 
     lens_info.raw_iso_auto = raw;
-    lens_info.iso_auto = RAW2VALUE(iso, raw);
+    lens_info.iso_auto = raw2iso(raw);
 
     update_stuff();
 }
@@ -1624,7 +1628,7 @@ PROP_HANDLER( PROP_BV ) // camera-specific
         if (raw_iso)
         {
             lens_info.raw_iso_auto = raw_iso;
-            lens_info.iso_auto = RAW2VALUE(iso, raw_iso);
+            lens_info.iso_auto = raw2iso(raw_iso);
             update_stuff();
         }
     }

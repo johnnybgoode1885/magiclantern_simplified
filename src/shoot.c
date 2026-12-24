@@ -2058,6 +2058,25 @@ wb_custom_gain_toggle( void * priv, int delta )
     lens_set_custom_wb_gains(lens_info.WBGain_R + deltaR, lens_info.WBGain_G + deltaG, lens_info.WBGain_B + deltaB);
 }
 
+/* average color in the middle of the preview; 0 = no preview frame within a second */
+static int wb_no_preview = 0;
+static int wb_sample(int* R, int* G, int* B)
+{
+    for (int i = 0; i < 50; i++)
+    {
+        int Y, U, V;
+        get_spot_yuv(100, &Y, &U, &V);
+        if (Y >= 0)
+        {
+            yuv2rgb(Y,U,V,R,G,B);
+            return 1;
+        }
+        msleep(20);
+    }
+    wb_no_preview = 1;
+    return 0;
+}
+
 static int crit_kelvin(int k)
 {
 #ifdef CONFIG_5D4
@@ -2072,11 +2091,8 @@ static int crit_kelvin(int k)
         msleep(750);
     }
 
-    int Y, U, V;
-    get_spot_yuv(100, &Y, &U, &V);
-
     int R,G,B;
-    yuv2rgb(Y,U,V,&R,&G,&B);
+    if (!wb_sample(&R,&G,&B)) return 0;
     
     NotifyBox(5000, "Adjusting white balance...");
 
@@ -2095,11 +2111,8 @@ static int crit_wbs_gm(int k)
     lens_set_wbs_gm(k);
     msleep(750);
 
-    int Y, U, V;
-    get_spot_yuv(100, &Y, &U, &V);
-
     int R,G,B;
-    yuv2rgb(Y,U,V,&R,&G,&B);
+    if (!wb_sample(&R,&G,&B)) return 0;
 
     NotifyBox(5000, "Adjusting white balance shift...");
 
@@ -2112,10 +2125,18 @@ static void kelvin_auto_run()
     if (EXT_MONITOR_RCA) { NotifyBox(2000, "Not working on SD monitors."); return; }
     
     gui_stop_menu();
+    int kelvin0 = lens_info.kelvin;
+    wb_no_preview = 0;
     int c0 = crit_kelvin(-1); // test current kelvin
     int i;
     if (c0 > 0) i = bin_search(lens_info.kelvin/KELVIN_STEP, KELVIN_MAX/KELVIN_STEP + 1, crit_kelvin);
     else i = bin_search(KELVIN_MIN/KELVIN_STEP, lens_info.kelvin/KELVIN_STEP + 1, crit_kelvin);
+    if (wb_no_preview)
+    {
+        lens_set_kelvin(kelvin0);
+        NotifyBox(2000, "No preview image.");
+        return;
+    }
     lens_set_kelvin(i * KELVIN_STEP);
     //~ NotifyBoxHide();
     //~ redraw();
@@ -2126,10 +2147,18 @@ static void wbs_gm_auto_run()
     if (EXT_MONITOR_RCA) { NotifyBox(2000, "Not working on SD monitors."); return; }
 
     gui_stop_menu();
+    int gm0 = lens_info.wbs_gm;
+    wb_no_preview = 0;
     int c0 = crit_wbs_gm(100); // test current value
     int i;
     if (c0 > 0) i = bin_search(lens_info.wbs_gm, 10, crit_wbs_gm);
     else i = bin_search(-9, lens_info.wbs_gm + 1, crit_wbs_gm);
+    if (wb_no_preview)
+    {
+        lens_set_wbs_gm(gm0);
+        NotifyBox(2000, "No preview image.");
+        return;
+    }
     lens_set_wbs_gm(i);
     NotifyBoxHide();
     redraw();
