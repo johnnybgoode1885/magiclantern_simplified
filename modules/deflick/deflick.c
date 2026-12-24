@@ -14,6 +14,15 @@
 #include "fileprefix.h"
 #include "module.h"
 #include "console.h"
+#include "fio-ml.h"
+#include "propvalues.h"
+#include "cr2_meter.h"
+
+/* not exported by cores without a photo RAW histogram */
+extern WEAK_FUNC(ret_0) int raw_hist_get_percentile_level(int percentile_x10, int gray_projection, int speed);
+
+/* The 5D4 port has no photo RAW buffer, so meter the saved CR2 instead. */
+static int meter_from_file = 0;
 
 static CONFIG_INT("post.deflicker", post_deflicker, 0);
 static CONFIG_INT("post.deflicker.sidecar", post_deflicker_sidecar_type, 1);
@@ -109,10 +118,10 @@ static void post_deflicker_save_sidecar_file_for_cr2(int type, int file_number, 
     post_deflicker_save_sidecar_file(type, fn, ev);
 }
 
-static float raw_to_ev_custom(int raw, int white_level)
+static float raw_to_ev_custom(int raw, int black_level, int white_level)
 {
-    int raw_max = white_level - raw_info.black_level;
-    float raw_ev = -log2f(raw_max) + log2f(COERCE(raw - raw_info.black_level, 1, raw_max));
+    int raw_max = white_level - black_level;
+    float raw_ev = -log2f(raw_max) + log2f(COERCE(raw - black_level, 1, raw_max));
     return raw_ev;
 }
 
@@ -152,7 +161,7 @@ static void post_deflicker_task()
     /* assume a fixed white level, like most raw image processors do */
     /* any value around 15000 will do (the effect of changing it would be a small shift in exposure, same amount in all images) */
     /* without this, variations in the the default (autodetected) white level will introduce flicker */
-    float ev = raw_to_ev_custom(raw, 15000);
+    float ev = raw_to_ev_custom(raw, raw_info.black_level, 15000);
 
     float correction = post_deflicker_target_level - ev;
     deflicker_last_correction_x100 = (int)roundf(correction * 100);
@@ -162,9 +171,146 @@ static void post_deflicker_task()
     give_semaphore(deflicker_sem);
 }
 
+enum { METER_READ = 4096, METER_IO = 6 * 5461 };
+
+struct meter_job
+{
+    char path[100];
+    FILE *file;
+    uint8_t *io;            /* uncached, for FIO */
+    uint8_t row[METER_IO];
+    struct cr2_bayer raw;
+    uint32_t histogram[CR2_METER_LEVELS];
+};
+
+static volatile int meter_running = 0;
+static int metered_number = -1;     /* last picture already handled */
+static const struct card_info *metered_card = 0;
+
+/* pictures not handled yet, or -1 after a card change or renumbering */
+static int meter_backlog()
+{
+    const struct card_info *card = get_shooting_card();
+    int count = MOD(card->file_number - metered_number, 9999);
+    return metered_number < 0 || card != metered_card || count > 100 ? -1 : count;
+}
+
+static int meter_busy()
+{
+    return ml_shutdown_requested || !post_deflicker || RECORDING || is_movie_mode();
+}
+
+static int meter_read(void *context, uint32_t offset, void *out, unsigned count)
+{
+    struct meter_job *job = context;
+    if (meter_busy() || FIO_SeekSkipFile(job->file, offset, SEEK_SET) != (int64_t)offset)
+        return 0;
+    for (unsigned done = 0; done < count; )
+    {
+        unsigned n = MIN(count - done, METER_READ);
+        if (FIO_ReadFile(job->file, job->io, n) != (int)n)
+            return 0;
+        memcpy((uint8_t *)out + done, job->io, n);
+        done += n;
+    }
+    return 1;
+}
+
+/* 1: sidecar saved, 0: file absent, still being written or not usable */
+static int meter_picture(struct meter_job *job, int number)
+{
+    uint32_t before, after;
+    struct cr2_meter meter;
+
+    snprintf(job->path, sizeof(job->path), "%s/%s%04d.CR2", get_dcim_dir(), get_file_prefix(), number);
+    if (FIO_GetFileSize(job->path, &before) != 0 || before < 16)
+        return 0;
+    msleep(300);
+    if (FIO_GetFileSize(job->path, &after) != 0 || after != before)
+        return 0;
+
+    job->file = FIO_OpenFile(job->path, O_RDONLY | O_SYNC);
+    if (!job->file)
+        return 0;
+    struct cr2_input input = {job, after, meter_read};
+    int ok = cr2_meter_green(&input, &job->raw, job->histogram, job->row, sizeof(job->row),
+                             post_deflicker_percentile, &meter);
+    FIO_CloseFile(job->file);
+    if (!ok)
+        return 0;
+
+    float ev = raw_to_ev_custom(meter.level, meter.black, 15000);
+    float correction = post_deflicker_target_level - ev;
+    deflicker_last_correction_x100 = (int)roundf(correction * 100);
+    printf("deflick %04d: %s%d.%02d\n", number, FMT_FIXEDPOINT2S(deflicker_last_correction_x100));
+    post_deflicker_save_sidecar_file_for_cr2(post_deflicker_sidecar_type, number, correction);
+    return 1;
+}
+
+static void meter_task()
+{
+    struct meter_job *job = malloc(sizeof(*job));
+    uint8_t *io = fio_malloc(METER_READ);
+    if (job && io)
+    {
+        job->io = io;
+        while (!meter_busy() && meter_backlog() > 0)
+        {
+            int number = metered_number % 9999 + 1;
+            /* wait for the camera to finish saving, up to 30 seconds */
+            int saved = 0;
+            for (int i = 0; i < 60 && !saved && !meter_busy(); i++)
+            {
+                msleep(500);
+                saved = meter_picture(job, number);
+
+                /* only a JPEG was taken? */
+                if (!saved && i >= 10 && !is_file(job->path))
+                {
+                    char *ext = job->path + strlen(job->path) - 3;
+                    memcpy(ext, "JPG", 3);
+                    if (is_file(job->path)) break;
+                }
+            }
+            if (!saved)
+                printf("deflick %04d: no usable CR2\n", number);
+            metered_number = number;
+        }
+    }
+    if (io) fio_free(io);
+    free(job);
+    meter_running = 0;
+}
+
+/* Follow Canon's file number, so image review is not needed and every
+ * picture in a burst gets its own sidecar. */
+static unsigned int post_deflicker_poll()
+{
+    if (!meter_from_file || meter_running) return 0;
+
+    int count = meter_backlog();
+    if (meter_busy() || count < 0)
+    {
+        /* off or first look: start from the current picture */
+        metered_card = get_shooting_card();
+        metered_number = metered_card->file_number;
+        return 0;
+    }
+    if (count == 0) return 0;
+
+    meter_running = 1;
+    unsigned task = task_create("deflick_cr2", 0x1c, 0x2000, meter_task, (void*) 0);
+    if (!task || (task & 1))
+    {
+        metered_number = metered_card->file_number;
+        meter_running = 0;
+    }
+    return 0;
+}
+
 static void post_deflicker_step()
 {
-    if (!post_deflicker) return;
+    if (!post_deflicker || meter_from_file) return;
 
     /* not a really good idea to slow down the property task */
     /* must have a lower priority than clock_task */
@@ -173,17 +319,20 @@ static void post_deflicker_step()
 
 static MENU_UPDATE_FUNC(post_deflicker_update)
 {
-    if (!can_use_raw_overlays_photo())
+    if (!meter_from_file && !can_use_raw_overlays_photo())
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Photo RAW data not available.");
 
     if (is_hdr_bracketing_enabled())
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Not compatible with HDR bracketing.");
 
-    if (image_review_time == 0)
+    if (!meter_from_file && image_review_time == 0)
         MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Enable image review from Canon menu.");
     
-    if (is_continuous_drive())
+    if (!meter_from_file && is_continuous_drive())
         MENU_SET_WARNING(MENU_WARN_ADVICE, "Not fully compatible with continuous drive.");
+
+    if (meter_from_file)
+        MENU_SET_WARNING(MENU_WARN_INFO, "Needs full-size RAW. Sidecar follows a few seconds after the picture.");
 
     if (post_deflicker)
     {
@@ -247,6 +396,7 @@ static struct menu_entry post_deflicker_menu[] = {
 
 static unsigned int post_deflicker_init()
 {
+    meter_from_file = is_camera("5D4", "1.3.3");
     deflicker_sem = create_named_semaphore("deflicker_sem", SEM_CREATE_UNLOCKED);
     menu_add("Shoot", post_deflicker_menu, COUNT(post_deflicker_menu));
     return 0;
@@ -262,6 +412,10 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(post_deflicker_percentile)
     MODULE_CONFIG(post_deflicker_target_level)
 MODULE_CONFIGS_END()
+
+MODULE_CBRS_START()
+    MODULE_CBR(CBR_SHOOT_TASK, post_deflicker_poll, 0)
+MODULE_CBRS_END()
 
 MODULE_PROPHANDLERS_START()
     MODULE_PROPHANDLER(PROP_GUI_STATE)
