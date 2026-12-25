@@ -23,6 +23,6 @@ Required artifacts from the design document:
 
 Goal is **not complete** until the open gates in HARDWARE.md run on a body (or each gate is explicitly waived by the operator with a recorded reason). H12 software is host-tested; the body run is still open.
 
-**Zip enablement.** Do not add `mcpusb` to `ENABLED_MODULES` or commit them into the standard 5D4 zip until a milestone: host `ci.sh` green and H01–H02 HELLO proven on hardware (or John waives that in writing). Opt-in card copies remain fine before then.
+**Zip enablement.** Do not add `mcpusb` to `ENABLED_MODULES` or commit them into the standard 5D4 zip until a milestone: host `ci.sh` green and H01–H02 HELLO proven on hardware. Opt-in card copies remain fine before then.
 
 **H05** mode set remains physical-only on the body (`PHYSICAL_ACTION_REQUIRED`); host fake toggles mode for simulator tests only.
