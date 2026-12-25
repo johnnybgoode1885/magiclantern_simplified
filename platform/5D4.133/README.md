@@ -422,8 +422,7 @@ python3 platform/5D4.133/check_port.py "$RESEARCH_5D4"
 
 The checker uses the owner's 1.3.3 LOGS/ROM1.BIN, the five TG tables at
 FEE2DF10 through FEE2E110, the channel map at FEB82484, the fifth VSize
-run and the first SRM grant-size run. See 5d4_133/docs/research/sensor-readout-modes.md
-sections 2 and 8–10. At 1080p25, 1210 clocks per line and alternating
+run and the first SRM grant-size run. At 1080p25, 1210 clocks per line and alternating
 1652/1653 lines match 50 MHz. The TG writes bypass ENGIO shadows.
 Read clocks per line and base VSize from 0x47BF4 and 0x47BF0, then
 current VSize from 0x12F74. Check against the active head mode at
@@ -475,7 +474,7 @@ for the D65 matrix, Bayer phase and white-level assumptions.
 Reproduce the measurements using NumPy and the local MLV-App LJ92 decoder.
 
 ```sh
-../5d4_133/.venv-usb/bin/python platform/5D4.133/check_fhd.py ../5d4_133 ../MLV-App/src/mlv/liblj92/lj92.c
+python3 platform/5D4.133/check_fhd.py "$RESEARCH_5D4" ../MLV-App/src/mlv/liblj92/lj92.c
 ```
 
 ### Live buffers and Canon movie statistics

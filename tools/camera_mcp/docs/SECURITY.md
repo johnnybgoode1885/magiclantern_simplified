@@ -11,7 +11,7 @@ USB is a physical access boundary, not authentication.
 ## Actors
 
 - Local operator (trusted for grants and RawUSB/GUI).
-- LLM / MCP client (untrusted; cannot authorize itself).
+- MCP client (untrusted; cannot authorize itself).
 - Hostile USB host on the same cable (out of scope for confidentiality).
 
 ## Controls

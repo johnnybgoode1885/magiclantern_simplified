@@ -1,6 +1,6 @@
 RAM only during survey. The bridge temporarily stages the module on card for reload.
 5D4.133 idle 4K25 movie Live View, ML RAW on, format 0. No MOV, encoder or shutter command.
-From the 5d4_133 research tree run
+From the research folder run
 .venv-usb/bin/python -B handoff/jp-unpack-2026-12-17-mem/run_connected.py jp-unpack-mem
 Expect geometry, pack and address change counts for channels 8/21/42/12 around one
 balanced request. Witness is elapsed ms, callbacks, valid fingerprints and changes
