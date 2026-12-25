@@ -1,6 +1,6 @@
 # Design deliverables audit (2026-12-18)
 
-Against `~/5d4_133/5d4_magic_lantern_mcp_design.md` required artifacts:
+Required artifacts from the design document:
 
 | Artifact | Evidence | Grade |
 |---|---|---|
