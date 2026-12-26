@@ -5,6 +5,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include "../../rawusb/rawusb.h"
 
 typedef uint32_t u32;
 #define CAP ((6u << 20) + 128u)
@@ -342,6 +343,11 @@ void _start(void)
             continue;
         }
         if (hdr[0] == 4) { fail_task=1; continue; }
+        if (hdr[0] == 7) { /* another module hands over checked bytes */
+            CHECK(hdr[3] <= CAP && io(0, upload, hdr[3]));
+            CHECK(rawusb_apply(upload, hdr[3], hdr[2]) == (int)hdr[1]);
+            continue;
+        }
         if (hdr[0] == 3) { /* cable prompt and physical key fixture */
             if (!hdr[1] || hdr[1]==98) {
                 popup=(struct usb_selector){0};
