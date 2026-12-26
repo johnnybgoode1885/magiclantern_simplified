@@ -11,9 +11,14 @@
 #include "hdrplus_cr2_dng.h"
 
 enum { HDRPLUS_PHOTO_WIDTH = 6720, HDRPLUS_PHOTO_HEIGHT = 4480, HDRPLUS_IO = 65536 };
-static int first_number = 1;
-static volatile int photo_running;
-static volatile int photo_cancelled;
+#ifdef SILENT_5D4
+#include "burst/hdrplus_control.h"
+int hdrplus_first_number = 1;
+#else
+static int hdrplus_first_number = 1;
+static volatile int hdrplus_running;
+static volatile int hdrplus_cancelled;
+#endif
 
 struct photo_input
 {
@@ -34,7 +39,7 @@ struct photo_job
 
 static int photo_stopped(void)
 {
-    return photo_cancelled || ml_shutdown_requested || RECORDING || lens_info.job_state || is_movie_mode();
+    return hdrplus_cancelled || ml_shutdown_requested || RECORDING || lens_info.job_state || is_movie_mode();
 }
 
 static int photo_read_at(void *context, uint32_t offset, void *out, unsigned count)
@@ -167,23 +172,23 @@ finish:
     free(job);
     if (!ml_shutdown_requested)
         NotifyBox(5000, ok ? "HDR+: full RAW DNG saved" : "HDR+: pair rejected or save failed");
-    photo_running = 0;
+    hdrplus_running = 0;
 }
 
-static MENU_SELECT_FUNC(hdrplus_photo_start)
+static int pair_begin(int first_number)
 {
-    if (photo_running || photo_stopped())
-        return;
+    if (photo_stopped())
+        return 0;
     const char *dir = get_dcim_dir(), *prefix = get_file_prefix();
-    if (strlen(prefix) != 4 || strlen(dir) > 48 || first_number < 1 || first_number > 9998)
-        return;
+    if (!dir || !prefix || strlen(prefix) != 4 || strlen(dir) > 48 || first_number < 1 || first_number > 9998)
+        return 0;
     for (int i = 0; i < 4; i++)
         if (!((prefix[i] >= 'A' && prefix[i] <= 'Z') ||
               (prefix[i] >= '0' && prefix[i] <= '9') || prefix[i] == '_'))
-            return;
+            return 0;
     struct photo_job *job = malloc(sizeof(*job));
     if (!job)
-        return;
+        return 0;
     memset(job, 0, sizeof(*job));
     job->a.io = fio_malloc(4096);
     job->b.io = fio_malloc(4096);
@@ -192,7 +197,7 @@ static MENU_SELECT_FUNC(hdrplus_photo_start)
         if (job->a.io) fio_free(job->a.io);
         if (job->b.io) fio_free(job->b.io);
         free(job);
-        return;
+        return 0;
     }
     /* Match Canon's current file prefix and DCIM directory. Never search or
      * switch to another card if a source is absent. */
@@ -200,17 +205,36 @@ static MENU_SELECT_FUNC(hdrplus_photo_start)
     snprintf(job->second, sizeof(job->second), "%s/%s%04d.CR2", dir, prefix, first_number + 1);
     snprintf(job->temp, sizeof(job->temp), "%s/HDR_%04d.TMP", dir, first_number);
     snprintf(job->final, sizeof(job->final), "%s/HDR_%04d.DNG", dir, first_number);
-    photo_running = 1;
+#ifdef SILENT_5D4
+    if (!task_create_optional("hdr_photo", 0x1c, 0x2000, hdrplus_photo_task, job))
+#else
     unsigned task = task_create("hdr_photo", 0x1c, 0x2000, hdrplus_photo_task, job);
     if (!task || (task & 1))
+#endif
     {
         fio_free(job->a.io);
         fio_free(job->b.io);
         free(job);
-        photo_running = 0;
+        return 0;
     }
+    return 1;
 }
 
+#ifdef SILENT_5D4
+MENU_SELECT_FUNC(hdrplus_pair_start)
+{
+    if (!hdrplus_claim()) return;
+#else
+static MENU_SELECT_FUNC(hdrplus_pair_start)
+{
+    if (hdrplus_running) return;
+    hdrplus_running = 1;
+#endif
+    if (!pair_begin(hdrplus_first_number))
+        hdrplus_running = 0;
+}
+
+#ifndef SILENT_5D4
 static struct menu_entry hdrplus_photo_menu[] = {
     {
         .name = "HDR+ photo",
@@ -218,9 +242,9 @@ static struct menu_entry hdrplus_photo_menu[] = {
         .depends_on = DEP_PHOTO_MODE,
         .help = "Merge adjacent full-size Canon CR2s at fixed exposure.",
         .children = (struct menu_entry[]) {
-            { .name = "First CR2 number", .priv = &first_number, .min = 1, .max = 9998,
+            { .name = "First CR2 number", .priv = &hdrplus_first_number, .min = 1, .max = 9998,
               .help = "Use two consecutive RAW files in Canon's current folder." },
-            { .name = "Merge pair", .select = hdrplus_photo_start, .icon_type = IT_ACTION,
+            { .name = "Merge pair", .select = hdrplus_pair_start, .icon_type = IT_ACTION,
               .help = "Create HDR_number.DNG. Use a steady camera and manual exposure." },
             MENU_EOL
         },
@@ -235,7 +259,8 @@ void hdrplus_photo_add_menu(void)
 
 void hdrplus_photo_stop(void)
 {
-    photo_cancelled = 1;
-    for (unsigned i = 0; photo_running && i < 50; i++)
+    hdrplus_cancelled = 1;
+    for (unsigned i = 0; hdrplus_running && i < 50; i++)
         msleep(20);
 }
+#endif
