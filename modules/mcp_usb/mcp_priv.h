@@ -462,6 +462,7 @@ int plat_ml_menu_next(mcp_menu_item *it);   /* 0 at the end */
 int plat_ml_menu_text(const char *menu, const char *entry, char *text, int cap);
 int plat_ml_menu_write(const char *menu, const char *entry, int value);     /* 1 = ML took it */
 int plat_ml_menu_recording(void);
+int plat_ml_config(const char *key);     /* a saved ML setting, 0 when its module is absent */
 const char *mcp_menu_why(const mcp_menu_item *it, int same_name);   /* 0 = a host may set it */
 enum { ML_RUN_MAKE, ML_RUN_STOP, ML_RUN_PRECAPTURE, ML_RUN_HDR, ML_RUN_HDR_CANCEL };
 const char *plat_ml_menu_run(int action);   /* 0 = done, else why it was refused */

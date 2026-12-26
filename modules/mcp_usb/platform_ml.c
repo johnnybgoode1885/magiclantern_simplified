@@ -1970,6 +1970,7 @@ int plat_ml_menu_write(const char *menu, const char *entry, int value)
 }
 
 int plat_ml_menu_recording(void) { return RECORDING; }
+int plat_ml_config(const char *key) { return get_config_var(key); }
 
 /* longexp.mo is optional too. longexp_run(1) starts, longexp_run(0) stops. 1 = done, 0 = refused. */
 extern int longexp_run(int) __attribute__((weak));
