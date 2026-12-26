@@ -306,7 +306,7 @@ static int luaCB_lvinfo_index(lua_State * L)
     /// Get the item y position.
     // @tfield int y readonly
     else if(!strcmp(key, "y")) lua_pushinteger(L, item->y);
-    else lua_rawget(L, 1);
+    else lua_pushnil(L); /* userdata has no table to look into */
     return 1;
 }
 
@@ -384,9 +384,14 @@ static int luaCB_lvinfo_newindex(lua_State * L)
         LUA_PARAM_INT(value, 3);
         item->which_bar = value;
     }
+    else if(!strcmp(key, "width"))
+    {
+        LUA_PARAM_INT(value, 3);
+        item->width = value;
+    }
     else
     {
-        lua_rawset(L, 1);
+        return luaL_error(L, "'%s' cannot be changed", key);
     }
     return 0;
 }
