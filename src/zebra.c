@@ -3762,11 +3762,17 @@ static void draw_overlays_playback()
     if (quick_review_allow_zoom && image_review_time == 0xff)
     {
         // wait for the camera to switch from QR to PLAY before drawing anything
-        while (!PLAY_MODE) msleep(100);
+        for (int i = 0; i < 50 && !PLAY_MODE; i++) msleep(100);
+        if (!PLAY_MODE)
+        {
+            /* e.g. the intervalometer went on with the next picture */
+            overlays_playback_running = 0;
+            return;
+        }
         msleep(500);
     }
-    while (!DISPLAY_IS_ON) msleep(100);
-    if (!PLAY_OR_QR_MODE)
+    for (int i = 0; i < 50 && !DISPLAY_IS_ON; i++) msleep(100);
+    if (!PLAY_OR_QR_MODE || !DISPLAY_IS_ON)
     {
         overlays_playback_running = 0;
         return;
