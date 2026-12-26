@@ -57,7 +57,7 @@ static void tape_noise(uint32_t *to,int n,int wear,uint32_t seed) {
         int r[4];
         for(int k=0;k<4;k++) {seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;r[k]=(int)(seed>>16&255)-128;}
         u+=r[0]-u/16;v+=r[1]-v/16;                      /* about 16 groups long */
-        int y=(r[2]+r[0])*(2+wear)/80,z=(r[3]+r[1])*(2+wear)/80,a=u*(2+wear)/400,b=v*(2+wear)/400;
+        int y=(r[2]+r[0])*(2+wear)/110,z=(r[3]+r[1])*(2+wear)/110,a=u*(2+wear)/600,b=v*(2+wear)/600;
         y=y<-32?-32:y>31?31:y;z=z<-32?-32:z>31?31:z;a=a<-32?-32:a>31?31:a;b=b<-32?-32:b>31?31:b;
         to[i]=(uint32_t)(a+32)|(uint32_t)(y+32)<<8|(uint32_t)(b+32)<<16|(uint32_t)(z+32)<<24;
     }

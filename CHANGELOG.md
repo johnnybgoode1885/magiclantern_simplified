@@ -47,6 +47,8 @@
   halation, matched white balance and grain in saved JPEG files.
 - Add 8, 16 and 35 mm film motion and VHS tape faults to 1080p movies up
   to 29.97p. 8 mm and VHS were checked on a camera.
+- Rebuild the VHS lines from their causes in real decks: fewer, less regular
+  and with a slower tracking bar. Checked on the PC only.
 
 #### Cards, startup and USB
 

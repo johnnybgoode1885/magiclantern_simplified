@@ -10,8 +10,10 @@
  * second, which beat softly against the movie's frame rate.
  * burn_step() prepares a picture ahead of time, burn_paint() draws any range of lines. */
 #include <stdint.h>
+#include "tape_drift.h"
+enum { BURN_BAR=28 };                                 /* lines, bar of bad tracking */
 enum { BURN_OFF, BURN_8, BURN_16, BURN_35, BURN_VHS, BURN_KINDS };
-enum { BURN_W=960, BURN_H=1080, BURN_ITEMS=700, BURN_SCRATCHES=3 };     /* W in words */
+enum { BURN_W=960, BURN_H=1080, BURN_ITEMS=700, BURN_SCRATCHES=3, BURN_HOLES=4 };     /* W in words */
 enum { BURN_BLACK=0 };                                   /* Canon's movies use the full range */
 enum { BURN_RIM=12 };                                   /* lines of gate above and below, room for the claw */
 #ifndef BURN_PUT
@@ -34,7 +36,8 @@ struct burn {
     uint8_t slide[BURN_H];                                              /* words to the left, done before burn_paint */
     struct burn_item item[BURN_ITEMS];
     struct {int left,x,gray,keep;} scratch[BURN_SCRATCHES];             /* x in pixels */
-    int hair_left,hair_x,hair_top,band_left,band_y,band_step;
+    int hair_left,hair_x,hair_top,band_left,band_y,band_step,band_deep,band_head,patch,jump;
+    struct {int left,x,y,w;} hole[BURN_HOLES];                          /* specks on a tape: fields to go, y in 1/4 line */
     uint32_t line[BURN_W];
 };
 /* The frame is uncached: eight words at a time are much faster than one. */
@@ -157,10 +160,10 @@ static void burn_timing(struct burn *b) {
     static const uint8_t hook[]={64,57,51,46,41,37,33,29,26,23,21,19,17,15,13,12,11,10,9,8,7,6,5,4,4,3,3,2,2,1,1,1};
     if(!burn_roll(b,20)) b->sway_to=(int)burn_roll(b,257)-128;
     b->sway+=(b->sway_to-b->sway)/8;
-    int walk=0,push=(b->sway>-40?b->sway+40:0)*(2+b->wear)/4,most=2*b->edge[0]<250?2*b->edge[0]:250;
+    int walk=0,push=(b->sway>-40?b->sway+40:0)*(1+b->wear)/5,most=2*b->edge[0]<250?2*b->edge[0]:250;
     for(int y=0;y<BURN_H;y+=2) {
-        walk=(walk*2+((int)burn_roll(b,401)-200)*b->wear/2)/3;
-        int at=walk+(y<64?push*hook[y/2]/4:0)+b->sway*(y-BURN_H/2)/BURN_H*b->wear/3;
+        walk=(walk*2+((int)burn_roll(b,401)-200)*b->wear/3)/3;
+        int at=walk+(y<64?push*hook[y/2]/4:0)+b->sway*(y-BURN_H/2)/BURN_H*b->wear/4;
         at=(at+128)>>8;
         if(b->tear[y]) at+=b->tear[y];
         if(at<0) at=0;
@@ -172,39 +175,65 @@ static void burn_timing(struct burn *b) {
 /* A home recorder's colors: they wander in hue and strength, slowly. The caller puts this, the
  * gray blacks and the pressed whites into the camera's color tables. */
 static void burn_color(struct burn *b) {
-    if(!burn_roll(b,25)) b->hue_to=((int)burn_roll(b,2*b->wear+1)-b->wear)*2;
+    if(!burn_roll(b,25)) b->hue_to=((int)burn_roll(b,2*b->wear+1)-b->wear)*3/2;
     if(!burn_roll(b,3) && b->hue!=b->hue_to) b->hue+=b->hue<b->hue_to?1:-1;
     if(!b->color) b->color=276;
     if(!burn_roll(b,10)) {b->color+=((int)burn_roll(b,3)-1)*2;if(b->color<268) b->color=268;if(b->color>284) b->color=284;}
 }
-static void burn_tape(struct burn *b) {
-    int left=b->edge[0],wide=BURN_W-2*left;
-    /* head switching */
-    for(int y=BURN_H-14;y<BURN_H;y++) b->tear[y]=12+(y-BURN_H+14)*2+(int)burn_roll(b,5);
-    for(int n=0;n<30+4*b->wear;n++) burn_add(b,left+burn_roll(b,wide),BURN_H-14+2*burn_roll(b,7),2+burn_roll(b,20),2,120+burn_roll(b,110));
-    /* dropouts, one tape line is about two of ours */
-    int n=b->wear*b->wear*2;n=n/50+((int)burn_roll(b,50)<n%50);
-    for(;n>0;n--) {
-        int x=left+burn_roll(b,wide),y=2*burn_roll(b,BURN_H/2),w=10+burn_roll(b,90),gray=burn_roll(b,5)?225:20;
-        burn_add(b,x,y,w,2,gray);burn_add(b,x+w,y,w/2,1,gray);
+/* A click of the FM demodulator on one tape line: a hard start and a fading tail. */
+static void burn_click(struct burn *b,int x,int y) {
+    int left=b->edge[0],end=BURN_W-left,w=1+(int)burn_roll(b,5),gray=burn_roll(b,4)?150+burn_roll(b,85):16,keep=10+burn_roll(b,140);
+    if(y<0 || y>=BURN_H-1) return;
+    for(int i=0;i<4 && keep<250 && x<end;i++) {
+        if(x>=left) burn_mark(b,x,y,x+w<end?w:end-x,2,gray,keep,3);
+        x+=w;w=1+(int)burn_roll(b,4+3*i);keep+=(256-keep)*2/5;
     }
-    /* a tracking slip moves through the picture */
-    if(!b->band_left && b->wear>=3 && !burn_roll(b,700/b->wear)) {
-        b->band_left=14+burn_roll(b,28);b->band_y=burn_roll(b,BURN_H);b->band_step=(int)burn_roll(b,35)-17;
+}
+/* Causes and numbers: tape_drift.h. A tape line is two of ours, a line of one field 4.5. */
+static void burn_tape(struct burn *b) {
+    int left=b->edge[0],wide=BURN_W-2*left,fps=b->fps?b->fps:25;
+    /* The other head takes over near the bottom: the lines jump sideways and settle. */
+    if(!burn_roll(b,6)) b->jump=(int)burn_roll(b,8+2*b->wear);
+    for(int y=BURN_H-14;y<BURN_H;y++) b->tear[y]=6+b->jump-(b->jump*(y-BURN_H+14)>>5)+(int)burn_roll(b,3);
+    if(burn_roll(b,3)) burn_click(b,left+burn_roll(b,wide),BURN_H-14);
+    /* Specks. Worn places of the tape have many of them within a second. */
+    if(b->patch) b->patch--;
+    else if(b->wear && !burn_roll(b,fps*90/b->wear)) b->patch=fps/4+burn_roll(b,fps);
+    for(int i=0;i<BURN_HOLES;i++) {
+        if(!b->hole[i].left) {
+            if(!b->wear || burn_roll(b,fps*(b->patch?1:25)/b->wear+1)) continue;
+            int size=40*256/(16+(int)burn_roll(b,240));  /* um: small ones are far more common, 40 to 640 */
+            b->hole[i].left=1+size/58;b->hole[i].w=size*236/100;
+            b->hole[i].x=left-b->hole[i].w/2+burn_roll(b,wide);b->hole[i].y=burn_roll(b,4*BURN_H);
+        }
+        for(int field=0;field<2 && b->hole[i].left;field++) {
+            int x=b->hole[i].x+(int)burn_roll(b,9)-4,y=(b->hole[i].y>>2)&~1;
+            burn_click(b,x,y);
+            if(burn_roll(b,2)) burn_click(b,x+b->hole[i].w,y);
+            b->hole[i].left--;b->hole[i].y+=27;         /* 1.5 lines of a field */
+        }
+    }
+    /* a bar of bad tracking climbs through the picture; band_y in 1/256 line */
+    if(!b->band_left && b->wear>=3 && !burn_roll(b,fps*180/b->wear)) {
+        b->band_left=1;b->band_y=(BURN_H+BURN_BAR)*256;b->band_deep=150+burn_roll(b,80);b->band_head=burn_roll(b,2);
+        b->band_step=BURN_H*256/(tape_cross(burn_roll(b,21))*fps/1000);
     }
     if(b->band_left) {
-        b->band_left--;
-        for(int d=-20;d<20;d++) {                       /* 40 torn lines, snow over a wider area */
-            int y=b->band_y+d;
-            if(y>=0 && y<BURN_H-14) b->tear[y]=(20-(d<0?-d:d))*2+(int)burn_roll(b,9);
+        int at=(b->band_y>>8)+(int)burn_roll(b,7)-3;
+        b->band_deep+=(int)burn_roll(b,61)-30;          /* how far off the track */
+        if(b->band_deep<40) b->band_deep=40;
+        if(b->band_deep>256) b->band_deep=256;
+        for(int d=-BURN_BAR;d<BURN_BAR;d+=2) {
+            int y=(at+d)&~1,lost=(BURN_BAR-(d<0?-d:d))*b->band_deep/BURN_BAR;
+            if(y<0 || y>=BURN_H-14) continue;
+            if((y>>1&1)!=b->band_head) lost/=2;
+            lost=(lost*lost>>8)*(int)burn_roll(b,257)>>8;
+            b->tear[y]=b->tear[y+1]=lost*(4+b->wear)/(burn_roll(b,12)?110:50);
+            int x=left+burn_roll(b,wide);               /* a burst */
+            for(int n=lost*(int)burn_roll(b,257)*(5+b->wear)/(256*44);n>0;n--) {burn_click(b,x,y);x+=4+burn_roll(b,burn_roll(b,4)?40:400);}
         }
-        for(int i=0;i<180+20*b->wear;i++) {
-            int d=(int)burn_roll(b,60)+(int)burn_roll(b,60)-60;
-            burn_add(b,left+burn_roll(b,wide),(b->band_y+d)&~1,2+burn_roll(b,22),2,110+burn_roll(b,125));
-        }
-        b->band_y+=b->band_step;
-        if(b->band_y<0) b->band_y+=BURN_H;
-        if(b->band_y>=BURN_H) b->band_y-=BURN_H;
+        b->band_y-=b->band_step*(int)(4+burn_roll(b,9))/8;
+        if(b->band_y<-BURN_BAR*256) b->band_left=0;
     }
 }
 static void burn_step(struct burn *b,int kind,int wear) {
