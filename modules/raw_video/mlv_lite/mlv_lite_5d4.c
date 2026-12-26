@@ -174,7 +174,11 @@ void mlv_lite_5d4_poll(void)
 {
     static int was;
     int now = RECORDING_H264;
-    if (was && !now) canon_stops++;
+    if (was && !now)
+    {
+        canon_stops++;
+        raw_5d4_rec_stop_capture();     /* even if the recorder waits for the card */
+    }
     was = now;
 }
 
@@ -961,7 +965,7 @@ static void meter_draw(int recording)
     ml_refresh_display_needed = 1;
 }
 
-static void record_session(void)
+static void record_session(unsigned stops)
 {
     timing_count = 0;
     mlv_stop_flags = 0;
@@ -1004,13 +1008,13 @@ static void record_session(void)
 
     /* Allocate after Canon starts recording: large standby allocations
      * delayed Canon's own recording start in earlier tests. */
-    while (RECORDING_H264_STARTED && raw4k_enabled && out.ok)
+    while (RECORDING_H264_STARTED && canon_stops == stops && raw4k_enabled && out.ok)
     {
         if (hdrplus_valid && hdrplus_exposure() != fixed_exposure)
             hdrplus_valid = 0;
         clip_poll();
         /* Fill the pool quickly at the start so early frames are not missed. */
-        for (int burst = 0; burst < 4; burst++)
+        for (int burst = 0; burst < 4 && canon_stops == stops; burst++)
         {
             int planned = allocation_count + 1;
             if (!(file_ok && free_bytes > RESERVE_BYTES + (uint64_t)planned * OUT_BYTES + CARD_USED))
@@ -1081,7 +1085,8 @@ static void record_session(void)
                 }
                 raw_5d4_rec_release(frame.index);
                 /* A write takes a while: keep growing the pool. */
-                if (out.ok && free_bytes > RESERVE_BYTES + (uint64_t)(allocation_count + 1) * OUT_BYTES + CARD_USED)
+                if (out.ok && canon_stops == stops &&
+                    free_bytes > RESERVE_BYTES + (uint64_t)(allocation_count + 1) * OUT_BYTES + CARD_USED)
                     allocate_one();
             }
             else if (held_count < MAX_BUFFERS)
@@ -2340,7 +2345,7 @@ static void raw4k_task(void)
             unsigned stops = canon_stops;
             session_active = 1;
             review_reset();
-            record_session();
+            record_session(stops);
             session_active = 0;
             canon_take_wait(stops);
         }
