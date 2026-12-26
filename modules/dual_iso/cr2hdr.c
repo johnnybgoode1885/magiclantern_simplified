@@ -826,11 +826,13 @@ int main(int argc, char** argv)
                     dng_compress(out_filename, compress-1);
                 }
                 
+                int keep_original = 0;
                 if (embed_original || orig_filename[0])
                 {
                     /* this will move the input file into the DNG (and maybe delete the original) */
                     int delete_original = (embed_original != 2);
-                    embed_original_raw(out_filename, filename, delete_original);
+                    int embedded = embed_original_raw(out_filename, filename, delete_original);
+                    keep_original = !embedded || !delete_original;
                 }
 
                 if (old_filename && is_file(renamed_filename))
@@ -839,6 +841,11 @@ int main(int argc, char** argv)
                     {
                         /* input file not overwritten, undo renaming */
                         rename(renamed_filename, old_filename);
+                    }
+                    else if (keep_original)
+                    {
+                        /* the output has the name of the input, and the original is not (or not only) in there */
+                        printf("Original file   : kept as %s\n", renamed_filename);
                     }
                     else
                     {
