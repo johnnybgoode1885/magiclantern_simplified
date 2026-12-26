@@ -128,7 +128,9 @@ int FAST get_y_skip_offset_for_histogram()
 
     // in liveview, try not to overlap top and bottom bars
     int off = 0;
+#ifndef CONFIG_5D4 /* the movie preview has no bars here */
     if (lv && is_movie_mode() && video_mode_resolution <= 1) off = os.off_169;
+#endif
     return off;
 }
 
