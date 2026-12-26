@@ -12,7 +12,7 @@ namespace EOSMovieFixer
 
         public OutputFile(string fileName)
         {
-            writer = new BinaryWriter(File.Open(fileName, FileMode.OpenOrCreate, FileAccess.ReadWrite));
+            writer = new BinaryWriter(File.Open(fileName, FileMode.Create, FileAccess.ReadWrite));
         }
 
         internal void WriteUInt32(UInt32 p)
