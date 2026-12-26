@@ -58,6 +58,8 @@ struct filetype_handler
 static char gPath[FIO_MAX_PATH_LENGTH];
 static char gStatusMsg[60];
 static int asked_op = 0;    /* copy or move, waiting for permission to replace files */
+static char asked_path[FIO_MAX_PATH_LENGTH];
+static int asked_conflicts = 0;
 static unsigned int op_mode;
 
 static int cf_present;
@@ -98,6 +100,7 @@ static MENU_SELECT_FUNC(BrowseUpMenu);
 static MENU_SELECT_FUNC(FileCopyStart);
 static MENU_SELECT_FUNC(FileMoveStart);
 static MENU_SELECT_FUNC(FileOpCancel);
+static MENU_SELECT_FUNC(FileReplaceStart);
 static unsigned int mfile_add_tail(char *path);
 static unsigned int mfile_clean_all();
 static int mfile_is_regged(char *fname);
@@ -446,6 +449,16 @@ static void ScanDir(char *path)
             
             /* need to add these in reverse order */
 
+            /* below the others, so that it is never at the place of the item just selected */
+            if (asked_op == (int)op_mode && streq(asked_path, path))
+            {
+                char name[40];
+                snprintf(name, sizeof(name), "*** Replace %d file(s) ***", asked_conflicts);
+                e = add_file_entry(name, TYPE_ACTION, 0, 0);
+                if (e)
+                    e->menu_entry->select = FileReplaceStart;
+            }
+
             e = add_file_entry("*** Cancel OP ***", TYPE_ACTION, 0, 0);
             if (e)
                 e->menu_entry->select = FileOpCancel;
@@ -568,7 +581,16 @@ MFILE_SEM (
             continue;
         }
 
-        if (!replace && is_file(dstfile))
+        /* another selected file with the same name was just written there */
+        int same_name = 0;
+        for (FILES_LIST *q = mfile_root->next; q && q != mf; q = q->next)
+        {
+            char *qn = q->name + strlen(q->name);
+            while (qn > q->name && *qn != '/') qn--;
+            if (strcasecmp(qn + 1, fname) == 0) same_name = 1;
+        }
+
+        if ((!replace || same_name) && is_file(dstfile))
         {
             /* appeared after asking, or not confirmed; keep both */
             skipped++;
@@ -623,27 +645,24 @@ static int count_conflicts()
     return conflicts;
 }
 
-/* existing files are only replaced after pressing SET a second time in the same directory */
-static void start_copy_or_move(int op)
+/* existing files are only replaced from the menu item that appears after asking */
+static void start_copy_or_move(int op, int confirmed)
 {
-    static char asked_path[FIO_MAX_PATH_LENGTH];
-    static int asked_conflicts = 0;
     int conflicts = 0;
 
 MFILE_SEM (
     conflicts = count_conflicts();
 )
-    if (conflicts && !(asked_op == op && asked_conflicts == conflicts && streq(asked_path, gPath)))
+    if (conflicts && !(confirmed && asked_op == op && asked_conflicts == conflicts && streq(asked_path, gPath)))
     {
         asked_op = op;
         asked_conflicts = conflicts;
         snprintf(asked_path, sizeof(asked_path), "%s", gPath);
-        snprintf(gStatusMsg, sizeof(gStatusMsg), "%d file(s) exist here. SET again: replace", conflicts);
-        NotifyBox(5000, "%d file(s) already exist here.\nPress SET again to replace.", conflicts);
+        NotifyBox(5000, "%d file(s) already exist here.\nSelect Replace to overwrite them.", conflicts);
+        ScanDir(gPath);
         return;
     }
     asked_op = 0;
-    gStatusMsg[0] = 0;
 
     if (conflicts) op |= FILE_OP_REPLACE;
 MFILE_SEM (
@@ -655,12 +674,17 @@ MFILE_SEM (
 
 static MENU_SELECT_FUNC(FileCopyStart)
 {
-    start_copy_or_move(FILE_OP_COPY);
+    start_copy_or_move(FILE_OP_COPY, 0);
 }
 
 static MENU_SELECT_FUNC(FileMoveStart)
 {
-    start_copy_or_move(FILE_OP_MOVE);
+    start_copy_or_move(FILE_OP_MOVE, 0);
+}
+
+static MENU_SELECT_FUNC(FileReplaceStart)
+{
+    if (asked_op) start_copy_or_move(asked_op, 1);
 }
 
 static MENU_SELECT_FUNC(FileOpCancel)
@@ -668,6 +692,7 @@ static MENU_SELECT_FUNC(FileOpCancel)
 MFILE_SEM (
     mfile_clean_all();
     op_mode = FILE_OP_NONE;
+    asked_op = 0;
     ScanDir(gPath);
 )
 }
