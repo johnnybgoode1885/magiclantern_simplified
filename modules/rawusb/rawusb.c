@@ -2124,7 +2124,7 @@ static int rawusb_status(void *unused, struct ptp_context *context, uint32_t opc
         page == RAWUSB_RAW_PROGRESS || (cmd >= 1 && cmd <= 3) ||
         (cmd >= 16 && cmd < 16 + USB_RAMDISK) ||
         (cmd >= REMOTE_STATUS && cmd <= TEST_STOP) || cmd == 49 || cmd == 50 ||
-        cmd == 52 || cmd == 53 || (cmd == 55 && lv && !lv_paused))
+        cmd == 52 || cmd == 53 || cmd == 56 || (cmd == 55 && lv && !lv_paused))
         usb_claim_ptp();
     int rc = rawusb_dispatch(unused, context, opcode, session, transaction, page, p2, p3, p4, p5);
     usb_files_leave();

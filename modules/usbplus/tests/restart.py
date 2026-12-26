@@ -39,4 +39,29 @@ for invalid in ((page, 60, 60, 1), (page, 0, 61, 1), (page, 60, 61, 0), (page-1,
     refused(reply=(0x2001, struct.pack("<4I", *invalid)))
 refused(reply=(0x2002, b""))
 refused(reply=(0x2001, b""))
+camera = dict(idle, movie_select=1, movie_mode=0, live_view=0, uptime_ms=5000)
+page = control.BASE + 56
+
+
+def camera_restart(before, reply=(0x2001, struct.pack("<2I", page, 1)), stuck=False, **kw):
+    request = Mock(return_value=reply, **kw)
+    with patch.object(control, "run", return_value=before):
+        try:
+            return control.restart_camera(request, stuck), request.call_count
+        except RuntimeError:
+            return None, request.call_count
+
+
+assert camera_restart(camera) == (dict(uptime_ms=5000, asked=True), 1)
+for change in (dict(mode="files"), dict(movie_select=2), dict(movie_mode=1), dict(live_view=1), dict(recording=1),
+               dict(recording_custom=1), dict(mounted=1), dict(streaming=1), dict(file_writes=1), dict(gui_state=1)):
+    assert camera_restart({**camera, **change}) == (None, 0), change
+for change in (dict(movie_select=2), dict(movie_mode=1), dict(live_view=1)):
+    assert camera_restart({**camera, **change}, stuck=True) == (dict(uptime_ms=5000, asked=True), 1), change
+for change in (dict(mode="files"), dict(recording=1), dict(recording_custom=1), dict(mounted=1), dict(gui_state=1)):
+    assert camera_restart({**camera, **change}, stuck=True) == (None, 0), change
+for reply in ((0x2002, b""), (0x2001, b""), (0x2001, struct.pack("<2I", page, 0))):
+    assert camera_restart(camera, reply) == (None, 1)
+lost, calls = camera_restart(camera, side_effect=OSError("gone"))
+assert calls == 1 and lost["asked"] is None
 print("Recorder restart refusal, lost ACK and changed state checks passed without retries")
