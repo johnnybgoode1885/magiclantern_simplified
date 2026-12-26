@@ -64,18 +64,19 @@ static char* ufraw_template =
 "<OutputType>4</OutputType>\n"
 "</UFRaw>\n";
 
-static void post_deflicker_save_sidecar_file(int type, char* photo_filename, float ev)
+/* 1 = saved */
+static int post_deflicker_save_sidecar_file(int type, char* photo_filename, float ev)
 {
     /* find and strip extension */
     char* ext = photo_filename + strlen(photo_filename) - 1;
     while (ext > photo_filename && *ext != '/' && *ext != '.') ext--;
-    if (*ext != '.') return;
+    if (*ext != '.') return 0;
     *ext = 0;
     
     /* find and strip base filename (e.g. IMG_1234) */
     char* p = ext;
     while (p > photo_filename && *p != '/') p--;
-    if (*p != '/') return;
+    if (*p != '/') return 0;
     *p = 0;
     
     /* path components */
@@ -89,13 +90,14 @@ static void post_deflicker_save_sidecar_file(int type, char* photo_filename, flo
     snprintf(sidecar, sizeof(sidecar), "%s/%s.%s", dir, basename, type ? "UFR" : "XMP");
 
     FILE* f = FIO_CreateFile(sidecar);
-    if (!f) return;
+    if (!f) return 0;
+    int written = -1;
     if (type == 0)
     {
         /* not sure */
         int evi = ev * 100000;
         
-        my_fprintf(f, xmp_template, FMT_FIXEDPOINT5S(evi));
+        written = my_fprintf(f, xmp_template, FMT_FIXEDPOINT5S(evi));
     }
     else if (type == 1)
     {
@@ -105,9 +107,18 @@ static void post_deflicker_save_sidecar_file(int type, char* photo_filename, flo
         snprintf(jpg, sizeof(jpg), "%s.JPG", basename);
         ev = COERCE(ev, -6, 6);
         int evi = ev * 100000;
-        my_fprintf(f, ufraw_template, raw, jpg, FMT_FIXEDPOINT5(evi));
+        written = my_fprintf(f, ufraw_template, raw, jpg, FMT_FIXEDPOINT5(evi));
     }
     FIO_CloseFile(f);
+
+    /* card full? do not leave an incomplete file */
+    uint32_t size = 0;
+    if (written <= 0 || FIO_GetFileSize(sidecar, &size) != 0 || size != (uint32_t)written)
+    {
+        FIO_RemoveFile(sidecar);
+        return 0;
+    }
+    return 1;
 }
 
 static void post_deflicker_save_sidecar_file_for_cr2(int type, int file_number, float ev)
@@ -243,8 +254,11 @@ static int meter_picture(struct meter_job *job, int number)
     float correction = post_deflicker_target_level - ev;
     deflicker_last_correction_x100 = (int)roundf(correction * 100);
     printf("deflick %04d: %s%d.%02d\n", number, FMT_FIXEDPOINT2S(deflicker_last_correction_x100));
-    post_deflicker_save_sidecar_file_for_cr2(post_deflicker_sidecar_type, number, correction);
-    return 1;
+
+    /* next to the CR2, even if the card or the folder was changed meanwhile */
+    char fn[sizeof(job->path)];
+    snprintf(fn, sizeof(fn), "%s", job->path);
+    return post_deflicker_save_sidecar_file(post_deflicker_sidecar_type, fn, correction);
 }
 
 static void meter_task()
