@@ -33,7 +33,7 @@ static uint32_t burn_writer(void) {
 /* Movie Live View with 1920x1080 frames, and an effect picked. Also between movies: then the
  * effect shows before recording, and the first and last frames of a movie have it too. */
 static int burn_wanted(void) {
-    if(!enabled || lcd_only || stop || motion_kind<=0 || motion_kind>=BURN_KINDS || !lv || !is_movie_mode() || RECORDING_RAW) return 0;
+    if(!enabled || lcd_only || bypass || stop || motion_kind<=0 || motion_kind>=BURN_KINDS || !lv || !is_movie_mode() || RECORDING_RAW) return 0;
     burn_shadow=BURN_WORD(0x9fe8)|BURN_RAW;
     return burn_reg(0x58110)==0x04370f00;
 }

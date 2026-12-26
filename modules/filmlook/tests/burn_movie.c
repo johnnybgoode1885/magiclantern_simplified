@@ -84,7 +84,7 @@ static void nap(int n) {
 #define msleep(n) nap(n)   /* wakes on a 10 ms tick */
 static unsigned burn_rest,rested;
 static void burn_nap(int us) {us+=50;run_to(now_us+us);burn_rest+=us;rested+=us;}
-static int enabled=1,lcd_only,motion_kind=1,motion_wear=5,lv=1,ml_shutdown_requested;
+static int enabled=1,lcd_only,bypass,motion_kind=1,motion_wear=5,lv=1,ml_shutdown_requested;
 static uint32_t cli(void) {return 0;}
 static void sei(uint32_t x) {}
 static uint32_t live_table(int i) {return 0x40000000|(LIVE+i*4096);}
