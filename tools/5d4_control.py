@@ -179,6 +179,25 @@ def restart_recorder(request):
                 **{k: after[k] for k in keys})
 
 
+def restart_camera(request, stuck=False):
+    """Ask for one normal restart. Never retry. The caller checks that the uptime fell.
+    stuck: also with Live View or movie mode on, when Canon no longer ends them."""
+    before = run(request, "inspect")
+    if (before["mode"] != "ptp" or
+            any(before[k] for k in ("recording", "recording_custom", "mounted", "streaming", "file_writes", "gui_state"))):
+        raise RuntimeError("requires PTP, no recording, menu or file access")
+    if not stuck and (before["movie_select"] != 1 or before["movie_mode"] or before["live_view"]):
+        raise RuntimeError("requires photo mode with Live View off, or --stuck")
+    page = BASE + 56
+    try:
+        code, reply = request(bridge.RAWUSB_OPCODE, page)
+    except OSError as exc:
+        return dict(uptime_ms=before["uptime_ms"], asked=None, reply_lost=repr(exc)[:120])
+    if code != 0x2001 or reply != struct.pack("<2I", page, 1):
+        raise RuntimeError("camera restart refused or not in this bridge")
+    return dict(uptime_ms=before["uptime_ms"], asked=True)
+
+
 def stack(request):
     page = BASE + 54
     code, reply = request(bridge.RAWUSB_OPCODE, page)
@@ -266,6 +285,8 @@ def main():
     sub.add_parser("chooser", help="USB chooser on future connections").add_argument(
         "command", choices=("status", "off", "on"))
     sub.add_parser("restart-recorder", help="restart only the idle ML RAW worker in movie Live View")
+    sub.add_parser("restart-camera", help="one normal restart, photo mode with Live View off").add_argument(
+        "--stuck", action="store_true", help="also when Canon no longer ends Live View or movie mode")
     sub.add_parser("stack", help="read the latest PTP task stack watermark")
     sub.add_parser("state")
     sub.add_parser("inspect", help="read state, optional C provider flag and Canon storage IDs")
@@ -283,6 +304,8 @@ def main():
     with session() as request:
         if args.action == "restart-recorder":
             result = restart_recorder(request)
+        elif args.action == "restart-camera":
+            result = restart_camera(request, args.stuck)
         elif args.action == "stack":
             result = stack(request)
         elif args.action == "chooser":

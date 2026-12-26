@@ -199,6 +199,24 @@ static int usb_restart_recorder(struct ptp_msg *r, int idle)
     return 1;
 }
 
+/* One normal restart of the idle camera, asked for by the host. Live View and
+ * movie mode may be on: on 2026-12-26 Live View itself was stuck. The host tool
+ * asks for that explicitly.
+ * It loads nothing, so it also works while a probe that cannot be unloaded is
+ * held (a compressor job that never ended). The core accepts one request for
+ * each boot. The reply only says that Canon was asked. */
+static int usb_restart_camera(struct ptp_msg *r, int idle)
+{
+    struct remote_raw raw = { .action = REMOTE_STATUS };
+    if (!idle || !usb_ptp_active() || recovery_busy() || RECORDING) return 0;
+    ml_notify_cbr(REMOTE_RAW_EVENT, &raw);
+    if (!raw.accepted || raw.busy || raw.pending || !ml_5d4_recovery_request()) return 0;
+    r->param_count = 2;
+    r->param[0] = USB_CONTROL_BASE + 56;
+    r->param[1] = 1;
+    return 1;
+}
+
 static int usb_control_request(struct ptp_context *ctx, uint32_t page, struct ptp_msg *r)
 {
     int idle = !usb_waiting() && !usb_blocked() && !usb_mounted && !usb_stream_active() && !usb_disconnect_pending;
@@ -222,6 +240,7 @@ static int usb_control_request(struct ptp_context *ctx, uint32_t page, struct pt
     {
         case 0: return usb_state(ctx, r);
         case 55: return usb_restart_recorder(r, idle);
+        case 56: return usb_restart_camera(r, idle);
         case 54:
         {
             /* Return the most recent sample. Never scan the active stack
