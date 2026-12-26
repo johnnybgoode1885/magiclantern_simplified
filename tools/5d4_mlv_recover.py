@@ -105,8 +105,12 @@ def scan(src, dst=None):
             if video == 33:
                 if not valid_lj(data, start, w, h):
                     break
-            elif length-start != raster:
-                break
+            else:
+                # The camera fills uncompressed frames up to a whole sector,
+                # and mlv_lite adds 4 check bytes before that.
+                spare = length-start-raster
+                if spare and not (0 < spare < 512+4 and length % 512 == 0):
+                    break
             if last is not None:
                 gaps += number-last-1
             stamp, last = tick, number
