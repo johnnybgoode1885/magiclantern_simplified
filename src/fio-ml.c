@@ -1012,7 +1012,8 @@ my_fprintf(
     return written == len ? len : -1;
 }
 
-#ifdef CONFIG_DUAL_SLOT
+/* card selection from ML is only applied on 5D3 (_card_tweaks) */
+#if defined(CONFIG_DUAL_SLOT) && defined(CONFIG_5D3)
 struct menu_entry card_menus[] = {
     {
         .name = "Card settings",
@@ -1058,7 +1059,7 @@ struct menu_entry card_menus[] = {
 
 static void fio_init()
 {
-    #ifdef CONFIG_DUAL_SLOT
+    #if defined(CONFIG_DUAL_SLOT) && defined(CONFIG_5D3)
     menu_add( "Prefs", card_menus, COUNT(card_menus) );
     #endif
     
