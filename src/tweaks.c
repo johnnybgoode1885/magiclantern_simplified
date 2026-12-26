@@ -1898,7 +1898,7 @@ static void warn_action(int code)
     bool led_active = code && warn_msg < 3;
     bool repeated_beep_active = code && (warn_msg == 1 || warn_msg == 4);
     bool beep_active = code && (warn_msg == 0 || warn_msg == 1 || warn_msg == 3 || warn_msg == 4);
-    bool popup_repeated = warn_msg == 6;
+    bool popup_repeated = code && warn_msg == 6;
 
     // blink LED every second, if active
     if (led_active || repeated_beep_active)
