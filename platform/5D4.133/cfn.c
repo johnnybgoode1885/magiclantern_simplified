@@ -249,8 +249,13 @@ static void bulb_r109_edit(int field, int delta)
 
     uint32_t mask = 0xFFu << shift;
 
-    bulb_r109_draft = (value & ~mask) |
-                      ((uint32_t)next << shift);
+    value = (value & ~mask) | ((uint32_t)next << shift);
+
+    /* Canon needs a duration when the timer is on */
+    if ((value & 0xFFu) && !(value & 0xFFFFFF00u))
+        value |= 1u << 24;
+
+    bulb_r109_draft = value;
 
     bulb_r109_dirty =
         bulb_r109_draft != bulb_observer_value;
