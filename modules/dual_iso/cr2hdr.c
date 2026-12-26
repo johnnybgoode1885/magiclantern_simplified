@@ -3234,20 +3234,22 @@ static int hdr_interpolate()
         for (int x = 0; x < w; x++)
             raw_set_pixel_20to16_rand(x, y, raw_buffer_32[x + y*w]);
 
+    /* --wb from the command line, or estimated from this picture. Each picture has its own estimate. */
+    float wb[3] = {custom_wb[0], custom_wb[1], custom_wb[2]};
     char* AsShotNeutral_method = "default";
     if (exif_wb)
     {
         AsShotNeutral_method = "fixme";
         
         /* fixme: exif WB will not be applied to soft-film curve (will use some dummy values instead) */
-        custom_wb[0] = 2;
-        custom_wb[1] = 1;
-        custom_wb[2] = 2;
+        wb[0] = 2;
+        wb[1] = 1;
+        wb[2] = 2;
     }
-    else if (custom_wb[1])
+    else if (wb[1])
     {
-        float red_balance = custom_wb[0]/custom_wb[1];
-        float blue_balance = custom_wb[2]/custom_wb[1];
+        float red_balance = wb[0]/wb[1];
+        float blue_balance = wb[2]/wb[1];
         dng_set_wbgain(1000000, red_balance*1000000, 1, 1, 1000000, blue_balance*1000000);
         AsShotNeutral_method = "custom";
     }
@@ -3256,9 +3258,9 @@ static int hdr_interpolate()
         float red_balance = -1, blue_balance = -1;
         white_balance_gray(&red_balance, &blue_balance, gray_wb);
         dng_set_wbgain(1000000, red_balance*1000000, 1, 1, 1000000, blue_balance*1000000);
-        custom_wb[0] = red_balance;
-        custom_wb[1] = 1;
-        custom_wb[2] = blue_balance;
+        wb[0] = red_balance;
+        wb[1] = 1;
+        wb[2] = blue_balance;
         AsShotNeutral_method = 
             gray_wb == WB_GRAY_MED ? "gray med" : 
             gray_wb == WB_GRAY_MAX ? "gray max" :
@@ -3267,13 +3269,13 @@ static int hdr_interpolate()
 
     if (!exif_wb)
     {
-        custom_wb[0] /= custom_wb[1];
-        custom_wb[2] /= custom_wb[1];
-        custom_wb[1] = 1;
-        double multipliers[3] = {custom_wb[0], custom_wb[1], custom_wb[2]};
+        wb[0] /= wb[1];
+        wb[2] /= wb[1];
+        wb[1] = 1;
+        double multipliers[3] = {wb[0], wb[1], wb[2]};
         double temperature, green;
         ufraw_multipliers_to_kelvin_green(multipliers, &temperature, &green);
-        printf("AsShotNeutral   : %.2f 1 %.2f, %dK/g=%.2f (%s)\n", 1/custom_wb[0], 1/custom_wb[2], (int)temperature, green, AsShotNeutral_method);
+        printf("AsShotNeutral   : %.2f 1 %.2f, %dK/g=%.2f (%s)\n", 1/wb[0], 1/wb[2], (int)temperature, green, AsShotNeutral_method);
     }
 
     if (soft_film_ev > 0)
@@ -3282,9 +3284,9 @@ static int hdr_interpolate()
         double exposure = pow(2, soft_film_ev);
 
         double baked_wb[3] = {
-            custom_wb[0]/custom_wb[1],
+            wb[0]/wb[1],
             1,
-            custom_wb[2]/custom_wb[1],
+            wb[2]/wb[1],
         };
         
         double max_wb = MAX(baked_wb[0], baked_wb[2]);
