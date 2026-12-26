@@ -63,8 +63,7 @@ static int movie_mode,motion_kind;
 #define is_movie_mode() movie_mode
 #define get_halfshutter_pressed() 0
 #define NotifyBox(...) ((void)0)
-#define video_mode_fps 25
-#define video_mode_resolution 0
+static int video_mode_fps=25,video_mode_resolution;
 enum {MODULE_KEY_WHEEL_UP=5,MODULE_KEY_WHEEL_DOWN,MODULE_KEY_WHEEL_LEFT,MODULE_KEY_WHEEL_RIGHT,
       MODULE_KEY_PRESS_SET,MODULE_KEY_UNPRESS_SET};
 #include "../keys.h"
@@ -362,6 +361,11 @@ int main(int argc,char **argv) {
         assert(files->ours[node(0,0,0)]==28u<<20 && files->ours[node(8,8,8)]>>20==433+(28+460-433)/2);
         unsigned n=writes;for(int i=0;i<300;i++) step(10);
         assert(writes==n);
+        /* No tape look where Motion does not draw. */
+        video_mode_fps=50;step(10);assert(strcmp(status,"VHS tape"));
+        video_mode_fps=25;step(10);assert(!strcmp(status,"VHS tape"));
+        video_mode_resolution=3;step(10);assert(strcmp(status,"VHS tape"));
+        video_mode_resolution=0;step(10);assert(!strcmp(status,"VHS tape"));
         movie_mode=0;step(10);choose_look(&look,&name);assert(status==name && files->ours[node(0,0,0)]!=28u<<20);
         motion_kind=was;expired=0;step(10);puts("Tape tones passed");
     }

@@ -88,6 +88,11 @@ static const char *files_swap(const struct look *look,int id) {
     return NULL;
 }
 
+/* The movie modes in which Motion draws: Full HD up to 30p. */
+static int motion_mode(void) {
+    return is_movie_mode() && video_mode_resolution==0 && video_mode_fps>=20 && video_mode_fps<=30;
+}
+
 /* Bring the tables to the chosen look, or to stock without one. */
 static void files_poll(int allowed) {
     files_ready=0;
@@ -102,7 +107,7 @@ static void files_poll(int allowed) {
     int id=allowed && !bypass?choose_look(&look,&name):-1;
     /* A video recorder holds no film. In the source tables the tones also survive Canon's reload of
      * the live ones, every 0.4 s: that made one frame in ten darker. */
-    if(allowed && !bypass && motion_kind==LOOK_VHS && is_movie_mode()) {
+    if(allowed && !bypass && motion_kind==LOOK_VHS && motion_mode()) {
         look=(struct look){.mono=monochrome,.tape=1};name="VHS tape";id=0x60000000+!!monochrome;
     }
     if(id<0 && !(files && files->base)) {
