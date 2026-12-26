@@ -534,6 +534,14 @@ void srm_alloc_internal()
             /* (we still need the lock active while allocating, to pass the race condition test) */
             srm_shutter_unlock();
 
+            if (i == 0)
+            {
+                /* nothing was granted, so there is nothing to free;
+                 * leave srm_allocated unset, to try again on the next request */
+                printf("[SRM] no buffers available\n");
+                return;
+            }
+
             /* free the first buffer to avoid the BUSY screen and its side effects */
             /* fixme: how to allocate the entire SRM memory without this issue? */
             SRM_FreeMemoryResourceFor1stJob(srm_buffers[0].buffer, 0, 0);
