@@ -38,9 +38,14 @@ static struct menu_entry module_menu[];
 
 CONFIG_INT("module.autoload", module_autoload_disabled, 0);
 CONFIG_INT("module.console", module_console_enabled, 0);
-CONFIG_INT("module.ignore_crashes", module_ignore_crashes, 0);
 CONFIG_INT("module.show_hidden", module_show_hidden, 0);
 char *module_lockfile = MODULE_PATH"LOADING.LCK";
+
+/* While this file exists, modules load even after an unclean shutdown.
+ * It is a file and not a config setting, so that deleting it on a PC
+ * restores the skip when a module crashes the camera at every start. */
+#define MODULE_NOSKIP_FILE "ML/SETTINGS/NOSKIP"
+static int module_ignore_crashes = 0;
 
 static struct msg_queue * module_mq = 0;
 // #define MSG_MODULE_LOAD_ALL 1
@@ -2104,6 +2109,13 @@ static struct menu_entry module_menu[] = {
 #endif
 };
 
+static MENU_SELECT_FUNC(module_ignore_crashes_toggle)
+{
+    config_flag_file_setting_save(MODULE_NOSKIP_FILE, !module_ignore_crashes);
+    /* show what is on the card, in case the write failed */
+    module_ignore_crashes = config_flag_file_setting_load(MODULE_NOSKIP_FILE);
+}
+
 static struct menu_entry module_debug_menu[] = {
     {
         .name = "Show console",
@@ -2127,8 +2139,10 @@ static struct menu_entry module_debug_menu[] = {
             {
                 .name = "Load modules after crash",
                 .priv = &module_ignore_crashes,
+                .select = module_ignore_crashes_toggle,
                 .max = 1,
-                .help = "Load modules even after camera crashed and you took battery out.",
+                .help = "ON: never skip module loading after an unclean shutdown.",
+                .help2 = "To undo on a PC, delete ML/SETTINGS/NOSKIP from the card.",
             },
             {
                 .name = "Show hidden modules",
@@ -2238,6 +2252,8 @@ static void module_load_task(void* unused)
 {
     boot_mark("module task", "");
     char *lockstr = "If you can read this, ML crashed last time. To save from faulty modules, autoload gets disabled.";
+
+    module_ignore_crashes = config_flag_file_setting_load(MODULE_NOSKIP_FILE);
 
     if(!module_autoload_disabled)
     {
