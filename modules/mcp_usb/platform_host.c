@@ -1102,6 +1102,8 @@ mcp_menu_item host_menu[] = {
     {.menu = "Expo", .name = "Hidden", .number = 1, .max = 9, .hidden = 1},
     {.menu = "Movie", .name = "RAW video", .number = 1, .max = 1, .choices = menu_onoff, .raw = 1},
     {.menu = "RAW video", .name = "Frame rate", .number = 1, .handler = 1, .max = 1, .raw = 1},
+    {.menu = "RAW video", .name = "1080p format", .number = 1, .handler = 1, .max = 6, .raw = 1},
+    {.menu = "RAW video", .name = "4K on two cards", .number = 1, .handler = 1, .max = 1, .raw = 1},
     {.menu = "Debug", .name = "Task list", .action = 1, .draws = 1},
     {.menu = "Modules debug", .name = "Disable all modules", .number = 1, .max = 1, .modules = 1},
     {.menu = "MCP", .name = "MCP USB writes", .number = 1, .value = 3, .max = 4, .own = 1},
@@ -1142,6 +1144,12 @@ int plat_ml_menu_write(const char *menu, const char *entry, int value)
     return 1;
 }
 int plat_ml_menu_recording(void) { return plat_is_recording(); }
+int plat_ml_config(const char *key)
+{
+    mcp_menu_item *e = strcmp(key, "raw.video.enabled") == 0 ? host_menu_at("Movie", "RAW video") :
+                       strcmp(key, "raw4k2c.enabled") == 0 ? host_menu_at("RAW video", "4K on two cards") : 0;
+    return e ? e->value : 0;
+}
 static int host_make;
 const char *plat_ml_menu_run(int action)
 {

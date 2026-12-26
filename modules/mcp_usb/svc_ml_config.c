@@ -21,6 +21,7 @@ static const char *const menu_allow[][2] = {
     {"DotTune AFMA", "Scan type"},
     {"DotTune AFMA", "Scan passes"},
     {"RAW video", "Resolution"},
+    {"RAW video", "1080p format"},
     {"RAW video", "Frame buffers"},
     {"RAW video", "Write while recording"},
     {"RAW video", "RAW card"},
@@ -231,6 +232,11 @@ static int ml_menu(const char *name, const jobject *args, mcp_out *r, mcp_err *e
         }
         if (it.raw && plat_ml_menu_recording()) {
             mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "a clip is recording or saving; stop it first", 1, "not_applied");
+            return -1;
+        }
+        if (want && it.raw && ((strcmp(entry, "4K on two cards") == 0 && plat_ml_config("raw.video.enabled")) ||
+                               (strcmp(entry, "RAW video") == 0 && plat_ml_config("raw4k2c.enabled")))) {
+            mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "turn off the other RAW recorder first", 0, "not_applied");
             return -1;
         }
         if (!it.handler && it.number && it.max > it.min && (want < it.min || want > it.max)) {
