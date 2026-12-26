@@ -1225,6 +1225,8 @@ static volatile uint32_t srm_done[SRM_MAX_GRANTS][2];     /* release callback */
 static int srm_held;                    /* grants 0..srm_held-1 are ours */
 static int srm_late = -1;               /* request that timed out (may still be granted) */
 static int srm_pending_seen, srm_abandoned, srm_release_errors;
+/* all lost frames, including those in memory that Canon took back */
+#define FHD_LOST (fhd_stats[2] + fhd_stats[3] + fhd_stats[4] + srm_abandoned)
 static uint32_t srm_free_before;
 
 /* Called from Canon's RscMgr task: (ctx, buffer, size). */
@@ -1437,7 +1439,7 @@ static void fhd_capture_task(void)
         }
         if ((policy.ms || policy.threshold) && ml_rec_request==1 &&
             take_stop(&policy,policy.ms ? get_ms_clock() : 0,
-                      fhd_stats[2]+fhd_stats[3]+fhd_stats[4]))
+                      FHD_LOST))
         {
             ml_rec_request=0;
             break;
@@ -1982,7 +1984,7 @@ static void record_fhd_session(void)
         }
         snprintf(status, sizeof(status), "1080p %s: %d seen, %d saved, %d drop, %u.%u MB/s",
                  card->type, (int)fhd_stats[0], (int)saved,
-                 (int)(fhd_stats[2] + fhd_stats[3] + fhd_stats[4]), WRITE_RATE_MB);
+                 (int)FHD_LOST, WRITE_RATE_MB);
         if (settings.count && recording && (uint32_t)get_ms_clock() - last_settings_ms >= 500)
         {
             last_settings_ms = get_ms_clock();
@@ -2005,7 +2007,7 @@ static void record_fhd_session(void)
                 draw_remaining(&remaining, card, osd_last_ms, saved, free_bytes,
                                total_written + out.written, recording,
                                out.ok && !failures && fhd_ring_queued(&fhd_ring) <= FHD_RUN_MAX);
-            int dropped = (int)(fhd_stats[2] + fhd_stats[3] + fhd_stats[4]);
+            int dropped = (int)FHD_LOST;
             REC_LINE(recording,0,
                        "%s %02d:%02d  %d saved  %d lost  %u.%u MB/s",
                        recording ? (policy.ms ? "REC left" : "REC") : "SAVING", seconds / 60, seconds % 60,
@@ -2017,7 +2019,7 @@ static void record_fhd_session(void)
         if (!fhd_ring_queued(&fhd_ring)) msleep(5);
     }
     finish_uncompressed(&out, &failures);
-    take_finish("16-bit",saved,fhd_stats[2]+fhd_stats[3]+fhd_stats[4],failures,policy.reason);
+    take_finish("16-bit",saved,FHD_LOST,failures,policy.reason);
     if (!fhd_retiring) fhd_save_logs(file_ok ? out.base : "(no file)", card, saved, failures, first_tick);
     if (out.frames && out.ok && !failures)
     {
