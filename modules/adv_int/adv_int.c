@@ -44,7 +44,7 @@ static CONFIG_INT("adv_int.enabled", adv_int, 0);
 static CONFIG_INT("adv_int.use_global_time", adv_int_use_global_time, 0);
 static CONFIG_INT("adv_int.loop_after", adv_int_loop_after, 0);
 static CONFIG_INT("adv_int.external", adv_int_external, 0);
-static int adv_int_external_pic_count = 0;
+static int adv_int_external_pic_count = 1;   /* the next picture */
 static int keyframe_shutter = 0;
 static int keyframe_aperture = 0;
 static int keyframe_iso = 0;
@@ -790,11 +790,16 @@ static unsigned int adv_int_shoot_task()
             if(adv_int_external_pic_count == 1)
             {
                 running = 1;
-                task_create("adv_int_first", 0x1c, 0x1000, adv_int_first_task, (void*)0);
+                if ((int)task_create("adv_int_first", 0x1c, 0x1000, adv_int_first_task, (void*)0) <= 0)
+                {
+                    running = 0;
+                    menu_seen = 1; /* try again */
+                }
             }
         }
     }
-    else if(is_intervalometer_running() && get_interval_count() == 0)
+    else if(is_intervalometer_running() ? get_interval_count() == 0 :
+            (get_config_var("interval.enabled") && !gui_menu_shown())) /* waiting for the trigger */
     {
         if(!prepared)
         {
@@ -817,7 +822,7 @@ PROP_HANDLER(PROP_GUI_STATE)
         if (adv_int && keyframes && adv_int_external && !running)
         {
             running = 1;
-            task_create("adv_int_task", 0x1c, 0x1000, adv_int_task, (void*)0);
+            if ((int)task_create("adv_int_task", 0x1c, 0x1000, adv_int_task, (void*)0) <= 0) running = 0;
         }
     }
 }
