@@ -4077,6 +4077,12 @@ read_headers:
                     print_msg(MSG_INFO, "      calibration_ill  %d\n", block_hdr.raw_info.calibration_illuminant1);
                 }
             
+                /* every piece of a split recording has a RAWI. Go on with the average if nothing changed */
+                int same_format = lv_rec_footer.xRes == block_hdr.xRes && lv_rec_footer.yRes == block_hdr.yRes
+                    && lv_rec_footer.raw_info.width == block_hdr.raw_info.width
+                    && lv_rec_footer.raw_info.height == block_hdr.raw_info.height
+                    && lv_rec_footer.raw_info.bits_per_pixel == block_hdr.raw_info.bits_per_pixel;
+
                 /* cache these bits when we convert to legacy or resample bit depth */
                 strncpy((char*)lv_rec_footer.magic, "RAWM", 4);
                 lv_rec_footer.xRes = block_hdr.xRes;
@@ -4086,11 +4092,12 @@ read_headers:
                 int frame_size = MAX(bit_depth, block_hdr.raw_info.bits_per_pixel) * block_hdr.raw_info.height * block_hdr.raw_info.width / 8;
                 
                 /* resolution change, old data will be thrown away */
-                if(frame_arith_buffer)
+                if(frame_arith_buffer && !same_format)
                 {
                     print_msg(MSG_INFO, "Got a new RAWI, throwing away average buffers etc.\n");
                     free(frame_arith_buffer);
                     frame_arith_buffer = NULL;
+                    average_samples = 0;
                 }
                 
                 if(prev_frame_buffer)
@@ -4100,7 +4107,10 @@ read_headers:
                     prev_frame_buffer = NULL;
                 }
                 
-                frame_arith_buffer = malloc(frame_size * sizeof(uint32_t));
+                if(!frame_arith_buffer)
+                {
+                    frame_arith_buffer = calloc(frame_size, sizeof(uint32_t));
+                }
                 if(!frame_arith_buffer)
                 {
                     print_msg(MSG_ERROR, "Failed to allocate %d byte for frame_arith_buffer\n", frame_size * sizeof(uint32_t));
@@ -4114,7 +4124,6 @@ read_headers:
                     goto abort;
                 }
                 
-                memset(frame_arith_buffer, 0x00, frame_size * sizeof(uint32_t));
                 memset(prev_frame_buffer, 0x00, frame_size);
 
                 /* always output RAWI blocks, its not just metadata, but important frame format data */
