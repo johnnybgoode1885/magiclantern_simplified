@@ -688,7 +688,7 @@ void volume_down()
     else
     #endif
     if (mgain_db > 0)
-        set_config_var_ptr(&mgain, mgain + 1);
+        set_config_var_ptr(&mgain, mgain - 1);
     volume_display();
 }
 #endif
