@@ -2373,6 +2373,30 @@ static unsigned int FAST raw_rec_vsync_cbr(unsigned int unused)
     return 0;
 }
 
+static int32_t mlv_rec_get_chunk_filename(char* base_name, char* filename, int32_t chunk, uint32_t writer);
+
+/* is any file that this recording creates at its start already there? */
+static int mlv_rec_name_in_use(char *base_name)
+{
+    char filename[MAX_PATH];
+    uint32_t size;
+
+    for(int32_t chunk = 0; chunk < MAX_PRECREATE_FILES; chunk++)
+    {
+        /* with card spanning, both cards get files */
+        for(uint32_t writer = 0; writer < (card_spanning ? 2 : 1); writer++)
+        {
+            mlv_rec_get_chunk_filename(base_name, filename, chunk, writer);
+            if(FIO_GetFileSize(filename, &size) == 0 && size != 0)
+            {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* returns NULL if every name is taken */
 static char *get_next_raw_movie_file_name()
 {
     static char filename[48];
@@ -2410,18 +2434,13 @@ static char *get_next_raw_movie_file_name()
         trace_write(raw_rec_trace_ctx, "Base filename: '%s'", filename);
 
         /* already existing file? */
-        uint32_t size;
-        if(FIO_GetFileSize( filename, &size ) != 0)
+        if(!mlv_rec_name_in_use(filename))
         {
-            break;
-        }
-        if(size == 0)
-        {
-            break;
+            return filename;
         }
     }
 
-    return filename;
+    return NULL;
 }
 
 static int32_t mlv_rec_get_chunk_filename(char* base_name, char* filename, int32_t chunk, uint32_t writer)
