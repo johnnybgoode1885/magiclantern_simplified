@@ -603,6 +603,14 @@ static void delete_config( void * priv, int delta )
         {
             continue; // is a directory
         }
+
+        /* only settings files: other files here select the modules to load,
+         * the config preset and the startup behavior, and can't be undone */
+        int len = strlen(file.name);
+        if (len < 4 || strcasecmp(file.name + len - 4, ".CFG") != 0)
+        {
+            continue;
+        }
         
         char fn[0x80];
         snprintf(fn, sizeof(fn), "%s%s", path, file.name);
@@ -998,6 +1006,12 @@ void config_save()
     char config_file[0x80];
     snprintf(config_file, sizeof(config_file), "%smagic.cfg", get_config_dir());
     config_save_file(config_file);
+    if (config_deleted)
+    {
+        /* undo: this file was deleted too */
+        extern int menu_flags_save_dirty;
+        menu_flags_save_dirty = 1;
+    }
     config_menu_save_flags();
     #ifdef CONFIG_MODULES
     module_save_configs();
