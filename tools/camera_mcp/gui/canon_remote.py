@@ -8,7 +8,7 @@ SET, EVENTS, CAPACITY, COMPLETE, PART = 0x9110, 0x9116, 0x911A, 0x9117, 0x9107
 RELEASE_ON, RELEASE_OFF = 0x9128, 0x9129
 AE_MODE, DESTINATION = 0xD105, 0xD11C
 TO_PC = 4
-CHANGED, CHOICES, ADDED, TRANSFER, TRANSFER64 = 0xC189, 0xC18A, 0xC181, 0xC186, 0xC1A9
+CHANGED, CHOICES, TRANSFER, TRANSFER64 = 0xC189, 0xC18A, 0xC186, 0xC1A9
 HALF, FULL, NO_AF = 1, 2, 1
 PROGRAMS = {"P": 0, "Tv": 1, "Av": 2, "M": 3, "B": 4}
 CHUNK = 65536
@@ -28,12 +28,11 @@ def records(data):
         at += size
 
 
-def file_of(kind, body):
+def file_of(body):
     """(handle, size, name) of a finished picture."""
-    size = 0x14 if kind == ADDED else 0x0C
     # Bodies differ in where the name starts, so look for it by its shape.
-    name = re.search(rb"[A-Za-z0-9_]{8}\.[A-Za-z0-9]{3}", body[size + 4:])
-    return u32(body, 0), u32(body, size), name.group().decode() if name else ""
+    name = re.search(rb"[A-Za-z0-9_]{8}\.[A-Za-z0-9]{3}", body[0x10:])
+    return u32(body, 0), u32(body, 0x0C), name.group().decode() if name else ""
 
 
 def suffix(start):
@@ -65,8 +64,8 @@ class CanonRemote:
                 elif kind == CHOICES and len(body) >= 12:
                     count = min(u32(body, 8), (len(body) - 12) // 4)
                     self.choices[u32(body, 0)] = [u32(body, 12 + 4 * i) for i in range(count)]
-                elif kind in (ADDED, TRANSFER, TRANSFER64):
-                    self.files.append(file_of(kind, body))
+                elif kind in (TRANSFER, TRANSFER64):     # C181 is a file on the card, nobody waits for it
+                    self.files.append(file_of(body))
             if not got:
                 return
 
@@ -98,15 +97,20 @@ class CanonRemote:
         finally:
             self.command(RELEASE_OFF, HALF)
 
-    def shoot_to_pc(self, folder, timeout=40):
-        """One picture, straight to the PC. The save setting is put back in every case."""
+    def shoot_to_pc(self, folder, photo_job, timeout=40):
+        """One picture, straight to the PC. The save setting is put back in every case.
+
+        The camera keeps a picture job open until the PC has taken every file of it, and says it is
+        recording images for as long. So files left from an earlier picture are fetched as well, and
+        photo_job(), Canon's job state, must be 0 before and after."""
         self.poll()
         before = self.values.get(DESTINATION)
         if before is None:
             raise RuntimeError("The camera does not report where it saves pictures")
-        self.files.clear()
+        saved = self.collect(folder)
+        self.wait_closed(photo_job)
         self.seen.clear()
-        saved = []
+        new = []
         try:
             if before != TO_PC:
                 self.put(DESTINATION, TO_PC)
@@ -114,29 +118,49 @@ class CanonRemote:
             self.press()
             end = time.monotonic() + timeout
             quiet = None
-            while time.monotonic() < end and (quiet is None or time.monotonic() < quiet):
+            while time.monotonic() < end and (quiet is None or time.monotonic() < quiet or photo_job()):
                 self.poll()
-                while self.files:
-                    saved.append(self.fetch(*self.files.pop(0), Path(folder)))
+                if self.files:
+                    new += self.collect(folder)
                     quiet = time.monotonic() + 1.5      # RAW + JPEG arrive as two files
-                time.sleep(.05)
+                time.sleep(.1)
+            self.wait_closed(photo_job)
         finally:
             if before != TO_PC:
                 self.put(DESTINATION, before)
-        if not saved:
+        if not new:
             raise RuntimeError("No picture arrived. Check the camera. Events: " + " ".join(f"{k:04x}" for k in sorted(self.seen)))
+        return saved + new
+
+    def collect(self, folder):
+        """Fetch every waiting file. One that fails stays in the list for the next try."""
+        saved = []
+        while self.files:
+            saved.append(self.fetch(*self.files[0], Path(folder)))
+            self.files.pop(0)
         return saved
+
+    def wait_closed(self, photo_job, timeout=10):
+        end = time.monotonic() + timeout
+        while photo_job():
+            if time.monotonic() > end:
+                raise RuntimeError("The camera still waits for a picture. Switch it off and on")
+            time.sleep(.2)
 
     def fetch(self, handle, size, name, folder):
         first = self.command(PART, handle, 0, min(CHUNK, size), reply=True)
         target = new_file(folder, name or time.strftime("photo-%Y%m%d-%H%M%S") + suffix(first))
-        with target.open("xb") as f:
-            f.write(first)
-            while f.tell() < size:
-                part = self.command(PART, handle, f.tell(), min(CHUNK, size - f.tell()), reply=True)
-                if not part:
-                    raise RuntimeError(f"{target.name} is incomplete")
-                f.write(part)
+        try:
+            with target.open("xb") as f:
+                f.write(first)
+                while f.tell() < size:
+                    part = self.command(PART, handle, f.tell(), min(CHUNK, size - f.tell()), reply=True)
+                    if not part:
+                        raise RuntimeError(f"{target.name} is incomplete")
+                    f.write(part)
+        except Exception:
+            target.unlink(missing_ok=True)
+            raise
         self.command(COMPLETE, handle)
         return str(target)
 

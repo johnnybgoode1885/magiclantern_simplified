@@ -108,6 +108,8 @@ int mcp_svc_device(const char *name, const jobject *args, mcp_out *r, mcp_err *e
         mcp_put_i32(r, sample);
         mcp_puts(r, ",\"battery_bars\":");
         if (plat_battery_bars(&bars) == 0) mcp_put_i32(r, bars); else mcp_puts(r, "null");
+        mcp_puts(r, ",\"battery_max\":4,\"photo_job\":");
+        mcp_put_i32(r, plat_photo_job());
         mcp_puts(r, ",\"display\":");
         {
             int disp = plat_display_observed();

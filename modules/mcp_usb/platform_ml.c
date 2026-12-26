@@ -223,7 +223,16 @@ void plat_state(char *conn, char *mode, char *lvst, char *activity, char *power,
 
 int plat_is_recording(void) { return RECORDING; }
 int plat_lv_on(void) { return lv; }
-int plat_battery_bars(int *bars) { *bars = battery_level_bars; return 0; }
+/* The property is a code, not a level. Canon turns it into its battery picture at FE451800:
+ * 2 full (70 % and up), 4 from 50 %, 1 from 20 %, 0 and 5 low, 3 and 6 empty. */
+int plat_battery_bars(int *bars)
+{
+    static const char level[] = {1, 2, 4, 0, 3, 1, 0};
+    if ((unsigned)battery_level_bars >= sizeof(level)) return -1;
+    *bars = level[battery_level_bars];
+    return 0;
+}
+int plat_photo_job(void) { return (int)lens_info.job_state; }
 int plat_battery_percent(int *pct) { (void)pct; return -1; }
 int plat_efic_temp(int *raw) { *raw = efic_temp; return 0; }
 int plat_efic_temp_c(int *celsius)

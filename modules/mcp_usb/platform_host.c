@@ -226,6 +226,51 @@ void plat_state(char *conn, char *mode, char *lv, char *activity, char *power, i
 int plat_is_recording(void) { return fake_recording; }
 int plat_lv_on(void) { return fake_lv; }
 int plat_battery_bars(int *bars) { *bars = 3; return 0; }
+int plat_photo_job(void) { return 0; }
+
+/* A pretend menu: MENU opens it, the dials change tab and row, a tap picks a row. */
+static struct mcp_ui_state fake_ui = {0, 0, 1, 0, 1};
+static int fake_row;
+void plat_ui_state(struct mcp_ui_state *s) { *s = fake_ui; }
+const char *plat_ui_refused(void) { return fake_recording ? "the camera is recording" : 0; }
+int plat_ui_recent(void) { return 0; }
+int plat_ui_button(int press, int release)
+{
+    (void)release;
+    if (press == 0x06) {
+        fake_ui.menu = !fake_ui.menu;
+        fake_ui.gui_mode = fake_ui.menu ? 2 : 0;
+    }
+    if (!fake_ui.menu) return 0;
+    if (press == 0x03 || press == 0x32) fake_ui.tab = fake_ui.tab % 28 + 1;
+    if (press == 0x02 || press == 0x33) fake_ui.tab = (fake_ui.tab + 26) % 28 + 1;
+    if (press == 0x01 || press == 0x36) fake_row = (fake_row + 1) % 6;
+    if (press == 0x00 || press == 0x2F) fake_row = (fake_row + 5) % 6;
+    return 0;
+}
+int plat_ui_tap(int x, int y)
+{
+    (void)x;
+    if (fake_ui.menu && y >= 120 && y < 432) fake_row = (y - 120) / 52;
+    return 0;
+}
+int plat_ui_screen(uint32_t *out, int cap, uint32_t *hash)
+{
+    int n = 0;
+    uint32_t h = 2166136261u;
+    for (int y = 0; y < MCP_UI_H; y++)
+        for (int x = 0; x < MCP_UI_W; ) {
+            int run = MCP_UI_W - x > 256 ? 256 : MCP_UI_W - x;
+            uint32_t p = !fake_ui.menu ? 0 : y >= 120 && (y - 120) / 52 == fake_row ? 0x20A0F0 : 0x202020u + (uint32_t)fake_ui.tab;
+            uint32_t word = p | (uint32_t)(run - 1) << 24;
+            if (out && n < cap) out[n] = word;
+            n++;
+            x += run;
+            h = (h ^ word) * 16777619u;
+        }
+    if (hash) *hash = h;
+    return n;
+}
 int plat_battery_percent(int *pct) { *pct = 80; return 0; }
 int plat_efic_temp(int *raw) { *raw = 42; return 0; }
 int plat_efic_temp_c(int *celsius)

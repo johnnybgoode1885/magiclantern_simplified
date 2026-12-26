@@ -24,6 +24,14 @@ from .usb_setup import MENUS, UsbSetup
 from .widgets import STYLE, button, combo, label, make_monitor, row
 
 
+def battery(state):
+    """Canon's battery picture, 0 to 4. A module without battery_max sends Canon's code instead of the level."""
+    bars = state.get("battery_bars")
+    if "battery_max" not in state:
+        bars = {2: 4, 4: 3, 1: 2, 0: 1, 5: 1, 3: 0, 6: 0}.get(bars)
+    return "Battery unknown" if bars is None else f"Battery {bars} of 4"
+
+
 class MainWindow(QMainWindow, Panels):
     def __init__(self, backend="rawusb", profile="read-only", device=None, path=None, software=False):
         super().__init__()
@@ -452,7 +460,7 @@ class MainWindow(QMainWindow, Panels):
             info = [state["mode"].upper(), "Movie" if state["movie_mode"] else "Photo",
                     "LV on" if state["live_view"] else "LV off", f'{state["focal_mm"]} mm',
                     f'ISO {state["iso"]}', f'ƒ/{state["aperture"]/10:g}', f'{state["kelvin"]} K']
-        self.info.setText("    ·    ".join(info + [f'Battery {state.get("battery_bars","?")} bars']))
+        self.info.setText("    ·    ".join(info + [battery(state)]))
 
     def fit_lens(self, limits):
         """Offer only the apertures of the attached lens."""
@@ -494,7 +502,7 @@ class MainWindow(QMainWindow, Panels):
             if kind == "pc":
                 if s.paced("camera_state")["activity"] != "idle":
                     raise RuntimeError("Stop recording and close the camera menus first")
-                return remote.shoot_to_pc(folder)
+                return remote.shoot_to_pc(folder, lambda: s.paced("camera_state")["photo_job"])
             path = s.paced("photo_capture", destination="card", autofocus=False)["file"]
             paths = [path]
             if both:

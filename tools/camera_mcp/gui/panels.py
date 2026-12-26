@@ -112,11 +112,11 @@ class Panels:
                       tip="Hold the shutter button halfway for half a second. No picture is taken.", tool="focus_halfpress"))
         p.heading("Photos")
         self.setting(p, "Image", "image_quality", ["raw", "raw+large-fine"], "RAW, or RAW with a large JPEG")
-        self.save_to = combo({"CF card": "cf", "SD card": "sd", "CF card + PC": "cf+pc", "SD card + PC": "sd+pc",
-                              **({} if fake else {"PC only": "pc"})})
+        # "PC only" is off: on 2026-12-26 it left the camera's photo job open until a power cycle.
+        self.save_to = combo({"CF card": "cf", "SD card": "sd", "CF card + PC": "cf+pc", "SD card + PC": "sd+pc"})
         self.fields["file_destination"] = self.save_to
         p.field("Save to", self.save_to, self.choose_destination,
-                "Where Take photo saves. PC folders are chosen below the picture. PC only writes nothing to a card.",
+                "Where Take photo saves. PC folders are chosen below the picture.",
                 "canon_settings_set")
         self.setting(p, "Drive", "drive", EXTRA["drive"], "Single, continuous, silent or self-timer")
         count = spin(2, 9, 3)

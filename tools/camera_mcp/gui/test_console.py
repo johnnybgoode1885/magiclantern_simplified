@@ -16,7 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QSettings
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QPushButton
-from . import canon_remote, formats, metrics, ml_menu
+from . import canon_remote, formats, main_window, metrics, ml_menu
 from .main_window import MainWindow
 from .preview import uyvy_to_qimage
 from .recorder import Take, stream, RawUsbSession, SharedPTP, RESERVE
@@ -39,7 +39,10 @@ class CanonBody:
         self.props = {canon_remote.DESTINATION: 2, canon_remote.AE_MODE: 1}
         self.events = [self.event(canon_remote.CHANGED, *p) for p in self.props.items()] + [
             self.event(canon_remote.CHOICES, canon_remote.AE_MODE, 3, 2, 1, 2)]
-        self.done, self.silent, self.pressed = [], False, []
+        self.done, self.silent, self.pressed, self.open, self.broken = [], False, [], [], 0
+
+    def job(self):
+        return 0x20 if self.open else 0
 
     @staticmethod
     def event(kind, *words, tail=b""):
@@ -61,13 +64,21 @@ class CanonBody:
             self.pressed.clear()
         elif code == canon_remote.RELEASE_OFF and not self.silent:
             assert self.props[canon_remote.DESTINATION] == canon_remote.TO_PC
-            self.events.append(self.event(canon_remote.TRANSFER, 77, 0, 0, len(self.picture), 0, tail=b"IMGL9801.CR2\0"))
+            self.shot(77)
         elif code == canon_remote.PART:
             _, at, size = params
+            if at and self.broken:
+                self.broken -= 1
+                return 0x2019, b""
             return 0x2001, self.picture[at:at + size]
         elif code == canon_remote.COMPLETE:
             self.done.append(params[0])
+            self.open.remove(params[0])
         return 0x2001, b""
+
+    def shot(self, handle):
+        self.open.append(handle)
+        self.events.append(self.event(canon_remote.TRANSFER, handle, 0, 0, len(self.picture), 0, tail=b"IMGL9801.CR2\0"))
 
 
 class TestConsole(unittest.TestCase):
@@ -419,7 +430,7 @@ class TestConsole(unittest.TestCase):
         cases = [(b"\0" * 8 + b"IMGL9801.CR2\0", "IMGL9801.CR2"), (b"\0" * 4 + b"IMGL9801.JPG\0", "IMGL9801.JPG"), (b"0\0\0\0", "")]
         for tail, name in cases:
             body = struct.pack("<4I", 77, 0xB103, 0, 1000) + tail
-            self.assertEqual(canon_remote.file_of(canon_remote.TRANSFER, body), (77, 1000, name))
+            self.assertEqual(canon_remote.file_of(body), (77, 1000, name))
         self.assertEqual(canon_remote.suffix(b"II*\0\x10\0\0\0CR\2\0"), ".CR2")
         self.assertEqual(canon_remote.suffix(b"\xff\xd8\xff"), ".JPG")
 
@@ -427,17 +438,40 @@ class TestConsole(unittest.TestCase):
         tx = CanonBody()
         remote = canon_remote.CanonRemote(tx)
         self.assertEqual(remote.programs(), ["Tv", "Av"])
-        files = remote.shoot_to_pc(self.folder, 5)
+        files = remote.shoot_to_pc(self.folder, tx.job, 5)
         self.assertEqual([Path(f).name for f in files], ["IMGL9801.CR2"])
         self.assertEqual(Path(files[0]).read_bytes(), tx.picture)
         self.assertEqual(tx.props[canon_remote.DESTINATION], 2)     # back to the card
         self.assertEqual(tx.done, [77])
         tx.picture = b""
         tx.silent = True
-        self.assertRaisesRegex(RuntimeError, "No picture", remote.shoot_to_pc, self.folder, .3)
+        self.assertRaisesRegex(RuntimeError, "No picture", remote.shoot_to_pc, self.folder, tx.job, .3)
         self.assertEqual(tx.props[canon_remote.DESTINATION], 2)
         remote.put_program("Av")
         self.assertEqual(tx.props[canon_remote.AE_MODE], 2)
+
+    def test_no_picture_job_stays_open(self):
+        tx = CanonBody()
+        remote = canon_remote.CanonRemote(tx)
+        tx.shot(33)                                 # an earlier picture nobody fetched
+        self.assertEqual(len(remote.shoot_to_pc(self.folder, tx.job, 5)), 2)
+        self.assertEqual((tx.done, tx.open), ([33, 77], []))
+        tx.broken = 1                               # the transfer fails half way
+        self.assertRaisesRegex(RuntimeError, "busy", remote.shoot_to_pc, self.folder, tx.job, 5)
+        self.assertEqual((tx.open, len(list(Path(self.folder).iterdir()))), ([77], 2))
+        tx.shot(99)
+        tx.open.remove(99)
+        tx.events.clear()
+        self.assertEqual(remote.collect(self.folder) and tx.open, [])
+        tx.open.append(1)                           # a job this program knows nothing about
+        with patch.object(canon_remote.CanonRemote.wait_closed, "__defaults__", (.3,)):
+            self.assertRaisesRegex(RuntimeError, "off and on", remote.shoot_to_pc, self.folder, tx.job, 5)
+        self.assertEqual(tx.pressed, [])
+
+    def test_battery(self):
+        self.assertEqual([main_window.battery({"battery_bars": n}) for n in (2, 4, 1, 0, 3, 9)],
+                         [f"Battery {n} of 4" for n in (4, 3, 2, 1, 0)] + ["Battery unknown"])
+        self.assertEqual(main_window.battery({"battery_bars": 2, "battery_max": 4}), "Battery 2 of 4")
 
     def camera(self):
         s = Controller("fake", "control")

@@ -446,7 +446,7 @@ static int power_and_idle(mcp_err *err)
         return 0;
     }
     if (plat_battery_bars(&bars) == 0) {
-        if (bars < 2) {
+        if (bars < 3) {
             mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "battery bars are below the update threshold", 0, "not_applied");
             return -1;
         }

@@ -282,6 +282,7 @@ int mcp_svc_sensors(const char *name, const jobject *args, mcp_out *r, mcp_err *
 int mcp_svc_ml_config(const char *name, const jobject *args, mcp_out *r, mcp_err *err);
 int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *err);
 int mcp_svc_power(const char *name, const jobject *args, mcp_out *r, mcp_err *err);
+int mcp_svc_ui(const char *name, const jobject *args, mcp_out *r, mcp_err *err);
 int mcp_svc_diag(const char *name, const jobject *args, mcp_out *r, mcp_err *err);
 
 /* Platform adapter */
@@ -311,7 +312,19 @@ int plat_lv_on(void);
 int plat_lv_geometry(int *w, int *h, int *pitch, char *fmt, int fcap);
 /* Why no Live View frame can be mapped now, or NULL when one should be. */
 const char *plat_lv_unmapped_reason(void);
-int plat_battery_bars(int *bars);
+int plat_battery_bars(int *bars);           /* 0 empty to 4 full */
+/* The camera's screen, buttons and touch (ui_remote.c). */
+#define MCP_UI_W 720
+#define MCP_UI_H 480
+struct mcp_ui_state { int menu, ml, tab, gui_mode, display; };
+void plat_ui_state(struct mcp_ui_state *s);
+const char *plat_ui_refused(void);
+int plat_ui_recent(void);                   /* a remote button in the last seconds */
+int plat_ui_button(int press, int release);
+int plat_ui_tap(int x, int y);
+int plat_ui_screen(uint32_t *out, int cap, uint32_t *hash);
+void mcp_ui_drop_shot(void);
+int plat_photo_job(void);                   /* Canon's open picture job, 0 when none */
 int plat_battery_percent(int *pct);
 int plat_efic_temp(int *raw);
 /* Returns 0 and writes Celsius only when a validated conversion exists. */
