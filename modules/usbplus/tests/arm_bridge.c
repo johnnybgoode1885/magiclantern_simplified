@@ -172,7 +172,7 @@ static unsigned fail_task;
 u32 task_create(const char *name, u32 priority, u32 stack, void (*entry)(void *), void *arg)
 {
     if (!strcmp(name,"raw4k_task")) {
-        CHECK(!worker && priority==0x1c && stack==0x1000 && !arg);
+        CHECK(!worker && priority==0x1c && stack==0x2000 && !arg);
         if (fault==17) return 5;
         worker=entry;
         return 2*(recorder_task+1);
@@ -291,6 +291,7 @@ extern unsigned usb_raw_key(unsigned event);
 extern volatile int usb_painted;
 int module_translate_key(int param, int target) { CHECK(target==1); return param; }
 int ml_shutdown_requested, lv, lv_paused, __recording, __recording_custom, video_mode_resolution, video_mode_fps=25;
+volatile int video_mode_hdr, video_mode_hdr_request = -1;
 int af_mode, metering_mode, drive_mode, battery_level_bars=3, efic_temp=-8, avail_shot=1024;
 int gui_state, lv_movie_select, shooting_mode, shooting_type, pic_quality, shutter_count;
 int shutter_count_plus_lv_actuations;
