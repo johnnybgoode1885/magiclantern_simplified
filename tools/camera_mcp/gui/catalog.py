@@ -21,6 +21,16 @@ for field in ("contrast", "saturation", "color_tone"):
     CHOICES["picture_style_" + field] = {str(i): i for i in range(-4, 5)}
 
 
+def choices(row):
+    """Named values for the dropdown, as {label: wire value}."""
+    if row["source"] == "Canon":
+        return CHOICES.get(row["key"], {})
+    names = row.get("choices") or []
+    if "min" not in row or len(names) != row["max"] - row["min"] + 1 or len(set(names)) != len(names):
+        return {}
+    return {name: row["min"] + i for i, name in enumerate(names)}
+
+
 def catalog(session, source):
     tool = {"Canon": "canon_settings_list", "ML menus": "ml_menu_list",
             "ML config": "ml_settings_list"}[source]
@@ -45,12 +55,12 @@ def catalog(session, source):
 
 def access(session, row, change=None):
     if change is not None and not row.get("writable", True):
-        raise ValueError("This setting is read-only")
+        raise ValueError("Read-only, " + row["why"] if row.get("why") else "This setting is read-only")
     if row["source"] == "ML menus":
         path = dict(menu=row["menu"], entry=row["entry"])
         if change is not None:
             number = int(change)
-            if not row["min"] <= number <= row["max"]:
+            if "min" not in row or not row["min"] <= number <= row["max"]:
                 raise ValueError("Outside the menu range")
             session.invoke("ml_menu_set", **path, value=number)
         result = session.invoke("ml_menu_get", **path)
@@ -123,19 +133,23 @@ class Browser:
         self.choice.setEnabled(False)
         self.choice.clear()
         key = row["key"] if row and row["source"] == "Canon" else ""
-        choices = CHOICES.get(key, {})
-        for title, code in choices.items():
+        named = choices(row) if row else {}
+        for title, code in named.items():
             self.choice.addItem(title, str(code))
         self.choice.setCurrentIndex(-1)
-        self.choice.setVisible(bool(choices))
-        self.editor.setVisible(not choices)
+        self.choice.setVisible(bool(named))
+        self.editor.setVisible(not named)
         self.read.setEnabled(bool(row))
         if not row:
             self.note.setText("No matches" if self.rows else "Load the connected camera’s settings.")
             return
         details = [f"{self.items.count()} setting" + ("s" if self.items.count() != 1 else ""), "Writable" if row.get("writable",True) else "Read-only"]
+        if row.get("why"):
+            details.append(row["why"])
         if "min" in row:
             details.append(f'{row["min"]} to {row["max"]}')
+        elif row.get("value", 0) is None:
+            details.append("No value to read")
         elif "type" in row:
             details.extend([row["type"], row.get("unit"), row["persistence"]])
         else:
