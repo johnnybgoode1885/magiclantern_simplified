@@ -52,6 +52,7 @@ static void halo_update(void) {
     }
     unsigned now=get_ms_clock();
     if(halo_frame && (now-halo_last<75 || (p==halo_frame && now-halo_last<120))) return;
+    unsigned since=now-halo_last;
     halo_last=now;
     halo_frame=p;
     if(!halo) {
@@ -70,6 +71,7 @@ static void halo_update(void) {
     if(level) halo_compute(halo,level);
     else memset(halo->alpha,0,sizeof(halo->alpha));
     int kind=(unsigned)motion_kind<MOTIONS?motion_kind:0;
+    halo->motion.ms=since;
     motion_step(&halo->motion,kind,motion_wear);
     int g=motion_grain(kind,grain<0?0:grain>GRAIN_MAX?GRAIN_MAX:grain,halo->motion.wear);
     if(g!=halo->grain) {grain_bands(halo->up,halo->down,g);halo->grain=g;}

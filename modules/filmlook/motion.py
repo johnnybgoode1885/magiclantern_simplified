@@ -164,13 +164,13 @@ def gate_corners(h, w):
 
 # ---- tape ----------------------------------------------------------------------------------
 
-def tape_plan(n, h, seed, wear):
+def tape_plan(n, h, seed, wear, fps):
     rng = np.random.default_rng([seed, 3])
     bands, k = [], int(rng.exponential(60))
-    while wear >= 3 and k < n:                       # tracking slips now and then
-        length = int(rng.uniform(12, 40))
-        bands.append((k, k+length, rng.uniform(.1, 1)*h, rng.uniform(-9, 9), rng.uniform(.03, .10)*h))
-        k += length+int(rng.exponential(700/wear))
+    while wear >= 3 and k < n:                       # a bar of bad tracking climbs, speed: tape_drift.h
+        length = int(1.2*fps*rng.uniform(4.8, 11.1))
+        bands.append((k, k+length, 1.1*h, -1.2*h/length, rng.uniform(.02, .05)*h))
+        k += length+int(rng.exponential(3000/wear))
     return bands, smooth_walk(n, rng, 20), smooth_walk(n, rng, 8)
 
 
@@ -219,8 +219,7 @@ def vhs(rgb, k, plan, seed, wear):
     snow[switch:] = .25+.1*a
     for start, end, at, speed, size in bands:
         if start <= k < end:
-            fade = np.sin(np.pi*(k-start+.5)/(end-start))
-            near = np.exp(-.5*((row-(at+speed*(k-start))%h)/size)**2)*fade
+            near = np.exp(-.5*((row-(at+speed*(k-start)))/size)**2)
             move += near*(rng.normal(0, 3+3*a, h)+10*a*np.sin(row/5+k))
             snow = np.maximum(snow, near*.85)
     x = rows_moved(x, move)
@@ -292,7 +291,7 @@ def render(path, out, a, cube):
     n = min(total, int(float(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', path], check=True, capture_output=True, text=True).stdout)*fps)+2)
     pitch = None
     if look == 'vhs':
-        plan = tape_plan(n, h, a.seed, a.wear)
+        plan = tape_plan(n, h, a.seed, a.wear, fps)
     else:
         look['wide_now'] = wide
         look['grain'] = look['grain'] if a.grain is None else a.grain

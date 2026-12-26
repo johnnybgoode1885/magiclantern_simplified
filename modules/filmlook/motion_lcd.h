@@ -2,6 +2,7 @@
 /* Moving film and tape faults for the LCD, drawn on the same 2x2 tiles as the grain.
  * They only add black or white over Canon's picture. Moving the picture itself (weave,
  * line jitter, color bleed) needs another path. Strengths follow motion.py by eye. */
+#include "tape_drift.h"
 enum { MOTION_OFF, MOTION_8, MOTION_16, MOTION_35, MOTION_VHS, MOTIONS };
 enum { TW=2*HWIDTH, TH=2*HHEIGHT, WEAR_MAX=10, SCRATCHES=4 };
 /* Tile codes: up to 95 is a faint alpha for grain. 96 to 127 covers more, up to solid. */
@@ -13,7 +14,7 @@ struct motion {
     int8_t mark[TW*TH];
     struct {int left,x,code;} scratch[SCRATCHES];
     int hair_left,hair_x,hair_y,hair_dx,hair_dy;
-    int band_left,band_length,band_y,band_step;
+    int band_left,band_y,band_step,band_deep,patch,ms;                /* ms: since the last picture, set by the caller */
 };
 static unsigned roll(struct motion *m,unsigned n) {      /* 0 to n-1 */
     uint32_t s=m->seed;s^=s<<13;s^=s>>17;s^=s<<5;m->seed=s;
@@ -94,28 +95,32 @@ static void film_marks(struct motion *m) {
         m->seed=keep;
     }
 }
+/* Causes and numbers: tape_drift.h. */
 static void tape_marks(struct motion *m) {
-    int edge=gate_edge(MOTION_VHS,0),wide=TW-2*edge;
-    /* head switching: torn lines at the bottom */
-    for(int y=TH-4;y<TH;y++) for(int n=0;n<6+m->wear;n++) put_streak(m,edge+roll(m,wide),y,4+roll(m,14),solid(30+roll(m,50)));
-    int drops=m->wear*m->wear;                         /* in fiftieths */
-    drops=drops/50+((int)roll(m,50)<drops%50);
-    for(int n=0;n<drops;n++) put_streak(m,edge+roll(m,wide),roll(m,TH),8+roll(m,50),(roll(m,5)?1:-1)*solid(90));
-    /* tracking slips from time to time */
-    if(!m->band_left && m->wear>=3 && one_in(m,350/m->wear)) {
-        m->band_left=m->band_length=8+roll(m,14);
-        m->band_y=roll(m,TH);m->band_step=(int)roll(m,17)-8;
+    enum { BAR=7 };
+    int edge=gate_edge(MOTION_VHS,0),wide=TW-2*edge,ms=m->ms>0 && m->ms<500?m->ms:80;
+    if(roll(m,3)) put_streak(m,edge+roll(m,wide),TH-3,3+roll(m,8),solid(40+roll(m,40)));   /* the heads change over */
+    if(m->patch) m->patch--;
+    else if(m->wear && one_in(m,90000/ms/m->wear)) m->patch=3+roll(m,1000/ms);
+    if(m->wear && one_in(m,(m->patch?1000:25000)/ms/m->wear+1))
+        put_streak(m,edge+roll(m,wide),roll(m,TH),3+roll(m,8),(roll(m,4)?1:-1)*solid(50+roll(m,40)));
+    /* a bar of bad tracking climbs through the picture; band_y in 1/256 line */
+    if(!m->band_left && m->wear>=3 && one_in(m,180000/ms/m->wear)) {
+        m->band_left=1;m->band_y=(TH+BAR)*256;m->band_step=tape_cross(roll(m,21));m->band_deep=180;
     }
     if(m->band_left) {
-        m->band_left--;
-        int half=10+m->wear;
-        for(int d=-half;d<half;d++) {
-            int near=half-(d<0?-d:d),y=m->band_y+d;
-            for(int n=near*10/half;n>0;n--) put_streak(m,edge+roll(m,wide),y,3+roll(m,16),solid(35+roll(m,60)));
+        m->band_deep+=(int)roll(m,121)-60;
+        if(m->band_deep<40) m->band_deep=40;
+        if(m->band_deep>256) m->band_deep=256;
+        for(int d=-BAR;d<BAR;d++) {
+            int lost=(BAR-(d<0?-d:d))*m->band_deep/BAR,x=edge+roll(m,wide);
+            lost=(lost*lost>>8)*(int)roll(m,257)>>8;
+            for(int n=lost*(int)roll(m,257)*(5+m->wear)/(256*70);n>0;n--) {
+                put_streak(m,x,(m->band_y>>8)+d,2+roll(m,7),(roll(m,4)?1:-1)*solid(35+roll(m,55)));x+=3+roll(m,60);
+            }
         }
-        m->band_y+=m->band_step;
-        if(m->band_y<0) m->band_y+=TH;
-        if(m->band_y>=TH) m->band_y-=TH;
+        m->band_y-=TH*256*ms/m->band_step;
+        if(m->band_y<-BAR*256) m->band_left=0;
     }
 }
 /* Marks for the next picture. Lines that had some, or get some, are painted again. */
@@ -123,9 +128,9 @@ static void motion_step(struct motion *m,int kind,int wear) {
     int all=kind!=m->kind;
     if(!m->seed) m->seed=0x1d872b41;
     if(all) {
-        uint32_t seed=m->seed;
+        uint32_t seed=m->seed;int ms=m->ms;
         memset(m,0,sizeof(*m));
-        m->seed=seed;m->kind=kind;
+        m->seed=seed;m->kind=kind;m->ms=ms;
     }
     m->wear=wear<0?0:wear>WEAR_MAX?WEAR_MAX:wear;
     for(int y=0;y<TH;y++) {
