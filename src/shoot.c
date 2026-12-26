@@ -2996,6 +2996,9 @@ bulb_take_pic(int duration)
     msleep(200);
     
     ml_taking_pic = 0;
+#else
+    /* nothing was taken */
+    canceled = 1;
 #endif
 
     ReleaseRecursiveLock(shoot_task_rlock);

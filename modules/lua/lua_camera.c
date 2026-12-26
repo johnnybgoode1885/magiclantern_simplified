@@ -380,7 +380,8 @@ static int luaCB_camera_burst(lua_State * L)
 static int luaCB_camera_bulb(lua_State * L)
 {
     LUA_PARAM_NUMBER(duration, 1);
-    bulb_take_pic(duration * 1000);
+    if (bulb_take_pic(duration * 1000))
+        return luaL_error(L, "Bulb exposure canceled or not supported.");
     return 0;
 }
 
