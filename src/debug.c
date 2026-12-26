@@ -1656,7 +1656,13 @@ static int tmp_file_index = 0;
 static void* tmp_buffer = 0;
 static void* tmp_buffer_ptr = 0;
 static int tmp_files_skipped = 0;       /* files that will be lost after formatting */
+static char (*tmp_skipped_names)[50] = 0;
+static void* tmp_check_buf = 0;         /* reserved before formatting */
+#define TMP_CHECK_SIZE (32 * 1024)
+#define TMP_MAX_SKIPPED 50
 #define TMP_MAX_BUF_SIZE 15000000
+
+static void TmpMem_Done();
 
 static int TmpMem_Init()
 {
@@ -1691,6 +1697,14 @@ static int TmpMem_Init()
         return 0;
     }
 
+    tmp_check_buf = fio_malloc(TMP_CHECK_SIZE);
+    tmp_skipped_names = malloc(TMP_MAX_SKIPPED * sizeof(tmp_skipped_names[0]));
+    if (!tmp_check_buf || !tmp_skipped_names)
+    {
+        TmpMem_Done();
+        return 0;
+    }
+
     retries = 0;
     tmp_buffer_ptr = tmp_buffer;
 
@@ -1701,6 +1715,10 @@ static void TmpMem_Done()
 {
     free(tmp_files); tmp_files = 0;
     fio_free(tmp_buffer); tmp_buffer = 0;
+    if (tmp_check_buf) fio_free(tmp_check_buf);
+    tmp_check_buf = 0;
+    if (tmp_skipped_names) free(tmp_skipped_names);
+    tmp_skipped_names = 0;
 }
 
 static void TmpMem_UpdateSizeDisplay(int counting)
@@ -1716,13 +1734,13 @@ static void TmpMem_UpdateSizeDisplay(int counting)
     HijackCurrentDialogBox(3, msg);
 }
 
-/* compare a file from the card with a memory buffer */
+/* compare a file from the card with a memory buffer; -1 = could not be opened */
 static int file_matches_buffer(const char* filename, const void* buf, int size)
 {
-    const int chunk = 32 * 1024;
-    int ok = 0;
-    void* tmp = fio_malloc(chunk);
-    FILE* f = tmp ? FIO_OpenFile(filename, O_RDONLY | O_SYNC) : 0;
+    const int chunk = TMP_CHECK_SIZE;
+    int ok = -1;
+    void* tmp = tmp_check_buf;
+    FILE* f = FIO_OpenFile(filename, O_RDONLY | O_SYNC);
     if (f)
     {
         int pos = 0;
@@ -1735,8 +1753,16 @@ static int file_matches_buffer(const char* filename, const void* buf, int size)
         }
         FIO_CloseFile(f);
     }
-    if (tmp) fio_free(tmp);
     return ok;
+}
+
+/* the same file can be found by more than one scan; count it once */
+static int find_skipped(const char* filename)
+{
+    for (int i = 0; i < MIN(tmp_files_skipped, TMP_MAX_SKIPPED); i++)
+        if (strncmp(tmp_skipped_names[i], filename, sizeof(tmp_skipped_names[0]) - 1) == 0)
+            return i;
+    return -1;
 }
 
 static void TmpMem_AddFile(char* filename)
@@ -1754,11 +1780,24 @@ static void TmpMem_AddFile(char* filename)
 
     if (tmp_file_index >= 200 ||
         strlen(filename) >= sizeof(tmp_files[0].name) ||
-        filesize < 0 || filesize + 10 >= (int)TMP_MAX_BUF_SIZE - (tmp_buffer_ptr - tmp_buffer) ||
+        filesize < 0 || filesize >= (int)TMP_MAX_BUF_SIZE - (tmp_buffer_ptr - tmp_buffer) - 10 ||
         read_file(filename, tmp_buffer_ptr, filesize) != (size_t)filesize)
     {
-        tmp_files_skipped++;
+        if (find_skipped(filename) < 0)
+        {
+            if (tmp_files_skipped < TMP_MAX_SKIPPED)
+                snprintf(tmp_skipped_names[tmp_files_skipped], sizeof(tmp_skipped_names[0]), "%s", filename);
+            tmp_files_skipped++;
+        }
         return;
+    }
+
+    /* it worked this time */
+    int skipped = find_skipped(filename);
+    if (skipped >= 0 && tmp_files_skipped <= TMP_MAX_SKIPPED)
+    {
+        tmp_files_skipped--;
+        memcpy(tmp_skipped_names[skipped], tmp_skipped_names[tmp_files_skipped], sizeof(tmp_skipped_names[0]));
     }
 
     snprintf(tmp_files[tmp_file_index].name, 50, "%s", filename);
@@ -1876,6 +1915,7 @@ static void CopyMLFilesBack_AfterFormat()
     char msg[100];
     int aux = 0;
     int failed = 0;
+    int can_boot = 1;
     for (i = 0; i < tmp_file_index; i++)
     {
         if(should_run_polling_action(500, &aux))
@@ -1883,23 +1923,31 @@ static void CopyMLFilesBack_AfterFormat()
             snprintf(msg, sizeof(msg), "Restoring %s...", tmp_files[i].name);
             HijackCurrentDialogBox(FORMAT_STR_LOC, msg);
         }
-        save_mem_to_file(tmp_files[i].buf, tmp_files[i].size, tmp_files[i].name);
+        int match = 0;
         int sig = compute_signature(tmp_files[i].buf, tmp_files[i].size/4);
-        if (sig != tmp_files[i].sig ||
-            !file_matches_buffer(tmp_files[i].name, tmp_files[i].buf, tmp_files[i].size))
+        for (int k = 0; k < 3 && match != 1 && sig == tmp_files[i].sig; k++)
+        {
+            if (k) msleep(200);
+            /* if it was written but could not be opened, only check it again */
+            if (match == 0) save_mem_to_file(tmp_files[i].buf, tmp_files[i].size, tmp_files[i].name);
+            match = file_matches_buffer(tmp_files[i].name, tmp_files[i].buf, tmp_files[i].size);
+        }
+        if (match != 1)
         {
             failed++;
             snprintf(msg, sizeof(msg), "Could not restore %s :(", tmp_files[i].name);
             HijackCurrentDialogBox(FORMAT_STR_LOC, msg);
             msleep(2000);
-            FIO_RemoveFile(tmp_files[i].name);
-            if (i <= 1) return;
-            //else: if it copies AUTOEXEC.BIN and fonts, ignore the error, it's safe to run
+            /* only delete what is known to be wrong */
+            if (match == 0) FIO_RemoveFile(tmp_files[i].name);
+            /* AUTOEXEC.BIN and the first font file: not safe to run without them.
+             * Go on with the other files, but do not make the card bootable. */
+            if (i <= 1) can_boot = 0;
         }
     }
 
     /* make sure we don't enable bootflag when there is no autoexec.bin (anymore) */
-    if(check_autoexec())
+    if(can_boot && check_autoexec())
     {
         HijackCurrentDialogBox(FORMAT_STR_LOC, "Writing bootflags...");
         
