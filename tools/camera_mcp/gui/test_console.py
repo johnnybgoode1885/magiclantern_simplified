@@ -39,7 +39,7 @@ class CanonBody:
         self.props = {canon_remote.DESTINATION: 2, canon_remote.AE_MODE: 1}
         self.events = [self.event(canon_remote.CHANGED, *p) for p in self.props.items()] + [
             self.event(canon_remote.CHOICES, canon_remote.AE_MODE, 3, 2, 1, 2)]
-        self.done, self.silent = [], False
+        self.done, self.silent, self.pressed = [], False, []
 
     @staticmethod
     def event(kind, *words, tail=b""):
@@ -54,6 +54,11 @@ class CanonBody:
         elif code == canon_remote.EVENTS:
             data, self.events = b"".join(self.events) + struct.pack("<II", 8, 0), []
             return 0x2001, data
+        elif code == canon_remote.RELEASE_ON:
+            self.pressed.append(tuple(params))
+        elif code == canon_remote.RELEASE_OFF and params == [canon_remote.HALF]:
+            assert self.pressed == [(1, 1), (2, 1)]
+            self.pressed.clear()
         elif code == canon_remote.RELEASE_OFF and not self.silent:
             assert self.props[canon_remote.DESTINATION] == canon_remote.TO_PC
             self.events.append(self.event(canon_remote.TRANSFER, 77, 0, 0, len(self.picture), 0, tail=b"IMG_1.CR2\0"))

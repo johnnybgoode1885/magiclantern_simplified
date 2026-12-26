@@ -7,7 +7,8 @@ SET, EVENTS, CAPACITY, COMPLETE, PART = 0x9110, 0x9116, 0x911A, 0x9117, 0x9107
 RELEASE_ON, RELEASE_OFF = 0x9128, 0x9129
 AE_MODE, DESTINATION = 0xD105, 0xD11C
 TO_PC = 4
-CHANGED, CHOICES, ADDED, TRANSFER = 0xC189, 0xC18A, 0xC181, 0xC186
+CHANGED, CHOICES, ADDED, TRANSFER, TRANSFER64 = 0xC189, 0xC18A, 0xC181, 0xC186, 0xC1A9
+HALF, FULL, NO_AF = 1, 2, 1
 PROGRAMS = {"P": 0, "Tv": 1, "Av": 2, "M": 3, "B": 4}
 CHUNK = 65536
 
@@ -35,7 +36,7 @@ def file_of(kind, body):
 class CanonRemote:
     def __init__(self, transport):
         self.tx = transport
-        self.values, self.choices, self.files = {}, {}, []
+        self.values, self.choices, self.files, self.seen = {}, {}, [], set()
 
     def command(self, code, *params, data=None, reply=False):
         with self.tx.wire:
@@ -51,12 +52,13 @@ class CanonRemote:
             got = 0
             for kind, body in records(self.command(EVENTS, reply=True)):
                 got += 1
+                self.seen.add(kind)
                 if kind == CHANGED and len(body) >= 8:
                     self.values[u32(body, 0)] = u32(body, 4)
                 elif kind == CHOICES and len(body) >= 12:
                     count = min(u32(body, 8), (len(body) - 12) // 4)
                     self.choices[u32(body, 0)] = [u32(body, 12 + 4 * i) for i in range(count)]
-                elif kind in (ADDED, TRANSFER):
+                elif kind in (ADDED, TRANSFER, TRANSFER64):
                     self.files.append(file_of(kind, body))
             if not got:
                 return
@@ -79,6 +81,16 @@ class CanonRemote:
     def put_program(self, name):
         self.put(AE_MODE, PROGRAMS[name])
 
+    def press(self):
+        """Half press, full press, let go. Without autofocus, so a lens that finds no focus still shoots."""
+        self.command(RELEASE_ON, HALF, NO_AF)
+        try:
+            time.sleep(.2)
+            self.command(RELEASE_ON, FULL, NO_AF)
+            self.command(RELEASE_OFF, FULL)
+        finally:
+            self.command(RELEASE_OFF, HALF)
+
     def shoot_to_pc(self, folder, timeout=40):
         """One picture, straight to the PC. The save setting is put back in every case."""
         self.poll()
@@ -86,13 +98,13 @@ class CanonRemote:
         if before is None:
             raise RuntimeError("The camera does not report where it saves pictures")
         self.files.clear()
+        self.seen.clear()
         saved = []
         try:
             if before != TO_PC:
                 self.put(DESTINATION, TO_PC)
             self.command(CAPACITY, 0x0FFFFFFF, 0x1000, 1)
-            self.command(RELEASE_ON, 3, 0)
-            self.command(RELEASE_OFF, 3)
+            self.press()
             end = time.monotonic() + timeout
             quiet = None
             while time.monotonic() < end and (quiet is None or time.monotonic() < quiet):
@@ -105,7 +117,7 @@ class CanonRemote:
             if before != TO_PC:
                 self.put(DESTINATION, before)
         if not saved:
-            raise RuntimeError("No picture arrived. Check the camera")
+            raise RuntimeError("No picture arrived. Check the camera. Events: " + " ".join(f"{k:04x}" for k in sorted(self.seen)))
         return saved
 
     def fetch(self, handle, size, name, folder):
