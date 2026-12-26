@@ -1969,6 +1969,11 @@ int main (int argc, char *argv[])
                 print_msg(MSG_INFO, "   - WARNING: the averaged frame is always written uncompressed\n");
                 compress_output = 0;
             }
+            if(bit_depth > 15 && compress_output)
+            {
+                print_msg(MSG_ERROR, "16 bpp frames cannot be compressed. Use -b 14 or leave out -c.\n");
+                return ERR_PARAM;
+            }
             if(bit_depth || bit_zap || delta_encode_mode)
             {
                 /* these change pixel values, so compressed input has to be decompressed */
@@ -3732,6 +3737,12 @@ read_headers:
                             int lj92_width = video_xRes * 2;
                             int lj92_height = video_yRes / 2;
                             int lj92_bitdepth = current_depth;
+
+                            if(lj92_bitdepth > 15)
+                            {
+                                print_msg(MSG_ERROR, "16 bpp frames cannot be compressed. Use -b 14 or leave out -c.\n");
+                                goto abort;
+                            }
 
                             if(video_yRes & 1)
                             {
