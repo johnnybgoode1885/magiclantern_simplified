@@ -684,6 +684,12 @@ static volatile int lv_focus_error = 0;
 // skipping the check helps but for e.g. focus stacking is still buggy
 // and takes 1 behind and 1 before all others afterwards are before at the same
 // position no matter what's set in menu
+PROP_HANDLER( PROP_LV_ACTION )
+{
+    /* Live View closed: nothing is waiting in the focus queue any more */
+    if (buf[0]) lv_focus_requests = 0;
+}
+
 PROP_HANDLER( PROP_LV_FOCUS_DONE )
 {
     /* turn off the LED we enabled in lens_focus */
@@ -866,7 +872,13 @@ lens_focus(
                 if (lv_focus_requests >= 2)
                 {
                     /* no confirmation; do not report the remaining steps as done */
-                    lv_focus_requests = 0;
+                    lv_focus_error = 1;
+                    break;
+                }
+
+                if (!lens_focus_ready())
+                {
+                    /* e.g. Live View was closed during the wait */
                     lv_focus_error = 1;
                     break;
                 }
