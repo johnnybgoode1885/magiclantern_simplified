@@ -61,7 +61,7 @@ static CONFIG_INT("movie.long", long_movies, 0);
 static CONFIG_INT("movie.long.file", file_length, 0);
 static const uint32_t file_minutes[] = { 29, 10, 1 };
 
-static volatile uint32_t length_ms, file_ms, asked_ms, files;
+static volatile uint32_t length_ms, file_ms, asked_ms, files, canon_files;
 static uint64_t last_size, canon_limit;
 static volatile int asked;
 
@@ -94,6 +94,8 @@ static int next_file(uint32_t rec, uint32_t ms)
         files++;
         if (asked == 1 || asked == 2)
             set64(rec + SIZE_LIMIT, canon_limit);
+        else
+            canon_files++;              /* not asked for: this one is Canon's */
         asked = WORD(WRITER + WRITER_NEXT) ? 3 : 0;
     }
     last_size = size;
@@ -127,7 +129,7 @@ static void report(uint32_t arg, uint32_t ms, uint32_t notice)
     uint32_t rec = WORD(RECORDER_PTR);
     if (ms < length_ms || !length_ms)   /* a new recording */
     {
-        file_ms = asked = files = stop_ms = 0;
+        file_ms = asked = files = canon_files = stop_ms = 0;
         last_size = 0;
     }
     length_ms = ms;
@@ -145,11 +147,11 @@ static void report(uint32_t arg, uint32_t ms, uint32_t notice)
     CALL_CANON(arg, ms, notice);
 }
 
-/* Canon takes two files or more for a movie over 4 GB and says so (FE404210). Not true here:
- * the new files were asked for. The count is used for nothing but that message. */
+/* Canon takes two files or more for a movie over 4 GB and says so (FE404210). Not true when
+ * all the new files were asked for. If Canon started one at 4 GB, the message stays. The count is used for nothing but that message. */
 static void ended(uint32_t arg, uint32_t movies, uint32_t count)
 {
-    if (files && count > 1)
+    if (files && !canon_files && count > 1)
         count = 1;
     CALL_ENDED(arg, movies, count);
 }

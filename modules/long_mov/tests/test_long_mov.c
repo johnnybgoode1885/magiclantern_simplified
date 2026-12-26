@@ -74,7 +74,8 @@ static uint32_t record(uint32_t end, uint64_t card)
     told_files = 99;
     if (ENDSLOT == OURS_END) ended(7, REC + 0x88, rolls + 1);
     else { CHECK(ENDSLOT == CANON_ENDED && !long_movies); CALL_ENDED(7, REC + 0x88, rolls + 1); }
-    CHECK(told_files == (long_movies ? 1 : rolls + 1));     /* no 4 GB message */
+    /* no 4 GB message, except when Canon started the new files itself */
+    CHECK(told_files == (long_movies && card == EXFAT ? 1 : rolls + 1));
     __recording = 0;
     return stop;
 }
