@@ -63,13 +63,13 @@ class CameraMenu:
             if self.state()["menu"] == "none":
                 break
             self.key("menu")
-            self.wait(.35)
+            self.wait(.3)
         else:
             raise RuntimeError("The camera’s menu does not close. Check the camera’s screen.")
         self.key("menu")
         if not self.until(lambda s: s["menu"] == "canon", 2):
             raise RuntimeError("The camera did not open its menu. It may be off or busy.")
-        self.wait(.4)
+        self.wait(.25)
 
     def turn(self, key, before):
         """One page on. Returns the state after it."""
@@ -82,7 +82,7 @@ class CameraMenu:
         place = MENUS["groups"].index(group)
         for key in ("dial_right", "dial_left"):
             self.tap(36 + 72 * place, 22)
-            self.wait(.5)
+            self.wait(.3)
             state = self.state()
             for _ in range(STEPS):
                 if there(state):
@@ -95,7 +95,7 @@ class CameraMenu:
         self.open()
         if not self.page(page["group"], lambda s: s["tab"] == page["tab"]):
             raise RuntimeError(f'The camera does not show {page["title"]} now. It belongs to {page["mode"]} mode.')
-        self.wait(.2)
+        self.wait(.1)
         self.tap(200, 138 + 52 * row)
 
     def magic(self, chain):
@@ -130,7 +130,7 @@ class CameraMenu:
                 number, names = 0, []
             for _ in range(number):
                 self.key("dial_right")
-                self.wait(.4)
+                self.wait(.3)
             self.row([plain(n) for n in names], (menu, entry), menu, self.state(menu))
 
     def row(self, names, step, menu, state):
@@ -144,8 +144,8 @@ class CameraMenu:
             self.key("wheel_down" if down > 0 else "wheel_up", abs(down))
             self.wait(.15)
             self.key("info")
-            self.wait(.35)
+            self.wait(.25)
             state = self.state(menu)
             self.key("info")
-            self.wait(.35)
+            self.wait(.25)
         raise RuntimeError(f"{step[1]} is not on this page now. Pick it on the camera’s screen.")

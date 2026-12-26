@@ -37,13 +37,24 @@ class UsbSetup:
     def wait(self, seconds):
         time.sleep(seconds * self.settle)
 
+    def until(self, test, seconds):
+        """Go on as soon as the camera reports the change. seconds is the most to wait."""
+        end = time.monotonic() + seconds
+        while not test() and time.monotonic() < end:
+            time.sleep(.05)
+
+    def liveview(self, on):
+        self.invoke("liveview_enable" if on else "liveview_disable")
+        self.until(lambda: self.inspect()["liveview"] == ("on" if on else "off"), 4)
+        self.wait(.5)       # Canon reports the change a little before it has finished
+
     def canon(self, key):
         return str(self.invoke("canon_settings_get", keys=[key])["values"][0]["value"])
 
     def put_canon(self, key, value):
         if self.canon(key) != str(value):
             self.invoke("canon_settings_set", key=key, value=value)
-            self.wait(1)
+            self.until(lambda: self.canon(key) == str(value), 2)
             if self.canon(key) != str(value):
                 raise RuntimeError(f"{key} did not change, check the camera")
 
@@ -54,14 +65,13 @@ class UsbSetup:
     def put_mode(self, mode):
         if self.invoke("camera_mode_get")["mode"] != mode:
             self.invoke("camera_mode_set", mode=mode)
-            self.wait(2)
+            self.until(lambda: self.invoke("camera_mode_get")["mode"] == mode, 4)
 
     def photo(self):
         """Canon takes a new movie format safely only with Live View closed."""
         self.put_mode("photo")
         if self.inspect()["liveview"] == "on":
-            self.invoke("liveview_disable")
-            self.wait(2)
+            self.liveview(False)
 
     def prepare(self, iso):
         """iso is a raw code. None keeps a fixed ISO and refuses auto."""
@@ -86,7 +96,7 @@ class UsbSetup:
                 self.put_menu(*item)
             self.put_mode("video")
             if self.inspect()["liveview"] != "on":
-                self.invoke("liveview_enable")
+                self.liveview(True)
             # The recorder may restart Live View once by itself.
             self.wait(6)
             if iso is not None:
@@ -112,8 +122,7 @@ class UsbSetup:
             self.put_canon("movie_format", b["format"])
         self.put_mode(b["mode"])
         if self.inspect()["liveview"] != b["liveview"]:
-            self.invoke("liveview_enable" if b["liveview"] == "on" else "liveview_disable")
-            self.wait(2)
+            self.liveview(b["liveview"] == "on")
         self.put_canon("iso", b["iso"])
         state = self.full_state()
         wrong = [e for m, e, v in b["menus"] if self.invoke("ml_menu_get", menu=m, entry=e)["value"] != v]

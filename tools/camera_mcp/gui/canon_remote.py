@@ -99,12 +99,13 @@ class CanonRemote:
         finally:
             self.command(RELEASE_OFF, HALF)
 
-    def shoot_to_pc(self, folder, photo_job, timeout=40):
+    def shoot_to_pc(self, folder, photo_job, timeout=40, expected=None):
         """One picture, straight to the PC. The save setting is put back in every case.
 
         The camera keeps a picture job open until the PC has taken every file of it, and says it is
         recording images for as long. So files left from an earlier picture are fetched as well, and
-        photo_job(), Canon's job state, must be 0 before and after."""
+        photo_job(), Canon's job state, must be 0 before and after. expected is the number of files of
+        one picture. Without it the panel waits 1.5 s for another one."""
         self.poll()
         before = self.values.get(DESTINATION)
         if before is None:
@@ -120,12 +121,14 @@ class CanonRemote:
             self.press()
             end = time.monotonic() + timeout
             quiet = None
-            while time.monotonic() < end and (quiet is None or time.monotonic() < quiet or photo_job()):
+            while time.monotonic() < end and len(new) != expected and (
+                    quiet is None or time.monotonic() < quiet or photo_job()):
                 self.poll()
                 if self.files:
                     new += self.collect(folder)
-                    quiet = time.monotonic() + 1.5      # RAW + JPEG arrive as two files
-                time.sleep(.1)
+                    quiet = time.monotonic() + 1.5
+                else:
+                    time.sleep(.03)
             self.wait_closed(photo_job)
         finally:
             if before != TO_PC:
@@ -155,7 +158,7 @@ class CanonRemote:
         while photo_job():
             if time.monotonic() > end:
                 raise RuntimeError("The camera still waits for a picture. Switch it off and on")
-            time.sleep(.2)
+            time.sleep(.05)
 
     def fetch(self, handle, size, name, folder):
         start = time.monotonic()

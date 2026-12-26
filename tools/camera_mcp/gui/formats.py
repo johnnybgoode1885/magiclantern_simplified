@@ -78,8 +78,7 @@ def apply(session, key):
         finally:
             u.put_mode(state["mode"])
             if u.inspect()["liveview"] != state["liveview"]:
-                u.invoke("liveview_enable" if state["liveview"] == "on" else "liveview_disable")
-                u.wait(3)
+                u.liveview(state["liveview"] == "on")
     done = []
     for menu, entry, value in menus:
         row = u.invoke("ml_menu_get", menu=menu, entry=entry)

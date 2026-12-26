@@ -118,6 +118,14 @@ int plat_ui_tap(int x, int y)
     return 0;
 }
 
+/* Uncached memory gives eight words at a time as fast as one. */
+static void ui_copy(uint32_t *to, const uint32_t *from, int words)
+{
+    for (; words > 0; words -= 8)
+        asm volatile("ldmia %0!, {r3-r6, r8-r10, r12}\n stmia %1!, {r3-r6, r8-r10, r12}\n"
+                     : "+r"(from), "+r"(to) : : "r3", "r4", "r5", "r6", "r8", "r9", "r10", "r12", "memory");
+}
+
 /* Runs of equal pixels, one word each: blue, green, red, length - 1. Never more than one word a pixel.
  * With out == 0 this only measures and hashes. Returns the words needed, or -1. */
 int plat_ui_screen(uint32_t *out, int cap, uint32_t *hash)
@@ -137,7 +145,7 @@ int plat_ui_screen(uint32_t *out, int cap, uint32_t *hash)
     }
     pixels = (const uint32_t *)UNCACHEABLE(surface->bitmap_data) + SCREEN_Y * 960 + SCREEN_X;
     for (int y = 0; y < MCP_UI_H; y++) {
-        memcpy(row, pixels + y * 960, sizeof(row));
+        ui_copy(row, pixels + y * 960, MCP_UI_W);
         for (int x = 0; x < MCP_UI_W; ) {
             uint32_t p = row[x], word;
             int run = 1;

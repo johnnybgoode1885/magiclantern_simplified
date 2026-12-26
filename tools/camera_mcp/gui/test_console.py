@@ -601,7 +601,7 @@ class TestConsole(unittest.TestCase):
             tx.ep_in = SimpleNamespace(wMaxPacketSize=1024, bEndpointAddress=0x81, read=lambda n, timeout, end=end: end)
             tx._rx = answer
             self.assertEqual(tx._command(7, [], expect_in=True, bulk=bulk)[0], 0x2001)
-        self.assertEqual(len(looks), 2)     # the first part, and the plain command
+        self.assertEqual(len(looks), 1)
         tx.dev = SimpleNamespace(clear_halt=lambda address: None)
         tx._rx = struct.pack("<IHHI", 12 + size, 2, 7, 5)
         self.assertRaisesRegex(RuntimeError, "length invalid", tx._command, 7, [], expect_in=True)

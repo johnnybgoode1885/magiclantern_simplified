@@ -430,7 +430,7 @@ class UsbTransport:
 
     def _command(self, opcode: int, params: list[int], data_out: bytes | None = None, expect_in: bool = False, tid: int | None = None,
                  bulk: int = 0) -> tuple[int, bytes]:
-        """bulk is the size of a data part. Looking for events costs 20 ms, so parts do it twice a second at most."""
+        """bulk is the size of a data part. Looking for events costs 20 ms, so it happens twice a second at most."""
         if self.broken:
             raise RuntimeError("session is broken")
         if tid is None:
@@ -442,7 +442,7 @@ class UsbTransport:
                 self._write(self._container(2, opcode, tid, data_out))
             data = b""
             if expect_in:
-                if not bulk or time.monotonic() - getattr(self, "_drained", 0) > .5:
+                if time.monotonic() - getattr(self, "_drained", 0) > .5:
                     self._drain_events()
                     self._drained = time.monotonic()
                 hdr = self._read(12)

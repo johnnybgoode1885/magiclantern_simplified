@@ -530,6 +530,7 @@ class MainWindow(QMainWindow, Panels):
             return
         self.pause()
         s, remote, both = self.session, self.remote, "+" in (self.fields["image_quality"].currentText())
+        number = {"raw": 1, "raw+large-fine": 2}.get(self.fields["image_quality"].currentData())
         def work():
             if kind == "pc":
                 state = s.paced("camera_state")
@@ -538,7 +539,8 @@ class MainWindow(QMainWindow, Panels):
                 if state["activity"] != "idle":
                     raise RuntimeError("Stop recording and close the camera menus first")
                 remote.took.clear()
-                files = remote.shoot_to_pc(folder, lambda: s.paced("camera_state")["photo_job"])
+                files = remote.shoot_to_pc(folder, lambda: s.paced("camera_state")["photo_job"],
+                                           expected=number)
                 size, seconds = (sum(x) for x in zip(*remote.took))
                 return files + [f"{size / 1e6:.1f} MB in {seconds:.1f} s"]
             path = s.paced("photo_capture", destination="card", autofocus=False)["file"]

@@ -3,6 +3,7 @@
 /* The camera's screen, buttons and touch, so that Canon's and ML's own menu code changes a setting. */
 
 static uint32_t ui_shot_id;
+static int ui_shot_words = 20000;       /* size of the last picture */
 
 static const struct { const char *name; int press, release; } keys[] = {
     {"menu", 0x06, -1}, {"set", 0x04, 0x05}, {"info", 0x07, -1}, {"play", 0x0B, -1}, {"q", 0x1D, -1},
@@ -114,14 +115,34 @@ int mcp_svc_ui(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         mcp_handle *h;
         have[0] = 0;
         if (json_get_str(args, "have", have, sizeof(have), 0, err) < 0) return -1;
-        words = plat_ui_screen(0, 0, &hash);
-        if (words <= 0) {
-            mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "the camera's screen cannot be read now", 1, "not_applied");
-            return -1;
+        /* One pass is enough while the picture is about as complex as the last one. */
+        mcp_ui_drop_shot();
+        h = 0;
+        for (words = ui_shot_words + ui_shot_words / 4 + 4096;; words = got + got / 4 + 1024) {
+            if (words > MCP_UI_W * MCP_UI_H) words = MCP_UI_W * MCP_UI_H;
+            h = mcp_handle_alloc(4);
+            if (!h) {
+                mcp_err_set(err, "QUOTA_EXCEEDED", "no free handles", 1, "not_applied");
+                return -1;
+            }
+            if (mcp_handle_ensure_blob(h, (uint32_t)words * 4) < 0) {
+                mcp_handle_release(h);
+                mcp_err_set(err, "QUOTA_EXCEEDED", "no memory for the screen picture", 1, "not_applied");
+                return -1;
+            }
+            got = plat_ui_screen((uint32_t *)mcp_handle_bytes(h), words, &hash);
+            if (got > 0 && got <= words) break;
+            mcp_handle_release(h);
+            if (got <= 0) {
+                mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "the camera's screen cannot be read now", 1, "not_applied");
+                return -1;
+            }
         }
+        ui_shot_words = got;
         for (i = 0; i < 8; i++) hex[i] = "0123456789abcdef"[hash >> (28 - 4 * i) & 15];
         hex[8] = 0;
         if (strcmp(have, hex) == 0) {
+            mcp_handle_release(h);
             mcp_write_ok_prefix(r);
             mcp_puts(r, "{\"unchanged\":true,\"hash\":");
             mcp_put_json_str(r, hex);
@@ -131,26 +152,6 @@ int mcp_svc_ui(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
             mcp_write_ok_suffix(r);
             return 0;
         }
-        mcp_ui_drop_shot();
-        h = mcp_handle_alloc(4);
-        if (!h) {
-            mcp_err_set(err, "QUOTA_EXCEEDED", "no free handles", 1, "not_applied");
-            return -1;
-        }
-        words += words / 4 + 1024;              /* the screen may change between the two passes */
-        if (words > MCP_UI_W * MCP_UI_H) words = MCP_UI_W * MCP_UI_H;
-        if (mcp_handle_ensure_blob(h, (uint32_t)words * 4) < 0) {
-            mcp_handle_release(h);
-            mcp_err_set(err, "QUOTA_EXCEEDED", "no memory for the screen picture", 1, "not_applied");
-            return -1;
-        }
-        got = plat_ui_screen((uint32_t *)mcp_handle_bytes(h), words, &hash);
-        if (got <= 0 || got > words) {
-            mcp_handle_release(h);
-            mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "the screen changed while it was read", 1, "not_applied");
-            return -1;
-        }
-        for (i = 0; i < 8; i++) hex[i] = "0123456789abcdef"[hash >> (28 - 4 * i) & 15];
         h->size = h->received = (uint32_t)got * 4;
         ui_shot_id = h->id;
         mcp_write_ok_prefix(r);
