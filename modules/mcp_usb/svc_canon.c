@@ -341,7 +341,7 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
         if (changes && changes->type == JV_ARR) {
             char prev_key[17][BATCH_KEY];
             char prev_val[17][BATCH_VAL];
-            int prev_n = 0, pos = 0;
+            int prev_n = 0, pos = 0, mode_saved = 0;
             char key[BATCH_KEY], value[BATCH_VAL], observed[BATCH_VAL];
             while (batch_next(changes->raw, changes->rawlen, &pos, key, value, err) > 0) {
                 if (!first) mcp_putc(&oc, ',');
@@ -364,15 +364,16 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
                     int pushed = 0;
                     int src;
                     /* Setting Kelvin also selects the Kelvin mode. Restored last, after Kelvin. */
-                    if (prev_n < 16 && strcmp(key, "wb_kelvin") == 0) {
+                    if (!mode_saved && prev_n < 16 && strcmp(key, "wb_kelvin") == 0) {
                         if (plat_setting_get("wb_mode", prev_val[prev_n], BATCH_VAL) == 0) {
                             strncpy(prev_key[prev_n], "wb_mode", BATCH_KEY - 1);
                             prev_key[prev_n][BATCH_KEY - 1] = 0;
                             prev_n++;
                             pushed = 1;
+                            mode_saved = 1;
                         } else rollback_ok = 0;
                     }
-                    if (prev_n < 16 + pushed) {
+                    if (prev_n < 16 + mode_saved) {
                         pushed++;
                         strncpy(prev_key[prev_n], key, BATCH_KEY - 1);
                         prev_key[prev_n][BATCH_KEY - 1] = 0;
@@ -391,6 +392,7 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
                         /* A refused or busy write left this key unchanged. */
                         if (src == -1 || src == MCP_SETTING_BUSY) {
                             prev_n -= pushed;
+                            if (pushed == 2) mode_saved = 0;
                             if (src == -1) refused = 1;
                         } else touched = 1;
                         mcp_puts(&oc, src == MCP_SETTING_UNKNOWN ? ",\"status\":\"unknown\"}" :
