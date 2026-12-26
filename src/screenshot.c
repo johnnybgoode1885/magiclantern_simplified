@@ -127,10 +127,10 @@ static int save_bmp_file(FILE *fp, uint8_t *rgb, uint32_t width, uint32_t height
         }
     }
 
-    FIO_WriteFile(fp, buf_start, file_size);
+    int written = FIO_WriteFile(fp, buf_start, file_size);
 
-    free(buf);
-    return 0;
+    free(buf_start);
+    return written == (int)file_size ? 0 : -1;
 }
 
 #ifdef CONFIG_DIGIC_45
@@ -283,8 +283,14 @@ int take_screenshot( char* filename, uint32_t mode )
     }
     
     /* 8-bit RGB BMP */
-    save_bmp_file(f, rgb, 720, 480);
+    int save_err = save_bmp_file(f, rgb, 720, 480);
     FIO_CloseFile(f);
+    if (save_err)
+    {
+        FIO_RemoveFile(path);
+        NotifyBox(3000, "Could not save %s", path);
+        goto err;
+    }
     free(rgb);
     return 1;
 
@@ -434,8 +440,14 @@ int take_screenshot( char* filename, uint32_t mode )
     }
 
     /* 8-bit RGB BMP */
-    save_bmp_file(f, rgb, 720, 480);
+    int save_err = save_bmp_file(f, rgb, 720, 480);
     FIO_CloseFile(f);
+    if (save_err)
+    {
+        FIO_RemoveFile(path);
+        NotifyBox(3000, "Could not save %s", path);
+        goto err;
+    }
     free(rgb);
     return 1;
 
