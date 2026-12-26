@@ -1413,8 +1413,14 @@ static FILE **mlv_play_load_chunks(char *base_filename, uint32_t *entries)
         FILE **more_files = realloc(files, (*entries + 1) * sizeof(FILE*));
         if (!more_files)
         {
-            /* play what is open */
-            break;
+            /* a saved index may refer to all pieces, so do not play a part */
+            for (uint32_t i = 0; i < *entries; i++)
+            {
+                FIO_CloseFile(files[i]);
+            }
+            free(files);
+            *entries = 0;
+            return NULL;
         }
         files = more_files;
         
@@ -1887,6 +1893,13 @@ static void mlv_play_mlv(char *filename, FILE **chunk_files, uint32_t chunk_coun
         int64_t position = xrefs[block_xref_pos].frameOffset;
         
         /* select file and seek to the right position */
+        if(in_file_num >= chunk_count)
+        {
+            bmp_printf(FONT_MED, 30, 190, "Index does not match the files");
+            beep();
+            msleep(1000);
+            break;
+        }
         FILE *in_file = chunk_files[in_file_num];
         
         /* use the common header structure to get file size */
