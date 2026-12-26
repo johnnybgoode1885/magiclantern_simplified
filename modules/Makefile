@@ -49,6 +49,7 @@ ML_MODULES = \
     lua \
     bench \
     rawusb \
+    cardfmt \
     usbstor \
     usbmode \
     mfconf \
