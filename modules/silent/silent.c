@@ -798,7 +798,7 @@ static void FAST silent_pic_raw_slitscan_vsync()
             }
             else
             {
-                int offset = raw_info.pitch * (raw_info.height - sp_slitscan_line); // should start offset and bottom of frame
+                int offset = raw_info.pitch * (raw_info.height - 1 - sp_slitscan_line); // start at the bottom of the frame
                 memcpy(CACHEABLE(buf + offset), CACHEABLE(raw_info.buffer + offset), raw_info.pitch);
                 sp_slitscan_line++;
                 sp_num_frames = 1;
