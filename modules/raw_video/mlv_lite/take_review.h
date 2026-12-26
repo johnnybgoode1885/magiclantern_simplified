@@ -31,7 +31,7 @@ static inline void review_sample(struct review_strip *s, unsigned f,
         for (unsigned x=0;x<RV_W;x++)
         {
             unsigned g=v->x/8+(2*x+1)*(v->width/8)/(2*RV_W);
-            s->tiles[i][y][x]=review_ink(meter_pair(p+7*g,14)>>16,2048);
+            s->tiles[i][y][x]=review_ink(meter_pair(p+7*g,14)&16383,2048)      /* green comes first */;
         }
     }
     s->count=f/5+1;

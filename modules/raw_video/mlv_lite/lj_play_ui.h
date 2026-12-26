@@ -58,7 +58,7 @@ static int play_row(void *ctx,unsigned y,const uint16_t *row,unsigned w,unsigned
     if (a!=b)
         for (unsigned x=0;x<PLAY_W;x++)
         {
-            unsigned col=(x*w/PLAY_W)|1;
+            unsigned col=(x*w/PLAY_W&~1u)+!!play_bggr;     /* green: G B on even rows, B G in old clips */
             unsigned value=row[col]<<(14-depth);
             play_image[a*PLAY_W+x]=review_ink(value,2048);
         }
