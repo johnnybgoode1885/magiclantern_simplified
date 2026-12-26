@@ -29,7 +29,7 @@ def module_objects():
             folder = MODULES / 'dev_tools/edmac_5d4'
         elif not folder.is_dir():
             folder = MODULES / 'raw_video' / name
-        sources = list((folder / 'build').rglob('*.d'))
+        sources = list((folder / ('build_5d4' if name == 'mlv_lite' else 'build')).rglob('*.d'))
         if not sources:
             sys.exit(f'No analyzed objects found for {name}')
         yield from (source.with_suffix('.o') for source in sources)
