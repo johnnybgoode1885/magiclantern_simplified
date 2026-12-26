@@ -3,9 +3,6 @@
 extern volatile int video_mode_fps_x1000 __attribute__((weak));
 extern int fps_get_current_x1000(void);
 
-static int angle_index=2,light_index;
-static const unsigned target_angles[]={3600,2700,1800,1728,1440,900,450};
-
 static unsigned planned_fps(void)
 {
     if (&video_mode_fps_x1000==0) return 0;
@@ -13,10 +10,45 @@ static unsigned planned_fps(void)
     return is_movie_mode() && fps>=1000 && fps<=120000 ? fps : 0;
 }
 
+#include "angle_control.h"
+
+static MENU_SELECT_FUNC(angle_toggle)
+{
+    angle_toggle_lock();
+}
+
+static MENU_UPDATE_FUNC(angle_lock_status)
+{
+    if (!angle_enabled)
+    {
+        MENU_SET_VALUE("%s", angle_fault ? "Off: check Tv" : "Off");
+        if (!angle_normal() || !movie_min_den(planned_fps()))
+            MENU_SET_RINFO("Movie M only");
+        return;
+    }
+    unsigned fps = planned_fps();
+    struct angle_plan p = angle_lock_plan(fps, angle_target(), values_shutter);
+    MENU_SET_VALUE("On");
+    if (!angle_normal() || !p.tv) MENU_SET_RINFO("Paused");
+    else if (RECORDING) MENU_SET_RINFO("REC hold");
+    else if (!angle_read_tv()) MENU_SET_RINFO("Waiting for Tv");
+    else if (angle_read_tv() == p.tv) MENU_SET_RINFO("Matched");
+    else MENU_SET_RINFO("Close menu");
+}
+
+static MENU_UPDATE_FUNC(angle_current_status)
+{
+    unsigned fps = planned_fps(), tv = angle_read_tv();
+    if (!fps || !tv) { MENU_SET_VALUE("--"); return; }
+    unsigned den = values_shutter[tv-15];
+    unsigned a = (3600*fps + den*500)/(den*1000);
+    MENU_SET_VALUE("1/%u  %u.%u deg", den, a/10, a%10);
+}
+
 static struct angle_plan movie_plan(void)
 {
     unsigned hz=light_index==1 ? 50 : light_index==2 ? 60 : 0;
-    return angle_for(planned_fps(),target_angles[angle_index],hz,values_shutter);
+    return angle_for(planned_fps(),angle_target(),hz,values_shutter);
 }
 
 static MENU_UPDATE_FUNC(plan_fps_status)
@@ -35,7 +67,7 @@ static MENU_UPDATE_FUNC(plan_shutter_status)
     if (!planned_fps()) { MENU_SET_VALUE("--"); return; }
     if (!p.tv) { MENU_SET_VALUE("No match"); return; }
     MENU_SET_VALUE("1/%u  %u.%u deg",p.den,p.angle10/10,p.angle10%10);
-    int diff=(int)p.angle10-(int)target_angles[angle_index];
+    int diff=(int)p.angle10-(int)angle_target();
     if (diff)
     {
         unsigned mag=diff<0 ? -diff : diff;
@@ -74,16 +106,22 @@ static MENU_UPDATE_FUNC(angle_iso_status)
 
 static struct menu_entry angle_menu[]={{
     .name="Shutter planner", .icon_type=IT_ALWAYS_ON,
-    .help="Q for Canon movie shutter estimates. Set values manually.",
+    .help="Q to plan shutter speed or lock the angle in Movie M.",
     .children=(struct menu_entry[]){
         { .name="Movie rate", .update=plan_fps_status, .icon_type=IT_ALWAYS_ON,
           .help="Canon mode rate drives the plan. LV may run differently.",
           .help2="Does not account for RAW frame skipping or playback FPS." },
         { .name="Target angle", .priv=&angle_index, .max=6,
           .choices=CHOICES("360","270","180","172.8","144","90","45") },
+        { .name="Angle lock", .select=angle_toggle, .update=angle_lock_status,
+          .help="SET in Movie M. Close menu to set Tv and follow FPS.",
+          .help2="Third stops. Paused in REC. OFF leaves the last Tv." },
+        { .name="Current Tv", .update=angle_current_status, .icon_type=IT_ALWAYS_ON,
+          .help="Angle estimated from Canon Tv and selected movie FPS.",
+          .help2="Use 1/3 stops. Lock uses nearest speed, not Lighting." },
         { .name="Lighting", .priv=&light_index, .max=2,
           .choices=CHOICES("Any","50 Hz","60 Hz"),
-          .help="Prefer whole 100 or 120 Hz cycles. Check lights on set.",
+          .help="Planner only. Check 100 or 120 Hz cycles on set.",
           .help2="Assumes twice mains frequency. LED dimmers may differ." },
         { .name="Suggested Tv", .update=plan_shutter_status, .icon_type=IT_ALWAYS_ON,
           .help="Nearest angle using nominal third-stop shutter labels.",
