@@ -3721,7 +3721,14 @@ read_headers:
                             int lj92_components = 1;
                             int lj92_width = video_xRes * 2;
                             int lj92_height = video_yRes / 2;
-                            int lj92_bitdepth = old_depth;
+                            int lj92_bitdepth = current_depth;
+
+                            if(video_yRes & 1)
+                            {
+                                /* joining rows in pairs would drop the last one */
+                                lj92_width = video_xRes;
+                                lj92_height = video_yRes;
+                            }
                             
                             if(verbose)
                             {
