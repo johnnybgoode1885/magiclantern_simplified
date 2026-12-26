@@ -461,8 +461,13 @@ fn runSigmaStack(allocator: std.mem.Allocator, args: [][:0]u8) !u8 {
     var total_in: u64 = 0;
     var total_kept: u64 = 0;
     var per_pixel_in: u64 = 0;
+    var most_samples: usize = 0;
+    for (samples.items) |*s| most_samples = @max(most_samples, s.items.len);
+    const kept_mask = try allocator.alloc(bool, most_samples);
+    defer allocator.free(kept_mask);
+
     for (samples.items, 0..) |*s, idx| {
-        const result = sigmaClipMean(s.items, sigma, iters);
+        const result = sigmaClipMean(s.items, sigma, iters, kept_mask);
         out_pixels[idx] = result.mean_u16;
         total_in += s.items.len;
         total_kept += result.kept;
@@ -502,7 +507,8 @@ fn runSigmaStack(allocator: std.mem.Allocator, args: [][:0]u8) !u8 {
 
 const SigmaClipResult = struct { mean_u16: u16, kept: u64 };
 
-fn sigmaClipMean(samples: []const u16, sigma: f64, iters: u32) SigmaClipResult {
+/// kept_mask is work space, at least as long as samples.
+fn sigmaClipMean(samples: []const u16, sigma: f64, iters: u32, kept_mask: []bool) SigmaClipResult {
     if (samples.len == 0) return .{ .mean_u16 = 0, .kept = 0 };
 
     // Initial mean.
@@ -510,15 +516,7 @@ fn sigmaClipMean(samples: []const u16, sigma: f64, iters: u32) SigmaClipResult {
     for (samples) |p| sum += @as(f64, @floatFromInt(p));
     var mean: f64 = sum / @as(f64, @floatFromInt(samples.len));
 
-    // Track which samples survive via a bool mask on the stack-allocated
-    // path (heap on overflow). For our typical N (a handful per pixel
-    // for stacks, hundreds for long sequences) a small fixed-size mask
-    // on stack is fine via a fixed buffer.
-    var kept_mask: [4096]bool = undefined;
-    if (samples.len > kept_mask.len) {
-        // Degenerate fallback: just return naive mean.
-        return .{ .mean_u16 = clampToPixel(mean), .kept = samples.len };
-    }
+    // Track which samples survive.
     for (kept_mask[0..samples.len]) |*k| k.* = true;
     var kept_count: usize = samples.len;
 
@@ -582,7 +580,8 @@ fn clampToPixel(m: f64) u16 {
 test "sigmaClipMean rejects single outlier with tight sigma" {
     // Cluster of 5 samples near 1000, plus one massive outlier.
     const samples = [_]u16{ 1000, 1002, 998, 1001, 999, 9000 };
-    const r = sigmaClipMean(&samples, 2.0, 3);
+    var mask: [8]bool = undefined;
+    const r = sigmaClipMean(&samples, 2.0, 3, &mask);
     // After clipping, outlier should be gone; mean should be ~1000.
     try std.testing.expect(r.kept == 5);
     try std.testing.expect(r.mean_u16 >= 998 and r.mean_u16 <= 1002);
@@ -590,13 +589,15 @@ test "sigmaClipMean rejects single outlier with tight sigma" {
 
 test "sigmaClipMean keeps all samples when within sigma" {
     const samples = [_]u16{ 100, 102, 98, 101, 99 };
-    const r = sigmaClipMean(&samples, 3.0, 2);
+    var mask: [8]bool = undefined;
+    const r = sigmaClipMean(&samples, 3.0, 2, &mask);
     try std.testing.expectEqual(@as(u64, 5), r.kept);
 }
 
 test "sigmaClipMean handles empty input" {
     const samples = [_]u16{};
-    const r = sigmaClipMean(&samples, 3.0, 2);
+    var mask: [8]bool = undefined;
+    const r = sigmaClipMean(&samples, 3.0, 2, &mask);
     try std.testing.expectEqual(@as(u16, 0), r.mean_u16);
     try std.testing.expectEqual(@as(u64, 0), r.kept);
 }
