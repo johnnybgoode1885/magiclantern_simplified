@@ -55,6 +55,7 @@ static struct card_info *get_shooting_card(void) { return &card; }
 static const char *get_dcim_dir(void) { return "B:/DCIM/100EOS5D"; }
 static int get_config_var(const char *k) {
     if (!strcmp(k, "raw.video.enabled")) return raw_on;
+    if (!strcmp(k, "raw4k2c.enabled")) return 0; /* two-card module not loaded */
     assert(!strcmp(k, "raw.5d4.card"));
     return raw_card;
 }
@@ -159,6 +160,9 @@ int main(void) {
     /* A long save: stopped, still saving, no further press. */
     fresh(); assert(!plat_video_start()); drain = 12000;
     assert(plat_video_stop() < 0 && plat_video_saving() && presses == 2);
+    int before = now;
+    assert(plat_video_stop() < 0 && now == before && presses == 2); /* answers at once */
+    msleep(12000);
     assert(!plat_video_stop() && presses == 2 && !running);
     snprintf(want, sizeof(want), "%s", files[nfiles - 1] + 2);
     clip_is(want);
@@ -172,6 +176,7 @@ int main(void) {
     /* The menu opened while saving does not matter: nothing is pressed. */
     fresh(); assert(!plat_video_start()); drain = 12000;
     assert(plat_video_stop() < 0); menu = 1;
+    assert(plat_video_stop() < 0 && presses == 2); msleep(12000);
     assert(!plat_video_stop() && presses == 2); menu = 0;
 
     /* The switch is on but Canon's recorder ran: use the file counter. */
