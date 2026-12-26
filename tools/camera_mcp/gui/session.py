@@ -64,6 +64,15 @@ class CameraSession:
             self._note(f"connected backend={self.backend} boot={self.hello.get('boot_id')}")
             return dict(self.hello)
 
+    def renew(self) -> None:
+        """Ask for a new lease. The camera ends one after 60 s without an MCP call."""
+        with self._lock:
+            if self.tx is not None and not getattr(self.tx, "broken", False):
+                self.stream_id = None
+                self.hello = self.tx.connect()
+                self.hello_mono = time.monotonic()
+                self._note("lease renewed")
+
     def close(self) -> None:
         with self._lock:
             try:

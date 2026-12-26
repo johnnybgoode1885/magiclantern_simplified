@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QApplication
 from .main_window import MainWindow
 from .preview import uyvy_to_qimage
 from .recorder import Take, stream, RawUsbSession, SharedPTP, RESERVE
+from .session import CameraSession
 from .settings import SHUTTER, APERTURE, ISO
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -245,6 +246,28 @@ class TestConsole(unittest.TestCase):
         from .simulated import MirrorSource
         t = Take(self.folder, usb_only=True)
         self.assertIn("camera ended", t.mirror_take(MirrorSource(t.stop))["warning"])
+
+    def test_usb_only_renews_the_lease(self):
+        # The simulator has no USB endpoints to share.
+        for fails in (False, True):
+            s = CameraSession(backend="fake")
+            s.connect()
+            old = s.hello
+            t = Take(self.folder, usb_only=True)
+            def take(transport):
+                self.assertIs(s.hello, old)
+                if fails:
+                    raise RuntimeError("recorder error")
+                return {}
+            t.mirror_take = take
+            with patch("gui.recorder.SharedPTP"):
+                if fails:
+                    self.assertRaisesRegex(RuntimeError, "recorder error", t.run, s)
+                else:
+                    t.run(s)
+            self.assertIsNot(s.hello, old)
+            self.assertTrue(s.call_tool("camera_state")["ok"])
+            s.close()
 
     def test_usb_only_rejects_fallback(self):
         from .simulated import MirrorSource, fixture as samples

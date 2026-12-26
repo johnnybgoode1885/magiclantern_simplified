@@ -86,7 +86,15 @@ class Take:
             if self.usb_only:
                 # Never change USB service, menu configuration or camera REC.
                 transport = session.ptp if isinstance(session, RawUsbSession) else SharedPTP(session.tx)
-                return self.mirror_take(transport)
+                try:
+                    return self.mirror_take(transport)
+                finally:
+                    # A take makes no MCP calls, so a long one outlives the lease.
+                    if hasattr(session, "renew"):
+                        try:
+                            session.renew()
+                        except Exception as error:
+                            session._note(f"lease not renewed: {error}")
             if not isinstance(session, RawUsbSession):
                 if self.lossless:
                     self.card = session
