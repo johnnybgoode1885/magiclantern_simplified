@@ -662,8 +662,8 @@ hist_build()
             #ifdef FEATURE_VECTORSCOPE
             if (vectorscope_draw)
             {
-                int8_t U = (pixel >>  0) & 0xFF;
-                int8_t V = (pixel >> 16) & 0xFF;
+                int8_t U = UYVY_CHROMA(pixel >>  0);
+                int8_t V = UYVY_CHROMA(pixel >> 16);
                 vectorscope_addpixel(Y, U, V);
             }
             #endif
@@ -1539,11 +1539,10 @@ static inline int peak_blend_alpha(uint32_t* s, int e)
     // e=255 => hot (red)
     
     uint8_t* s8u = (uint8_t*)s;
-    int8_t*  s8s = (int8_t*)s;
 
     int y_cold = *(s8u+1);
-    int u_cold = *(s8s);
-    int v_cold = *(s8s+2);
+    int u_cold = UYVY_CHROMA(*(s8u));
+    int v_cold = UYVY_CHROMA(*(s8u+2));
     
     // red (255,0,0)
     const int y_hot = 76;

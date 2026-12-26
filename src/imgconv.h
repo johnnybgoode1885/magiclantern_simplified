@@ -4,10 +4,13 @@
 
 #ifdef CONFIG_DIGIC_678X
 #define UYVY_PACK(u,y1,v,y2) ((u + 0x80) & 0xFF) | (((y1) & 0xFF) << 8) | (((v + 0x80) & 0xFF) << 16) | (((y2) & 0xFF) << 24)
+/* Neutral is 128. Measured on 5D4: a gray Live View matrix gives U = V = 128. */
+#define UYVY_CHROMA(c) ((int)((c) & 0xFF) - 128)
 #define UYVY_GET_U(uyvy) ((((uyvy)      ) - 0x80) & 0xFF)
 #define UYVY_GET_V(uyvy) ((((uyvy) >> 16) - 0x80) & 0xFF)
 #else
 #define UYVY_PACK(u,y1,v,y2) ((u) & 0xFF) | (((y1) & 0xFF) << 8) | (((v) & 0xFF) << 16) | (((y2) & 0xFF) << 24)
+#define UYVY_CHROMA(c) ((int)(int8_t)(c))
 #define UYVY_GET_U(uyvy) (((uyvy)       ) & 0xFF)
 #define UYVY_GET_V(uyvy) (((uyvy) >>  16) & 0xFF)
 #endif
