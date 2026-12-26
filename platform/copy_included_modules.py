@@ -12,6 +12,11 @@ def main():
     with open(args.included_modules_file, "r") as f:
        module_names = [line.strip() for line in f if not line.startswith("#")]
     
+    # The folder is reused by the next build. Camera Makefiles add their own modules afterwards.
+    for name in os.listdir(args.modules_dst_dir):
+        if name.endswith(".mo"):
+            os.remove(os.path.join(args.modules_dst_dir, name))
+
     for name in module_names:
         module_name = name + ".mo"
         shutil.copy(os.path.join(args.modules_src_dir, module_name),
