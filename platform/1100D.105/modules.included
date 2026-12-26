@@ -1,4 +1,6 @@
 # Module names in this file will be included in the cam magiclantern.zip
+# These need core functions that this camera does not have yet, and one
+# module that cannot link stops all others: mlv_play, mlv_snd, pic_view
 adv_int
 arkanoid
 autoexpo
@@ -9,7 +11,4 @@ ettr
 file_man
 img_name
 lua
-mlv_play
-mlv_snd
-pic_view
 sd_clock

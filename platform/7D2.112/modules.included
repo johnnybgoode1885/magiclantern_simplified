@@ -1,20 +1,14 @@
 # Module names in this file will be included in the cam magiclantern.zip
-adv_int
+# These need core functions that this camera does not have yet, and one
+# module that cannot link stops all others: adv_int, autoexpo, crop_rec, dot_tune, edmac, ettr, mlv_snd, selftest
 arkanoid
-autoexpo
 bench
-crop_rec
 deflick
-dot_tune
 dual_iso
-edmac
-ettr
 file_man
 img_name
 lua
 mlv_lite
 mlv_play
-mlv_snd
 pic_view
-selftest
 silent
