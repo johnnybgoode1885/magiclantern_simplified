@@ -478,13 +478,16 @@ int mcp_host_failpoint;
 int mcp_host_fail_skip;
 #endif
 
-static void stage_unique(const char *native, char prefix, char *out, int cap);
+static int stage_unique(const char *native, char prefix, char *out, int cap);
 
 static int preserve_dest(const char *native, char *bak, int bakcap, char *jpath, int jcap, mcp_err *err)
 {
     jpath[0] = 0;
     mcp_fs_recover();
-    stage_unique(native, 'B', bak, bakcap);
+    if (stage_unique(native, 'B', bak, bakcap) < 0) {
+        mcp_err_set(err, "CONFLICT", "no free name in the staging folder", 0, "not_applied");
+        return -1;
+    }
     if (journal_store(native[0], native, bak, jpath, jcap) < 0) {
         mcp_err_set(err, "IO_ERROR", "replacement journal write failed", 0, "not_applied");
         return -1;
@@ -548,7 +551,8 @@ static void stage_name(const char *native, const char *tag, char *out, int cap)
     }
 }
 
-static void stage_unique(const char *native, char prefix, char *out, int cap)
+/* 0 = found a free name */
+static int stage_unique(const char *native, char prefix, char *out, int cap)
 {
     int tries;
     /* Ids restart with the camera: do not take a name left by an interrupted change. */
@@ -559,8 +563,9 @@ static void stage_unique(const char *native, char prefix, char *out, int cap)
         mcp_putc(&o, prefix);
         mcp_put_u32(&o, mcp_alloc_id());
         stage_name(native, tag, out, cap);
-        if (!plat_fs_exists(out)) return;
+        if (!plat_fs_exists(out)) return 0;
     }
+    return -1;
 }
 
 static int journal_failpoint(int point, const char *tmp, const char *jpath, int moved, mcp_err *err)
@@ -606,10 +611,9 @@ static int staged_replace(const char *native, const uint8_t *buf, uint32_t len, 
             return -1;
         }
         mcp_fs_recover();
-        stage_unique(native, 'T', tmp, sizeof(tmp));
-        stage_unique(native, 'B', bak, sizeof(bak));
-        if (plat_fs_exists(tmp)) {
-            mcp_err_set(err, "CONFLICT", "staging name already exists", 0, "not_applied");
+        if (stage_unique(native, 'T', tmp, sizeof(tmp)) < 0 ||
+            stage_unique(native, 'B', bak, sizeof(bak)) < 0) {
+            mcp_err_set(err, "CONFLICT", "no free name in the staging folder", 0, "not_applied");
             return -1;
         }
     }
@@ -701,7 +705,10 @@ static int staged_replace_file(const char *native, const char *stage, mcp_err *e
         memcpy(dir + 2, "/MCPSTG", 8);
         if (!plat_fs_exists(dir)) plat_fs_mkdir(dir);
         mcp_fs_recover();
-        stage_unique(native, 'B', bak, sizeof(bak));
+        if (stage_unique(native, 'B', bak, sizeof(bak)) < 0) {
+            mcp_err_set(err, "CONFLICT", "no free name in the staging folder", 0, "not_applied");
+            return -1;
+        }
     }
     (void)n;
     {
