@@ -722,14 +722,14 @@ static CONFIG_INT("iso.smooth.spd", smooth_iso_speed, 2);
 void smooth_iso_step()
 {
     static int iso_acc = 0;
-    if (!smooth_iso) 
-    { 
-        fps_expo_iso_step();
-        iso_acc = 0; return; 
+    if (!smooth_iso || !is_movie_mode() || !lv || !lens_info.raw_iso /* no auto iso */)
+    {
+        /* do not leave a correction behind, if interrupted during a transition */
+        if (iso_acc) set_movie_digital_iso_gain_for_gradual_expo(1024);
+        iso_acc = 0;
+        if (!smooth_iso) fps_expo_iso_step();
+        return;
     }
-    if (!is_movie_mode()) { iso_acc = 0; return; }
-    if (!lv) { iso_acc = 0; return; }
-    if (!lens_info.raw_iso) { iso_acc = 0; return; } // no auto iso
     
     static int prev_bv = (int)0xdeadbeef;
     #ifdef FRAME_BV
