@@ -348,6 +348,15 @@ static uint8_t *io_buf(uint8_t *local, uint32_t local_cap, uint32_t *cap)
     return local;
 }
 
+/* Files above 1 MiB: fewer reopens, same fallback. */
+static uint8_t *io_buf_sized(uint32_t size, uint8_t *local, uint32_t local_cap, uint32_t *cap)
+{
+    uint8_t *p = size > MCP_FILE_STAGE_MAX ? plat_alloc(262144u) : NULL;
+    if (!p) return io_buf(local, local_cap, cap);
+    *cap = 262144u;
+    return p;
+}
+
 static void io_buf_free(uint8_t *p, const uint8_t *local)
 {
     if (p && p != local) plat_free(p);
@@ -726,7 +735,7 @@ static int staged_replace_file(const char *native, const char *stage, mcp_err *e
         }
     }
     if (journal_failpoint(2, NULL, jpath, 0, err) < 0) return -1;
-    buf = io_buf(local, sizeof(local), &cap);
+    buf = io_buf_sized(size, local, sizeof(local), &cap);
     while (off < size) {
         uint32_t chunk = size - off;
         if (chunk > cap) chunk = cap;
@@ -887,8 +896,13 @@ static int hash_file(const char *native, char hex[65], uint32_t *size_out, mcp_e
         uint8_t digest[32];
         static const char *hexd = "0123456789abcdef";
         int hi;
-        uint32_t cap = FS_IO_CHUNK;
+        /* Every read reopens the file; read large files in fewer, larger pieces. */
+        uint32_t cap = size > MCP_FILE_STAGE_MAX ? 262144u : FS_IO_CHUNK;
         buf = plat_alloc(cap);
+        if (!buf && cap > FS_IO_CHUNK) {
+            cap = FS_IO_CHUNK;
+            buf = plat_alloc(cap);
+        }
         if (!buf) {
             cap = 1024;
             buf = plat_alloc(cap);
@@ -1532,17 +1546,17 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         if (refuse_if_recording(err) < 0) return -1;
         if (json_get_str(args, "mode", mode, sizeof(mode), 1, err) < 0) return -1;
         if (parse_u64s(args, "size", &size, 1, err) < 0) return -1;
-        if (size > MCP_FILE_STAGE_MAX) {
-            mcp_err_set(err, "QUOTA_EXCEEDED", "upload exceeds staging limit", 0, "not_applied");
-            return -1;
-        }
-        if (need_space(volume, size + 4096u, err) < 0) return -1;
         if (json_get_str(args, "sha256", sha, sizeof(sha), 0, err) < 0) return -1;
         if (json_get_str(args, "expected_etag", expected, sizeof(expected), 0, err) < 0) return -1;
         if (strcmp(mode, "create") && strcmp(mode, "replace") && strcmp(mode, "append") && strcmp(mode, "patch")) {
             mcp_err_set(err, "INVALID_ARGUMENT", "unknown write mode", 0, "not_applied");
             return -1;
         }
+        if (size > (strcmp(mode, "create") == 0 ? MCP_FILE_CREATE_MAX : MCP_FILE_STAGE_MAX)) {
+            mcp_err_set(err, "QUOTA_EXCEEDED", "upload exceeds staging limit", 0, "not_applied");
+            return -1;
+        }
+        if (need_space(volume, size + 4096u, err) < 0) return -1;
         if ((strcmp(mode, "replace") == 0 || strcmp(mode, "append") == 0 || strcmp(mode, "patch") == 0)) {
             if (!expected[0]) {
                 mcp_err_set(err, "INVALID_ARGUMENT", "expected_etag is required for replace, append and patch", 0, "not_applied");
@@ -1684,7 +1698,7 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         mcp_puts(r, ",\"bulk_handle\":");
         mcp_put_u32(r, h->id);
         mcp_puts(r, ",\"offset\":\"0\",\"quota\":");
-        mcp_put_u32(r, MCP_FILE_STAGE_MAX);
+        mcp_put_u32(r, strcmp(mode, "create") == 0 ? MCP_FILE_CREATE_MAX : MCP_FILE_STAGE_MAX);
         mcp_putc(r, '}');
         mcp_write_ok_suffix(r);
         return 0;

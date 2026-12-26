@@ -26,6 +26,8 @@
 /* One Live View / preview frame may exceed STAGE_MAX; allocated on the handle blob. */
 #define MCP_LV_FRAME_MAX (2 * 1024 * 1024)
 #define MCP_FILE_STAGE_MAX 1048576
+/* A new file is streamed to staging and renamed; it is never combined in place. */
+#define MCP_FILE_CREATE_MAX 67108864
 #define MCP_LOGS 32
 #define MCP_NONCE 32
 

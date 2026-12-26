@@ -115,7 +115,7 @@ add("canon_settings_set_many", "Apply a batch of setting changes with optional d
 }, ["changes", "policy"]), "W", 1)
 add("canon_settings_reset", "Reset supported known defaults. Does not factory-reset the camera.", obj({"keys": CANONKEYS, "dry_run": BOOL}, ["keys"]), "D", 2)
 add("camera_mode_get", "Return photo/video mode, exposure dial, physical selector and remote override if known.", obj({}), "R", 0, idempotent=True)
-add("camera_mode_set", "Request photo/video mode; verify actual mode and report physical selector conflicts. Returns a job.", obj({"mode": {"type": "string", "enum": ["photo", "video"]}}, ["mode"]), "W", 1, idempotent=True)
+add("camera_mode_set", "Switch between photo and movie mode. Done once the camera reports the new mode. Returns a job.", obj({"mode": {"type": "string", "enum": ["photo", "video"]}}, ["mode"]), "W", 1, idempotent=True)
 add("camera_exposure_mode_set", "Request an exposure mode from the advertised subset. Returns a job.", obj({"mode": {"type": "string", "enum": ["P", "Tv", "Av", "M", "B"]}}, ["mode"]), "W", 1)
 
 add("photo_capture", "Capture one photo. Distinguishes shutter accepted, exposure complete and file finalized.", obj({"destination": {"type": "string", "enum": ["card", "host", "both"]}, "autofocus": BOOL, "timeout_ms": U32}), "W", 1)
@@ -133,7 +133,11 @@ add("shutter_control", "Direct half/full shutter lines (SW1/SW2). Does not inven
 add("mirror_control", "Request mirror up/down when a validated primitive exists.", obj({"action": {"type": "string", "enum": ["up", "down", "cycle"]}}, ["action"]), "X", 4)
 add("lens_stabilizer_set", "Set lens image stabilizer when a validated setter exists.", obj({"enabled": BOOL}, ["enabled"]), "W", 1)
 add("focus_autofocus", "Run autofocus and report confirmed or unknown result.", obj({"region": obj({"x": I32, "y": I32, "w": I32, "h": I32}), "timeout_ms": U32}), "W", 1)
-add("focus_drive", "Drive manual focus by relative steps. Absolute distance is not assumed.", obj({"direction": {"type": "string", "enum": ["near", "far"]}, "steps": {"type": "integer", "minimum": 1, "maximum": 100}, "step_size": U32}, ["direction", "steps"]), "W", 1)
+add("focus_afma_get", "Read the saved AF microadjustment and the Dot-Tune scan state.", obj({}), "R", 0, idempotent=True)
+add("focus_afma_set", "Write the saved AF microadjustment. mode: 0 off, 1 all lenses, 2 this lens.", obj({"mode": {"type": "integer", "minimum": 0, "maximum": 2}, "wide": {"type": "integer", "minimum": -20, "maximum": 20}, "tele": {"type": "integer", "minimum": -20, "maximum": 20}, "all": {"type": "integer", "minimum": -20, "maximum": 20}}, ["mode", "wide", "tele", "all"]), "D", 2)
+add("focus_dottune", "Start or cancel a Dot-Tune scan. A finished scan saves its result as the AF microadjustment.", obj({"action": {"type": "string", "enum": ["start", "cancel"]}}, ["action"]), "D", 2)
+add("focus_halfpress", "Hold the shutter button halfway and report whether the camera saw it.", obj({"hold_ms": {"type": "integer", "minimum": 100, "maximum": 5000}}, ["hold_ms"]), "W", 1)
+add("focus_drive", "Move the focus motor by relative steps, size 1 to 3. Needs Live View and the lens on AF. Reports the steps sent, the steps the camera confirmed, and the lens distance.", obj({"direction": {"type": "string", "enum": ["near", "far"]}, "steps": {"type": "integer", "minimum": 1, "maximum": 100}, "step_size": {"type": "integer", "minimum": 1, "maximum": 3}}, ["direction", "steps"]), "W", 1)
 add("video_formats", "List validated format combinations for Canon or ML RAW backends.", obj({"backend": {"type": "string", "enum": ["canon", "ml_raw"]}}), "R", 0, idempotent=True)
 add("video_start", "Start recording after preflight. Success requires confirmed recording state.", obj({"backend": {"type": "string", "enum": ["canon", "ml_raw"]}, "format_id": {"type": "string", "maxLength": 31}, "max_duration_s": U32, "destination": {"type": "string", "maxLength": 31}}, ["backend"]), "W", 1)
 add("video_status", "Return recording state, elapsed time, frames, bytes and warnings.", obj({"recording_id": ID}), "R", 0, idempotent=True)
@@ -186,6 +190,10 @@ add("ml_settings_save", "Persist ML settings and report durability.", obj({"scop
 add("ml_settings_load", "Reload ML settings only if a safe live reload exists.", obj({"scope": {"type": "string", "maxLength": 15}, "module_id": MODID}), "D", 2)
 add("ml_settings_export", "Export sanitized typed ML configuration.", obj({"scope": {"type": "string", "maxLength": 15}, "module_id": MODID}), "R", 0, idempotent=True)
 add("ml_settings_import", "Validate or apply an ML configuration artifact. dry_run defaults to true.", obj({"artifact_id": AID, "dry_run": BOOL, "persist": BOOL}, ["artifact_id"]), "D", 2)
+
+add("ml_menu_get", "Read one ML menu entry by its menu and entry names: number and displayed text.", obj({"menu": {"type": "string", "maxLength": 34}, "entry": {"type": "string", "maxLength": 34}}, ["menu", "entry"]), "R", 0, idempotent=True)
+add("ml_menu_set", "Set one listed ML menu entry to a number. Only entries on the camera's list are accepted.", obj({"menu": {"type": "string", "maxLength": 34}, "entry": {"type": "string", "maxLength": 34}, "value": I32}, ["menu", "entry", "value"]), "W", 1)
+add("ml_menu_run", "Run one listed ML action: make a creative picture from the newest RAW clip, stop making it, save the armed pre-capture, merge the newest HDR+ burst, or cancel that merge.", obj({"action": {"type": "string", "enum": ["creative_make", "creative_stop", "precapture_save", "hdr_merge", "hdr_cancel"]}}, ["action"]), "W", 1)
 
 add("ml_core_info", "Return running build, card build if readable, ABI, config schema and update status.", obj({}), "R", 0, idempotent=True)
 add("ml_modules_list", "List installed or loaded modules, ABI, dependencies and errors.", obj({"cursor": CUR, "limit": LIM}), "R", 0, idempotent=True)

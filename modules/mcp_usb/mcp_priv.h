@@ -215,6 +215,8 @@ extern int mcp_host_corrupt_publish;
 extern int mcp_host_defer_bulk;
 void plat_host_publish_clip(const char *logical);
 void plat_test_set_free(uint64_t bytes);
+/* mode 0 normal, 1 busy, 2 invalid, 3 unsupported model. */
+void plat_test_set_shoot_pool(int mode, uint32_t bytes, int quality);
 #endif
 extern int mcp_expired_lock;
 /* Lease idle-expired while an MCP recording (or pending clip) still needs video_stop. */
@@ -313,6 +315,10 @@ int plat_shutter_count_per_shot(void);
 int plat_remaining_shots(int *count);
 int plat_shooting_free(uint64_t *bytes);
 int plat_free_mem(void);
+/* *reason is NULL and *free_bytes is valid on success. Otherwise *reason is a
+ * static "busy", "invalid", or "unsupported model" and *free_bytes is unused.
+ * *quality is always the raw pic_quality value. No allocation and no writes. */
+void plat_shoot_pool(uint32_t *free_bytes, const char **reason, int *quality);
 int plat_writes_unlocked(void);
 void plat_set_writes_unlocked(int on);
 int plat_profile(void);
@@ -371,8 +377,12 @@ int plat_setting_set(const char *key, const char *value);
 #define MCP_MOVIE_WORDS 8
 int mcp_movie_format_apply(const char *name, const uint32_t current[MCP_MOVIE_WORDS],
                            int pal, uint32_t next[MCP_MOVIE_WORDS]);
+int mcp_on_off(const char *value); /* "on" 1, "off" 0, else -1 */
+int mcp_movie_is_hfr(const uint32_t block[MCP_MOVIE_WORDS]); /* 100 or 119.88 fps */
 int mcp_movie_format_name(const uint32_t block[MCP_MOVIE_WORDS], char *out, int cap);
 int plat_mode_get(char *photo_video, int pvc, char *exposure, int exc, char *selector, int sc);
+/* 0 when the camera reports the mode, else -1 (not sent), MCP_SETTING_UNKNOWN
+ * or MCP_SETTING_BUSY. */
 int plat_mode_set(const char *mode);
 int plat_exposure_set(const char *mode);
 int plat_photo_capture(int autofocus, char *file_out, int fcap);
@@ -391,7 +401,7 @@ enum { MOVIE_STOP_WAIT = 0, MOVIE_STOP_POST = 1, MOVIE_STOP_DONE = 2 };
 int movie_stop_action(int recording, int rec_age_ms, int posts, int since_post_ms);
 int movie_start_result(int recording, int since_post_ms);
 enum { MOVIE_REC_NONE = 0, MOVIE_REC_CANON = 1, MOVIE_REC_RAW = 2 };
-const char *movie_backend_block(int want, int raw_on, int fhd25, int other_card);
+const char *movie_backend_block(int want, int raw_on, int fhd25, int uhd25, int other_card);
 int movie_raw_stop_action(int recording, int rec_age_ms, int posts, int since_post_ms, int still_wanted);
 int movie_raw_name(char *out, int cap, int second_of_day, int number);
 /* Which recorder runs now, and why the wanted one cannot start (or NULL). */
@@ -408,7 +418,11 @@ int plat_display_observed(void);
 int plat_autosleep_timeout(int *seconds);
 int plat_movie_observed(int *movie, int *resolution, int *fps);
 int plat_focus_af(int timeout_ms, int *confirmed, int *waited_ms, int *applied_ms);
-int plat_focus_drive(int near, int steps);
+/* Moves the focus motor. size 1..3. done receives the steps the camera reported
+ * finished. 0 all done, -1 nothing sent, -2 stopped early. */
+int plat_focus_drive(int near, int steps, int size, int *done, int *confirmed);
+const char *plat_focus_drive_block(void);
+extern volatile int mcp_focus_done_events;
 int plat_powersave(int prohibit);
 int plat_raw_frame_size(void);
 int plat_playback_active(void);
@@ -419,6 +433,21 @@ int plat_ml_setting_desc(int i, char *key, int kcap, int *value, int *defv);
 int plat_ml_setting_get(const char *key, int *value);
 int plat_ml_setting_set(const char *key, int value);
 int plat_ml_setting_save(void);
+/* 0 = ok, -1 = no such entry, -2 = not on the list for setting, -3 = refused */
+int plat_ml_menu_get(const char *menu, const char *entry, int *value, char *text, int cap);
+int plat_ml_menu_set(const char *menu, const char *entry, int value);
+enum { ML_RUN_MAKE, ML_RUN_STOP, ML_RUN_PRECAPTURE, ML_RUN_HDR, ML_RUN_HDR_CANCEL };
+const char *plat_ml_menu_run(int action);   /* 0 = done, else why it was refused */
+/* Dot-Tune module; below 0 = reason, see plat_afma_reason */
+#define MCP_AFMA_SCORES 41
+typedef struct {
+    int known, mode, wide, tele, all, scan, result, passes;
+    int8_t score[MCP_AFMA_SCORES];
+} mcp_afma;
+int plat_afma_get(mcp_afma *out);
+int plat_afma_set(int mode, int wide, int tele, int all);
+int plat_dottune(int start);
+int plat_halfpress(int hold_ms, int *seen);
 int plat_module_count(void);
 int plat_module_desc(int i, char *name, int ncap, int *enabled, int *loaded);
 int plat_module_set_enabled(const char *name, int enabled);

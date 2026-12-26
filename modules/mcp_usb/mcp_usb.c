@@ -4,6 +4,7 @@
 #include "ptp.h"
 #include "tasks.h"
 #include "config.h"
+#include "property.h"
 #include "../ptp_5d4.h"
 #include "mcp.h"
 #include "mcp_priv.h"
@@ -340,6 +341,17 @@ static unsigned int mcpusb_deinit(void)
     mcp_shutdown();
     return 0;
 }
+
+/* The camera reports each finished focus motor step here. */
+volatile int mcp_focus_done_events;
+PROP_HANDLER(PROP_LV_FOCUS_DONE)
+{
+    mcp_focus_done_events++;
+}
+
+MODULE_PROPHANDLERS_START()
+    MODULE_PROPHANDLER(PROP_LV_FOCUS_DONE)
+MODULE_PROPHANDLERS_END()
 
 MODULE_INFO_START()
     MODULE_INIT(mcpusb_init)

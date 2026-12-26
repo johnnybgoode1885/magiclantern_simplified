@@ -14,8 +14,75 @@ static int ml_rollback(char prev_key[][48], const int *prev_val, int prev_n)
     return ok;
 }
 
+static int ml_menu(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
+{
+    char menu[36], entry[36], text[36];
+    int value = 0, rc;
+    int32_t want = 0;
+    int set = strcmp(name, "ml_menu_set") == 0;
+    if (strcmp(name, "ml_menu_run") == 0) {
+        const char *why;
+        int act;
+        if (json_get_str(args, "action", entry, sizeof(entry), 1, err) < 0) return -1;
+        act = strcmp(entry, "creative_make") == 0 ? ML_RUN_MAKE : strcmp(entry, "creative_stop") == 0 ? ML_RUN_STOP :
+              strcmp(entry, "hdr_merge") == 0 ? ML_RUN_HDR : strcmp(entry, "hdr_cancel") == 0 ? ML_RUN_HDR_CANCEL : ML_RUN_PRECAPTURE;
+        if (act == ML_RUN_PRECAPTURE && strcmp(entry, "precapture_save")) {
+            mcp_err_set(err, "INVALID_ARGUMENT", "unknown action", 0, "not_applied");
+            return -1;
+        }
+        why = plat_ml_menu_run(act);
+        if (why) {
+            mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", why, 0, "not_applied");
+            return -1;
+        }
+        mcp_bump_revision();
+        mcp_write_ok_prefix(r);
+        mcp_puts(r, "{\"requested\":");
+        mcp_put_json_str(r, entry);
+        mcp_putc(r, '}');
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (json_get_str(args, "menu", menu, sizeof(menu), 1, err) < 0) return -1;
+    if (json_get_str(args, "entry", entry, sizeof(entry), 1, err) < 0) return -1;
+    if (set) {
+        if (json_get_i32(args, "value", &want, 1, err) < 0) return -1;
+        rc = plat_ml_menu_set(menu, entry, want);
+        if (rc == -2) {
+            mcp_err_set(err, "UNSUPPORTED", "this menu entry is not on the settable list", 0, "not_applied");
+            return -1;
+        }
+        if (rc == -4) {
+            mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "a clip is recording or saving; stop it first", 1, "not_applied");
+            return -1;
+        }
+        if (rc == -3) {
+            mcp_err_set(err, "INVALID_ARGUMENT", "the menu did not accept this value; read it back", 0, "unknown");
+            return -1;
+        }
+        if (rc == 0) mcp_bump_revision();
+    } else rc = 0;
+    if (rc < 0 || plat_ml_menu_get(menu, entry, &value, text, sizeof(text)) < 0) {
+        mcp_err_set(err, "NOT_FOUND", "no such ML menu entry", 0, "not_applied");
+        return -1;
+    }
+    mcp_write_ok_prefix(r);
+    mcp_puts(r, "{\"menu\":");
+    mcp_put_json_str(r, menu);
+    mcp_puts(r, ",\"entry\":");
+    mcp_put_json_str(r, entry);
+    mcp_puts(r, ",\"value\":");
+    mcp_put_i32(r, value);
+    mcp_puts(r, ",\"text\":");
+    mcp_put_json_str(r, text);
+    mcp_putc(r, '}');
+    mcp_write_ok_suffix(r);
+    return 0;
+}
+
 int mcp_svc_ml_config(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
 {
+    if (strncmp(name, "ml_menu_", 8) == 0) return ml_menu(name, args, r, err);
     if (strcmp(name, "ml_settings_list") == 0) {
         int i, n = plat_ml_setting_count();
         int start = 0, emitted = 0, limit = 32, last = -1;

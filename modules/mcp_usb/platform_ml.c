@@ -217,6 +217,51 @@ int plat_shooting_free(uint64_t *bytes)
     return 0;
 }
 int plat_free_mem(void) { return GetFreeMemForMalloc(); }
+
+/* Same window lj_shoot_available reads (fhd_lj.h). Context word at 0x5160,
+ * busy at ctx+0x264, manager at ctx+0x80, free bytes at manager+16. */
+#define SHOOT_CTX_PTR 0x00005160u
+
+static int shoot_ptr_ok(uint32_t a, uint32_t size)
+{
+    uint32_t p = a & 0x3fffffffu;
+    return (a & 0x80000003u) == 0 && p >= 0x10000u && p <= 0x40000000u - size;
+}
+
+static uint32_t shoot_word(uint32_t a)
+{
+    return *(volatile uint32_t *)(uintptr_t)a;
+}
+
+void plat_shoot_pool(uint32_t *free_bytes, const char **reason, int *quality)
+{
+    uint32_t ctx, mgr, bytes;
+    if (quality) *quality = pic_quality;
+    if (reason) *reason = "unsupported model";
+    if (!is_camera("5D4", "1.3.3")) return;
+    ctx = shoot_word(SHOOT_CTX_PTR);
+    if (!(shoot_ptr_ok(ctx, 0x268u) && ctx < 0x04000000u)) {
+        if (reason) *reason = "invalid";
+        return;
+    }
+    if (shoot_word(ctx + 0x264u)) {
+        if (reason) *reason = "busy";
+        return;
+    }
+    mgr = shoot_word(ctx + 0x80u);
+    if (mgr >= 0x04000000u || !shoot_ptr_ok(mgr, 20u)) {
+        if (reason) *reason = "invalid";
+        return;
+    }
+    bytes = shoot_word(mgr + 16u);
+    if (bytes > 0x40000000u) {
+        if (reason) *reason = "invalid";
+        return;
+    }
+    if (free_bytes) *free_bytes = bytes;
+    if (reason) *reason = NULL;
+}
+
 int plat_writes_unlocked(void) { return writes_unlocked; }
 void plat_set_writes_unlocked(int on) { writes_unlocked = on; }
 int plat_profile(void) { return profile; }
@@ -546,31 +591,32 @@ int plat_fs_exists(const char *native)
 void *plat_alloc(uint32_t n) { return __mem_malloc(n, 0, "mcp", 0); }
 void plat_free(void *p) { __mem_free(p); }
 
-int plat_setting_count(void) { return 22; }
+int plat_setting_count(void) { return 23; }
 int plat_setting_desc(int i, char *key, int kcap, char *group, int gcap, char *type, int tcap, int *writable)
 {
     static const char *keys[] = {
         "iso", "aperture", "shutter", "exposure_compensation", "wb_kelvin", "drive", "af_mode", "metering",
         "picture_style", "picture_style_contrast", "picture_style_sharpness", "picture_style_saturation", "picture_style_color_tone",
         "wb_mode", "wb_shift_gm", "wb_shift_ba",
-        "image_quality", "movie_audio", "file_destination", "exposure_simulation", "clock", "movie_format"
+        "image_quality", "movie_audio", "file_destination", "exposure_simulation", "clock", "movie_format",
+        "high_frame_rate", "movie_servo_af"
     };
     static const char *groups[] = {
         "exposure", "exposure", "exposure", "exposure", "wb", "drive", "af", "exposure",
         "picture", "picture", "picture", "picture", "picture",
         "wb", "wb", "wb",
-        "image", "audio", "card", "exposure", "clock", "movie"
+        "image", "audio", "card", "exposure", "clock", "movie", "movie", "af"
     };
     static const char *types[] = {
         "integer", "integer", "integer", "integer", "integer", "integer", "integer", "integer",
         "string", "integer", "integer", "integer", "integer",
         "string", "integer", "integer",
-        "string", "string", "string", "integer", "string", "string"
+        "string", "string", "string", "integer", "string", "string", "string", "string"
     };
     /* PROP_AE and PROP_DRIVE are not in the 5D4 prop_write_allow list, so
      * exposure_compensation and drive are read-only here. */
-    static const int wr[] = {1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1};
-    if (i < 0 || i >= 22) return -1;
+    static const int wr[] = {1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 1, 0, 0, 1, 1, 1};
+    if (i < 0 || i >= 24) return -1;
     strncpy(key, keys[i], (size_t)kcap - 1);
     strncpy(group, groups[i], (size_t)gcap - 1);
     strncpy(type, types[i], (size_t)tcap - 1);
@@ -744,6 +790,91 @@ static int movie_format_set(const char *value)
     return MCP_SETTING_UNKNOWN;
 }
 
+/* Canon's "High Frame Rate" movie option. Its menu dialog (FE541534) makes this
+ * one call on OK: store the cache word B0B0, then request PROP 0x80040070.
+ * The cache changes at once, so only the delivered movie block confirms it. */
+#define HFR_CANON_SET 0xFE4B14AA
+#define HFR_CANON_GET 0xFE4B14BA
+#define HFR_CACHE_LITERAL 0xFE4B1738
+#define HFR_PROP_LITERAL 0xFE4B1740
+
+static int hfr_rom_ok(void)
+{
+    static const uint8_t set_code[] = {0xa3, 0x49, 0x04, 0x22, 0xc8, 0x66, 0x6c, 0x31, 0xa3, 0x48, 0x5f, 0x30};
+    static const uint8_t get_code[] = {0x9f, 0x48, 0xc0, 0x6e};
+    static const uint8_t cache[] = {0x44, 0xb0, 0x00, 0x00};
+    static const uint8_t prop[] = {0x11, 0x00, 0x04, 0x80};
+    return rom_matches(HFR_CANON_SET, set_code, sizeof(set_code)) &&
+           rom_matches(HFR_CANON_GET, get_code, sizeof(get_code)) &&
+           rom_matches(HFR_CACHE_LITERAL, cache, sizeof(cache)) &&
+           rom_matches(HFR_PROP_LITERAL, prop, sizeof(prop));
+}
+
+/* 0 or 1, else -1. */
+static int hfr_state(void)
+{
+    unsigned (*const canon_get)(void) = (void *)(HFR_CANON_GET | 1);
+    unsigned v;
+    if (!hfr_rom_ok()) return -1;
+    v = canon_get();
+    return v < 2 ? (int)v : -1;
+}
+
+static int hfr_set(const char *value)
+{
+    void (*const canon_set)(unsigned) = (void *)(HFR_CANON_SET | 1);
+    uint32_t cur[MCP_MOVIE_WORDS], now[MCP_MOVIE_WORDS];
+    int want = mcp_on_off(value), have = hfr_state(), i, rc, t0;
+    if (want < 0 || have < 0 || !movie_rom_ok()) return -1;
+    /* Movie mode with Live View only: that is where Canon's menu offers it. */
+    if (!is_movie_mode() || !lv || movie_delivered(cur) < 0) return -1;
+    for (i = 0; i < 10; i++) {
+        if ((rc = movie_settled(cur)) != 0) return rc;
+        if (movie_delivered(now) < 0 || !movie_same(now, cur) || hfr_state() != have) return MCP_SETTING_BUSY;
+        msleep(20);
+    }
+    if (have == want) return mcp_movie_is_hfr(cur) == want ? 0 : MCP_SETTING_BUSY;
+    canon_set((unsigned)want);
+    t0 = get_ms_clock();
+    while (get_ms_clock() - t0 < 4000) {
+        msleep(20);
+        if (movie_delivered(now) == 0 && mcp_movie_is_hfr(now) == want && hfr_state() == want) return 0;
+    }
+    return MCP_SETTING_UNKNOWN;
+}
+
+/* Canon's "Movie Servo AF". Its menu dialog makes this one call on OK (FE51F348):
+ * store the cache word B0C4 + 54, then request PROP_MOVIE_SERVO_AF 0x80000042.
+ * ML's copy follows the delivered property, so that is the confirmation. */
+#define SERVO_CANON_SET 0xFE4B18C4
+#define SERVO_CACHE_LITERAL 0xFE4B1BCC
+#define SERVO_PROP_LITERAL 0xFE4B1BD4
+
+static int servo_set(const char *value)
+{
+    static const uint8_t code[] = {0xc1, 0x49, 0x04, 0x22, 0x48, 0x65, 0x54, 0x31, 0xc1, 0x48, 0x12, 0x38};
+    static const uint8_t cache[] = {0xc4, 0xb0, 0x00, 0x00};
+    static const uint8_t prop[] = {0x54, 0x00, 0x00, 0x80};
+    void (*const canon_set)(unsigned) = (void *)(SERVO_CANON_SET | 1);
+    int want = mcp_on_off(value), t0;
+    if (want < 0 || !rom_matches(SERVO_CANON_SET, code, sizeof(code)) ||
+        !rom_matches(SERVO_CACHE_LITERAL, cache, sizeof(cache)) ||
+        !rom_matches(SERVO_PROP_LITERAL, prop, sizeof(prop))) return -1;
+    /* Movie mode with Live View only: that is where Canon's menu offers it. */
+    if (!is_movie_mode() || !lv) return -1;
+    if (RECORDING || ml_shutdown_requested || lv_paused || gui_menu_shown() ||
+        get_halfshutter_pressed() || lens_info.job_state) return MCP_SETTING_BUSY;
+    if (continuous_af_movie == want) return 0;
+    if (continuous_af_movie != 0 && continuous_af_movie != 1) return -1;
+    canon_set((unsigned)want);
+    t0 = get_ms_clock();
+    while (get_ms_clock() - t0 < 2000) {
+        msleep(20);
+        if (continuous_af_movie == want) return 0;
+    }
+    return MCP_SETTING_UNKNOWN;
+}
+
 static int put_bounded(char *value, int vcap, int v, int lo, int hi)
 {
     mcp_out o;
@@ -801,6 +932,18 @@ int plat_setting_get(const char *key, char *value, int vcap)
         if (movie_delivered(block) < 0) return -1;
         return mcp_movie_format_name(block, value, vcap);
     }
+    if (strcmp(key, "movie_servo_af") == 0) {
+        if (continuous_af_movie != 0 && continuous_af_movie != 1) return -1;
+        strncpy(value, continuous_af_movie ? "on" : "off", (size_t)vcap - 1);
+        value[vcap - 1] = 0;
+        return 0;
+    }
+    if (strcmp(key, "high_frame_rate") == 0) {
+        int on = hfr_state();
+        if (on < 0) return -1;
+        mcp_puts(&o, on ? "on" : "off");
+        return 0;
+    }
     if (strcmp(key, "clock") == 0) {
         struct tm now;
         LoadCalendarFromRTC(&now);
@@ -846,10 +989,16 @@ int plat_setting_get(const char *key, char *value, int vcap)
 #define FASTEST_SHUTTER_SPEED_RAW 160 /* 5D4 1/8000 s; platform consts.h is not visible to modules */
 #endif
 
+static int image_quality_set(const char *value);
+static int card_set(const char *value);
 int plat_setting_set(const char *key, const char *value)
 {
     int32_t v = 0;
     if (strcmp(key, "movie_format") == 0) return movie_format_set(value);
+    if (strcmp(key, "high_frame_rate") == 0) return hfr_set(value);
+    if (strcmp(key, "movie_servo_af") == 0) return servo_set(value);
+    if (strcmp(key, "image_quality") == 0) return image_quality_set(value);
+    if (strcmp(key, "file_destination") == 0) return card_set(value);
     if (strcmp(key, "wb_mode") != 0 && mcp_parse_i32(value, &v) < 0) return -1;
     /* ML's raw setters coerce into range and would apply a value other than the request. */
     if (strcmp(key, "iso") == 0) {
@@ -919,10 +1068,114 @@ int plat_mode_get(char *photo_video, int pvc, char *exposure, int exc, char *sel
     return 0;
 }
 
+/* Canon's own remote movie switch (FE3D3BBE on, FE3D3ABC off) requests
+ * PROP_FIXED_MOVIE with 1 or 0 through its property sender. The camera then
+ * reports PROP_LV_MOVIE_SELECT, which is the only confirmation used here. */
+#define PROP_REQUEST_CANON 0xFE4A5262
+#define FIXED_MOVIE_CODE 0xFE3D3C52
+#define FIXED_MOVIE_LITERAL 0xFE3D3CA4
+#define CANON_PROP_FIXED_MOVIE 0x8002001A
+#define LENS_DRIVE_CODE 0xFE3D28D8
+#define LENS_DRIVE_LITERAL 0xFE3D2A38
+#define CANON_PROP_LENS_DRIVE 0x80050013
+
+static int prop_request_rom_ok(void)
+{
+    static const uint8_t code[] = {0x2d, 0xe9, 0xf8, 0x43, 0x02, 0xf1, 0x0c, 0x08, 0x07, 0x46};
+    return rom_matches(PROP_REQUEST_CANON, code, sizeof(code));
+}
+
+static void canon_prop_request(unsigned property, uint32_t value)
+{
+    void (*const request)(unsigned, const void *, unsigned) = (void *)(PROP_REQUEST_CANON | 1);
+    request(property, &value, sizeof(value));
+}
+
+/* Photo quality of the card Canon records to. Canon's remote setter (FE3D14C6) sends the same 4 bytes to PROP 0x8000002F for CF or
+ * 0x80000030 for SD. RAW only frees about 330 MB of the photo buffer. Only these two values, so either can be put back. */
+#define QUALITY_CODE 0xFE3D14E4
+#define QUALITY_LITERAL 0xFE3D1728
+#define CANON_PROP_QUALITY_CF 0x8000002F
+static int image_quality_set(const char *value)
+{
+    static const uint8_t code[] = {0x10, 0x9a, 0x31, 0x46, 0x50, 0x46};
+    static const uint8_t prop[] = {0x2f, 0x00, 0x00, 0x80};
+    struct card_info *card = get_shooting_card();
+    uint32_t want = strcmp(value, "raw") == 0 ? PICQ_RAW : strcmp(value, "raw+large-fine") == 0 ? PICQ_RAW_JPG_LARGE_FINE : 0;
+    int t0;
+    if (!want || !is_camera("5D4", "1.3.3") || !prop_request_rom_ok() || !rom_matches(QUALITY_CODE, code, sizeof(code)) ||
+        !rom_matches(QUALITY_LITERAL, prop, sizeof(prop))) return -1;
+    if (!card || !card->drive_letter || (card->drive_letter[0] != 'A' && card->drive_letter[0] != 'B')) return -1;
+    if ((uint32_t)pic_quality == want) return 0;
+    if (pic_quality != PICQ_RAW && pic_quality != PICQ_RAW_JPG_LARGE_FINE) return -1;
+    /* The photo buffer is laid out again, so nothing may be using it. */
+    if (lv || RECORDING || ml_shutdown_requested || gui_menu_shown() || get_halfshutter_pressed() || lens_info.job_state) return MCP_SETTING_BUSY;
+    canon_prop_request(CANON_PROP_QUALITY_CF + (card->drive_letter[0] == 'B'), want);
+    t0 = get_ms_clock();
+    while (get_ms_clock() - t0 < 2000) {
+        msleep(20);
+        if ((uint32_t)pic_quality == want) return 0;
+    }
+    return MCP_SETTING_UNKNOWN;
+}
+
+/* The card Canon records to: 1 CF, 2 SD. Canon's menu swaps them through the same setter (FE7A520E..FE7A5222).
+ * It also clears the picture chosen in playback. Saved in the camera. Photo quality is stored per card. */
+#define CARD_CANON_SET 0xFE4AECBA
+#define CARD_PROP_LITERAL 0xFE4AEFC0
+static int card_set(const char *value)
+{
+    static const uint8_t code[] = {0x70, 0xb5, 0xbf, 0x4d, 0x04, 0x46, 0xe8, 0x6d, 0xa0, 0x42, 0x02, 0xd0};
+    static const uint8_t prop[] = {0x02, 0x00, 0x04, 0x80};
+    void (*const canon_set)(unsigned) = (void *)(CARD_CANON_SET | 1);
+    char now[8];
+    int want = strcmp(value, "cf") == 0 ? 1 : strcmp(value, "sd") == 0 ? 2 : 0, t0;
+    if (!want || !is_camera("5D4", "1.3.3") || !rom_matches(CARD_CANON_SET, code, sizeof(code)) ||
+        !rom_matches(CARD_PROP_LITERAL, prop, sizeof(prop))) return -1;
+    if (!is_dir(want == 1 ? "A:/" : "B:/")) return -1;
+    if (plat_setting_get("file_destination", now, sizeof(now)) < 0) return -1;
+    if (strcmp(now, value) == 0) return 0;
+    if (lv || RECORDING || ml_shutdown_requested || gui_menu_shown() || get_halfshutter_pressed() || lens_info.job_state) return MCP_SETTING_BUSY;
+    canon_set((unsigned)want);
+    t0 = get_ms_clock();
+    while (get_ms_clock() - t0 < 2000) {
+        msleep(20);
+        if (plat_setting_get("file_destination", now, sizeof(now)) == 0 && strcmp(now, value) == 0) return 0;
+    }
+    return MCP_SETTING_UNKNOWN;
+}
+
+static int fixed_movie_rom_ok(void)
+{
+    /* ldr r0,[literal]; movs r2,#4; add r1,sp,#4; adds r0,#2 */
+    static const uint8_t code[] = {0x14, 0x48, 0x04, 0x22, 0x01, 0xa9, 0x80, 0x1c};
+    static const uint8_t literal[] = {0x18, 0x00, 0x02, 0x80};
+    return prop_request_rom_ok() && rom_matches(FIXED_MOVIE_CODE, code, sizeof(code)) &&
+           rom_matches(FIXED_MOVIE_LITERAL, literal, sizeof(literal));
+}
+
 int plat_mode_set(const char *mode)
 {
-    (void)mode;
-    return -1;
+    unsigned (*const canon_gui_mode)(void) = (void *)(CANON_GUI_MODE | 1);
+    int want, t0, steady = 0;
+    if (!mode) return -1;
+    if (strcmp(mode, "video") == 0) want = 1;
+    else if (strcmp(mode, "photo") == 0) want = 0;
+    else return -1;
+    if (!movie_rom_ok() || !fixed_movie_rom_ok()) return -1;
+    if (is_movie_mode() == want) return 0;
+    if (RECORDING || ml_shutdown_requested || lv_paused || gui_menu_shown() ||
+        canon_gui_mode() > 1 || get_halfshutter_pressed() || lens_info.job_state) return MCP_SETTING_BUSY;
+    canon_prop_request(CANON_PROP_FIXED_MOVIE, (uint32_t)want);
+    t0 = get_ms_clock();
+    while (get_ms_clock() - t0 < 6000) {
+        msleep(50);
+        /* Movie mode is ready once its Live View has run for half a second. */
+        if (is_movie_mode() == want && (!want || (lv && !lv_paused))) {
+            if (++steady >= 10) return 0;
+        } else steady = 0;
+    }
+    return MCP_SETTING_UNKNOWN;
 }
 
 int plat_exposure_set(const char *mode)
@@ -1164,13 +1417,22 @@ const char *plat_video_backend_block(int want)
     /* Without mlv_lite the lookup returns 0, and Canon has the button. HDR
      * movies are not visible here (the core exports no flag); Canon records
      * those, which the check of the running recorder catches. */
+    /* raw4k2c.mo (4K RAW on two cards) is optional. When on, it takes the
+     * button at 4K 25p, unless ML RAW video is on too. */
+    if (get_config_var("raw4k2c.enabled") && !get_config_var("raw.video.enabled") &&
+        video_mode_resolution == 3 && video_mode_fps == 25)
+        return want == MOVIE_REC_RAW ? 0 :
+               "4K RAW on two cards is on and would take the record button; turn it off or use backend ml_raw";
     return movie_backend_block(want, get_config_var("raw.video.enabled") ? 1 : 0,
                                video_mode_resolution == 0 && video_mode_fps == 25,
+                               video_mode_resolution == 3 && video_mode_fps == 25,
                                get_config_var("raw.5d4.card") ? 1 : 0);
 }
 
 /* mlv_lite's status query (modules/usbplus/remote.h). It changes nothing.
  * pending is the recorder's own "keep recording" request. */
+/* The button was pressed for this clip; the next press would end it. */
+static int precapture_saved;
 static int movie_raw_wanted(void)
 {
     struct { unsigned action, accepted, enabled, format, verify, sound, pending, busy; } r;
@@ -1272,6 +1534,7 @@ int plat_video_start(void)
     movie_confirm_ms = 0;
     movie_post_ms = (uint32_t)plat_now_ms();
     movie_awaiting_start = 1;
+    precapture_saved = 0;
     fake_simple_button(MCP_BGMT_REC);
     while (!RECORDING && waited < 2000) {
         msleep(50);
@@ -1309,7 +1572,10 @@ int plat_video_stop(void)
     struct card_info *card = get_shooting_card();
     int waited = 0;
     if (RECORDING && !movie_confirm_ms) movie_confirm_ms = (uint32_t)plat_now_ms();
-    while (RECORDING && waited < 8000) {
+    /* The PC gives up after 8 s without an answer. ML RAW can save for longer
+     * on a slow card: answer at once while it saves, ask again later. */
+    if (plat_video_saving()) return -1;
+    while (RECORDING && waited < 5000) {
         const char *block = plat_video_block_reason();
         int raw = plat_video_recorder() == MOVIE_REC_RAW;
         int wanted = raw && movie_posts ? movie_raw_wanted() : 1;
@@ -1462,13 +1728,48 @@ int plat_focus_af(int timeout_ms, int *confirmed, int *waited_ms, int *applied_m
     if (waited_ms) *waited_ms = waited;
     return 0;
 }
-int plat_focus_drive(int near, int steps)
+const char *plat_focus_drive_block(void)
 {
-    int i;
-    int dir = near ? -1 : 1;
-    if (steps < 1) steps = 1;
-    if (steps > 100) steps = 100;
-    for (i = 0; i < steps; i++) lens_focus_enqueue_step(dir);
+    if (lv && !is_manual_focus() && is_continuous_af())
+        return is_movie_mode() ? "Canon's Movie Servo AF is on and moves the lens itself; use photo mode or set movie_servo_af off"
+                               : "Canon's continuous AF is on and moves the lens itself; turn it off on the body";
+    return "focus drive needs Live View, the lens on AF, and no Canon recording";
+}
+static int focus_drive_ready(void)
+{
+    return lv && !lv_paused && !is_manual_focus() && !is_continuous_af() && !RECORDING_H264 &&
+           !ml_shutdown_requested && !get_halfshutter_pressed() && lens_info.job_state == 0;
+}
+
+/* Same request as Canon's remote lens drive (FE3D28A6): 1..3 near, 0x8001..0x8003
+ * far. ML's own queue refuses the property on this body. One step at a time,
+ * because more than a few queued requests crash some cameras. */
+/* This body moves the lens but was never seen to send PROP_LV_FOCUS_DONE, so a
+ * step without it gets a fixed quarter second. The whole call stays well under
+ * the 8 s the PC waits for an answer. */
+int plat_focus_drive(int near, int steps, int size, int *done, int *confirmed)
+{
+    static const uint8_t code[] = {0x57, 0x48, 0x08, 0x30};
+    static const uint8_t literal[] = {0x0b, 0x00, 0x05, 0x80};
+    int i, begin = get_ms_clock();
+    if (done) *done = 0;
+    if (confirmed) *confirmed = 0;
+    if (steps < 1 || steps > 100 || size < 1 || size > 3) return -1;
+    if (!prop_request_rom_ok() || !rom_matches(LENS_DRIVE_CODE, code, sizeof(code)) ||
+        !rom_matches(LENS_DRIVE_LITERAL, literal, sizeof(literal))) return -1;
+    for (i = 0; i < steps; i++) {
+        int seen = mcp_focus_done_events, t0;
+        if (!focus_drive_ready()) return i ? -2 : -1;
+        if (get_ms_clock() - begin > 5000) return -3;
+        canon_prop_request(CANON_PROP_LENS_DRIVE, (near ? 0u : 0x8000u) + (unsigned)size);
+        t0 = get_ms_clock();
+        while (mcp_focus_done_events == seen) {
+            if (get_ms_clock() - t0 > 250) break;
+            msleep(10);
+        }
+        if (mcp_focus_done_events != seen && confirmed) *confirmed += 1;
+        if (done) *done = i + 1;
+    }
     return 0;
 }
 int plat_powersave(int prohibit)
@@ -1574,6 +1875,168 @@ int plat_ml_setting_set(const char *key, int value)
     return set_config_var(key, value) ? 0 : -1;
 }
 int plat_ml_setting_save(void) { config_save(); return 0; }
+
+/* Entries a host may change. NULL entry = every entry of that submenu.
+ * Never list the MCP menu or an entry that starts an action. */
+static const char *const menu_allow[][2] = {
+    {"Expo", "Auto exposure"},
+    {"Auto exposure", NULL},
+    {"Shoot", "Post Deflicker"},
+    {"Post Deflicker", NULL},
+    {"DotTune AFMA", "Scan type"},
+    {"DotTune AFMA", "Scan passes"},
+    {"Movie", "RAW video"},
+    {"Movie", "Long movies"},
+    {"Long movies", "New file every"},
+    {"RAW video", "Resolution"},
+    {"RAW video", "Frame buffers"},
+    {"RAW video", "Write while recording"},
+    {"RAW video", "RAW card"},
+    {"RAW video", "Frame rate"},
+    {"RAW video", "Pre-record"},
+    {"RAW video", "Pre trigger"},
+    {"RAW video", "4K on two cards"},
+    {"Overlay", "LCD aid"},
+    {"LCD aid", "Large preview"},
+    {"Overlay", "Film simulation"},
+    {"Film simulation", "Motion"},
+    {"Film simulation", "Wear"},
+    {"Creative modes", "Look"},
+    {"Creative modes", "Start at"},
+    {"Creative modes", "Seconds to use"},
+    {"Creative modes", "Direction"},
+    {"Creative modes", "Slit width"},
+    {"Creative modes", "Slit position"},
+    {"Creative modes", "ND strength"},
+    {"Creative modes", "Horizon"},
+    {"Creative modes", "ND edge"},
+    {"Creative modes", "Blend"},
+    {"HDR+ / Night Sight", "Shots"},
+    {"HDR+ / Night Sight", "Method"},
+};
+
+int plat_ml_menu_get(const char *menu, const char *entry, int *value, char *text, int cap)
+{
+    struct menu_display_info info;
+    char *shown;
+    int v = menu_get_value_from_script(menu, entry);
+    if (v == INT_MIN) return -1;
+    memset(&info, 0, sizeof(info));
+    shown = menu_get_str_value_from_script(menu, entry, &info);
+    if (!shown) return -1;
+    *value = v;
+    strncpy(text, shown, (size_t)cap - 1);
+    text[cap - 1] = 0;
+    return 0;
+}
+
+int plat_ml_menu_set(const char *menu, const char *entry, int value)
+{
+    unsigned i;
+    int r;
+    for (i = 0; i < sizeof(menu_allow) / sizeof(menu_allow[0]); i++)
+        if (strcmp(menu_allow[i][0], menu) == 0 &&
+            (!menu_allow[i][1] || strcmp(menu_allow[i][1], entry) == 0)) break;
+    if (i == sizeof(menu_allow) / sizeof(menu_allow[0])) return -2;
+    if (RECORDING && (strcmp(menu, "RAW video") == 0 || strcmp(entry, "RAW video") == 0)) return -4;
+    r = menu_set_value_from_script(menu, entry, value);
+    if (r == INT_MIN) return -1;
+    return r == 1 ? 0 : -3;
+}
+
+/* longexp.mo is optional too. longexp_run(1) starts, longexp_run(0) stops. 1 = done, 0 = refused. */
+extern int longexp_run(int) __attribute__((weak));
+static struct { char tag[8]; int (*volatile run)(int); } creative = { "LONGEXP", longexp_run };
+/* silent.mo: hdrplus_run(1) merges the last burst, hdrplus_run(0) cancels. 1 = done, 0 = refused. */
+extern int hdrplus_run(int) __attribute__((weak));
+static struct { char tag[8]; int (*volatile run)(int); } hdrplus = { "HDRPLUS", hdrplus_run };
+const char *plat_ml_menu_run(int action)
+{
+    if (action == ML_RUN_HDR || action == ML_RUN_HDR_CANCEL) {
+        int (*run)(int) = hdrplus.run;
+        if (!run) return "the HDR+ module with a merge command is not loaded";
+        if (action == ML_RUN_HDR && (RECORDING || lv)) return "leave Live View and stop recording first";
+        if (run(action == ML_RUN_HDR)) return 0;
+        return action == ML_RUN_HDR ? "the camera is busy or a merge is already running" : "no merge is running";
+    }
+    if (action != ML_RUN_PRECAPTURE) {
+        int (*run)(int) = creative.run;
+        if (!run) return "the creative modes module is not loaded";
+        if (action == ML_RUN_MAKE && RECORDING) return "a recording is active";
+        if (run(action == ML_RUN_MAKE)) return 0;
+        return action == ML_RUN_MAKE ? "a picture is already being made" : "no picture is being made";
+    }
+    if (plat_video_recorder() != MOVIE_REC_RAW) return "ML RAW is not recording";
+    if (menu_get_value_from_script("RAW video", "Pre-record") <= 0) return "pre-record is off";
+    if (menu_get_value_from_script("RAW video", "Pre trigger") != 0) return "the pre-capture trigger is not the REC button";
+    if (movie_posts || precapture_saved || !movie_raw_wanted()) return "the clip is already saved or stopping";
+    const char *block = plat_video_block_reason();
+    if (block && block[0]) return block;
+    precapture_saved = 1;
+    fake_simple_button(MCP_BGMT_REC);
+    return 0;
+}
+
+/* dot_tune.mo is optional: a weak import is 0 when that module is not loaded.
+ * module_get_symbol() cannot do this, ML drops its symbols after loading. */
+extern int dot_tune_report(int *, int8_t *) __attribute__((weak));
+extern int dot_tune_start(void) __attribute__((weak));
+extern int dot_tune_cancel(void) __attribute__((weak));
+extern int dot_tune_halfpress(int) __attribute__((weak));
+extern int dot_tune_set(int, int, int, int) __attribute__((weak));
+static struct {
+    char tag[8];
+    int (*volatile report)(int *, int8_t *);
+    int (*volatile start)(void);
+    int (*volatile cancel)(void);
+    int (*volatile halfpress)(int);
+    int (*volatile set)(int, int, int, int);
+} dottune = { "DOTTUNE", dot_tune_report, dot_tune_start, dot_tune_cancel, dot_tune_halfpress, dot_tune_set };
+
+int plat_afma_get(mcp_afma *out)
+{
+    int v[9];
+    int (*report)(int *, int8_t *) = dottune.report;
+    if (!report) return -10;
+    report(v, out->score);
+    out->known = v[0]; out->mode = v[1]; out->wide = v[2]; out->tele = v[3];
+    out->all = v[4]; out->scan = v[5]; out->result = v[6]; out->passes = v[7];
+    return 0;
+}
+
+int plat_afma_set(int mode, int wide, int tele, int all)
+{
+    int (*set)(int, int, int, int) = dottune.set;
+    int r;
+    if (!set) return -10;
+    r = set(mode, wide, tele, all);
+    return r < 0 ? r : 0;
+}
+
+int plat_dottune(int start)
+{
+    int (*run)(void) = start ? dottune.start : dottune.cancel;
+    int r;
+    if (!run) return -10;
+    r = run();
+    return r == 0 ? -7 : r < 0 ? r : 0;
+}
+
+int plat_halfpress(int hold_ms, int *seen)
+{
+    int (*press)(int) = dottune.halfpress;
+    int t, r;
+    *seen = 0;
+    if (!press) return -10;
+    r = press(1);
+    if (r < 0) return r;
+    for (t = 0; t < hold_ms; t += 20) {
+        if (get_halfshutter_pressed()) *seen = 1;
+        msleep(20);
+    }
+    press(0);
+    return 0;
+}
 static void module_flag_path(const char *name, char *path, int cap)
 {
     const char *dir = get_config_dir();

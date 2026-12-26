@@ -65,8 +65,6 @@ const char *mcp_common_unavailable(const char *tool)
     if (!tool || !tool[0]) return NULL;
     if (strcmp(tool, "power_shutdown") == 0)
         return "this firmware build has no validated software shutdown call";
-    if (strcmp(tool, "camera_mode_set") == 0)
-        return "photo/video selector has no software setter";
     if (strcmp(tool, "ram_region_read") == 0 || strcmp(tool, "ram_region_write") == 0 || strcmp(tool, "ram_dump") == 0)
         return "no bounded RAM map is linked into this build";
     if (strcmp(tool, "ram_execute") == 0)
