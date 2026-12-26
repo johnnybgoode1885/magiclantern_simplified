@@ -300,24 +300,27 @@ static void mlv_play_delete_request()
     mlv_play_show_dlg(0, "Stopping...");
 }
 
-/* returns 1 and the ID shared by all files of one recording, 0 if this is no MLV file */
+/* returns 1 and the ID shared by all files of one recording, 0 if this is no MLV file, -1 if it cannot be read */
 static int mlv_play_read_guid(char *filename, uint64_t *guid)
 {
     mlv_file_hdr_t *hdr = fio_malloc(sizeof(mlv_file_hdr_t));
     if(!hdr)
     {
-        return 0;
+        return -1;
     }
     
-    int ok = 0;
+    int ok = -1;
     FILE *f = FIO_OpenFile(filename, O_RDONLY | O_SYNC);
     if(f)
     {
-        ok = FIO_ReadFile(f, hdr, sizeof(mlv_file_hdr_t)) == sizeof(mlv_file_hdr_t)
-             && !memcmp(hdr->fileMagic, "MLVI", 4);
+        int read = FIO_ReadFile(f, hdr, sizeof(mlv_file_hdr_t));
+        if(read >= 0)
+        {
+            ok = read == sizeof(mlv_file_hdr_t) && !memcmp(hdr->fileMagic, "MLVI", 4);
+        }
         FIO_CloseFile(f);
     }
-    if(ok)
+    if(ok == 1)
     {
         *guid = hdr->fileGuid;
     }
@@ -352,7 +355,12 @@ static int mlv_play_delete_work(char *filename)
     
     /* the main file is deleted first, so remember which recording this is */
     uint64_t main_guid = 0;
-    int have_guid = is_mlv && mlv_play_read_guid(filename, &main_guid);
+    int have_guid = is_mlv ? mlv_play_read_guid(filename, &main_guid) : 0;
+    if(have_guid < 0)
+    {
+        trace_write(mlv_play_trace_ctx, "  Cannot be read!");
+        return 0;
+    }
     
     while (1)
     {
@@ -440,7 +448,13 @@ static int mlv_play_delete_work(char *filename)
             if (is_mlv && !(same_card && state < 2))
             {
                 uint64_t guid = 0;
-                if (!have_guid || !mlv_play_read_guid(current_file, &guid) || guid != main_guid)
+                int have_other = mlv_play_read_guid(current_file, &guid);
+                if (have_other < 0)
+                {
+                    trace_write(mlv_play_trace_ctx, "  cannot be read");
+                    return 0;
+                }
+                if (!have_guid || !have_other || guid != main_guid)
                 {
                     trace_write(mlv_play_trace_ctx, "  other recording, keeping");
                     continue;
