@@ -42,7 +42,8 @@ enum _FILER_OP {
     FILE_OP_NONE,
     FILE_OP_COPY,
     FILE_OP_MOVE,
-    FILE_OP_PREVIEW
+    FILE_OP_PREVIEW,
+    FILE_OP_REPLACE = 0x100     /* flag: replace existing files */
 };
 
 #define MAX_FILETYPE_HANDLERS 32
@@ -56,6 +57,7 @@ struct filetype_handler
 //Global values
 static char gPath[FIO_MAX_PATH_LENGTH];
 static char gStatusMsg[60];
+static int asked_op = 0;    /* copy or move, waiting for permission to replace files */
 static unsigned int op_mode;
 
 static int cf_present;
@@ -538,6 +540,10 @@ MFILE_SEM (
     FILES_LIST *mf = mfile_root;
     strcpy(tmpdst,gPath);
 
+    int skipped = 0;
+    int replace = op & FILE_OP_REPLACE;
+    op &= ~FILE_OP_REPLACE;
+
     int copy = (op == FILE_OP_COPY);
     int move = (op == FILE_OP_MOVE);
     ASSERT(copy || move);
@@ -561,6 +567,13 @@ MFILE_SEM (
             // src and dst are identical. skip this transaction.
             continue;
         }
+
+        if (!replace && is_file(dstfile))
+        {
+            /* appeared after asking, or not confirmed; keep both */
+            skipped++;
+            continue;
+        }
         
         snprintf(gStatusMsg, sizeof(gStatusMsg),
             "[%d/%d] %s %s to %s...", k, N,
@@ -577,6 +590,11 @@ MFILE_SEM (
         gStatusMsg[0] = 0;
     }
 
+    if (skipped)
+    {
+        NotifyBox(5000, "%d file(s) already exist, skipped.", skipped);
+    }
+
     mfile_clean_all();
 
     /* are we still in the same dir? rescan */
@@ -589,22 +607,60 @@ MFILE_SEM (
 )
 }
 
-static MENU_SELECT_FUNC(FileCopyStart)
+/* how many of the selected files would replace another file in the current directory? */
+static int count_conflicts()
 {
+    char dstfile[FIO_MAX_PATH_LENGTH];
+    int conflicts = 0;
+
+    for (FILES_LIST *mf = mfile_root->next; mf; mf = mf->next)
+    {
+        char *p = mf->name + strlen(mf->name);
+        while (p > mf->name && *p != '/') p--;
+        snprintf(dstfile, sizeof(dstfile), "%s%s", gPath, p + 1);
+        if (!streq(mf->name, dstfile) && is_file(dstfile)) conflicts++;
+    }
+    return conflicts;
+}
+
+/* existing files are only replaced after pressing SET a second time in the same directory */
+static void start_copy_or_move(int op)
+{
+    static char asked_path[FIO_MAX_PATH_LENGTH];
+    static int asked_conflicts = 0;
+    int conflicts = 0;
+
 MFILE_SEM (
-    task_create("filecopy_task", 0x1b, 0x4000, FileCopyOrMove, (void *)FILE_OP_COPY);
+    conflicts = count_conflicts();
+)
+    if (conflicts && !(asked_op == op && asked_conflicts == conflicts && streq(asked_path, gPath)))
+    {
+        asked_op = op;
+        asked_conflicts = conflicts;
+        snprintf(asked_path, sizeof(asked_path), "%s", gPath);
+        snprintf(gStatusMsg, sizeof(gStatusMsg), "%d file(s) exist here. SET again: replace", conflicts);
+        NotifyBox(5000, "%d file(s) already exist here.\nPress SET again to replace.", conflicts);
+        return;
+    }
+    asked_op = 0;
+    gStatusMsg[0] = 0;
+
+    if (conflicts) op |= FILE_OP_REPLACE;
+MFILE_SEM (
+    task_create("filecopy_task", 0x1b, 0x4000, FileCopyOrMove, (void *)(intptr_t)op);
     op_mode = FILE_OP_NONE;
 )
     ScanDir(gPath);
 }
 
+static MENU_SELECT_FUNC(FileCopyStart)
+{
+    start_copy_or_move(FILE_OP_COPY);
+}
+
 static MENU_SELECT_FUNC(FileMoveStart)
 {
-MFILE_SEM (
-    task_create("filemove_task", 0x1b, 0x4000, FileCopyOrMove, (void *)FILE_OP_MOVE);
-    op_mode = FILE_OP_NONE;
-)
-    ScanDir(gPath);
+    start_copy_or_move(FILE_OP_MOVE);
 }
 
 static MENU_SELECT_FUNC(FileOpCancel)
@@ -719,6 +775,7 @@ MFILE_SEM (
         mfile_add_tail(gPath);
 
     op_mode = FILE_OP_COPY;
+    asked_op = 0;
     BrowseUp();
 )
 }
@@ -730,6 +787,7 @@ MFILE_SEM (
         mfile_add_tail(gPath);
 
     op_mode = FILE_OP_MOVE;
+    asked_op = 0;
     BrowseUp();
 )
 }
