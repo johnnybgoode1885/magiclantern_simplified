@@ -155,12 +155,14 @@ static void compact_frame(uint32_t address)
     copy_count++;
 }
 
+#include "clip_time.h"
+
 /* With half rate, keep frames on even 40 ms steps from the first one. */
 static int skip_frame(uint32_t tick, uint32_t first_tick)
 {
     if (!raw4k_half_rate)
         return 0;
-    uint32_t step = ((uint32_t)(tick - first_tick) + 20000) / 40000;
+    uint32_t step = (clip_time_us(tick, first_tick) + 20000) / 40000;
     return step & 1;
 }
 
@@ -415,8 +417,7 @@ static int write_frame(FILE *file, const struct frame *frame, uint32_t number,
     vidf->blockSize = OUT_BLOCK;
     vidf->cropPosX = vidf->panPosX = out_x;
     vidf->cropPosY = vidf->panPosY = out_y;
-    int32_t offset = (int32_t)(frame->tick - first_tick);
-    vidf->timestamp = offset > 0 ? (uint32_t)offset : 0;
+    vidf->timestamp = clip_time_us(frame->tick, first_tick);
     vidf->frameNumber = number;
     int size = OUT_BLOCK;
     uint64_t started = get_us_clock();
@@ -1718,8 +1719,7 @@ static int fhd_write_run(struct output *out, int n, uint32_t number, uint32_t fi
         set_type(vidf, "VIDF");
         vidf->blockSize = FHD_STRIDE;
         vidf->frameSpace = FHD_SLOT_PAD - sizeof(*vidf);
-        int32_t offset = (int32_t)(fhd_ring.tick[slot] - first_tick);
-        vidf->timestamp = offset > 0 ? (uint32_t)offset : 0;
+        vidf->timestamp = clip_time_us(fhd_ring.tick[slot], first_tick);
         vidf->frameNumber = number + k;
     }
     void *start = (void *)(fhd_ring.addr[fhd_ring_peek(&fhd_ring, 0)] - FHD_SLOT_PAD);
