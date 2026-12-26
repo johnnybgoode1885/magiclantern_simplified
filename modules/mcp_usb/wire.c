@@ -453,6 +453,13 @@ void mcp_worker_housekeeping(void)
     mcp_bulk_service();
     mcp_reconcile_video_start();
     mcp_expire_lease();
+    {
+        /* Stopped on the camera: the time limit was for that take, not for the next one. */
+        static int seen;
+        if (!mcp_recording_owned || mcp_video_start_pending) seen = 0;
+        else if (plat_is_recording()) seen = 1;
+        else if (seen) { seen = 0; mcp_video_max_s = 0; }
+    }
     if (mcp_video_max_s && mcp_recording_owned && plat_is_recording() &&
         (uint32_t)plat_now_ms() - (uint32_t)mcp_video_start_ms >= mcp_video_max_s * 1000u) {
         plat_video_stop();
