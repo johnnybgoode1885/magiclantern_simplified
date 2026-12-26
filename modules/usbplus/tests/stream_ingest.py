@@ -38,12 +38,12 @@ def piece(index=0, total=1, guid=100, **flags):
                          33, 1, int(not flags.get("tail")), flags.get("blocks", 0), 25000, 1000)
     rawi = block(b"RAWI", struct.pack("<HH9i", W, H, 1, 0, H, W, W*14//8, W*H*14//8,
                                      14, 2048, 16383) + bytes(124))
-    wavi = block(b"WAVI", struct.pack("<HHIIHH", *take.WAVI))
+    wavi = block(b"WAVI", struct.pack("<HHIIHH", *flags.get("fmt", take.WAVI)))
     head = struct.pack("<I4HI", flags.get("seq", index), 0, 0, 0, 0, 0)
     img = flags.get("img", image())
     video = b"" if flags.get("tail") else block(b"VIDF", head + img, flags.get("video_ts", stamp))
-    audio = block(b"AUDF", struct.pack("<II", index, 0) + bytes(3840), flags.get("ts", stamp))
-    return mlvi + rawi + wavi + block(b"NULL", bytes(take.BLOCK)) + video + audio
+    audio = block(b"AUDF", struct.pack("<II", index, 0) + flags.get("pcm", bytes(3840)), flags.get("ts", stamp))
+    return mlvi + rawi + wavi + flags.get("metadata", b"") + block(b"NULL", bytes(take.BLOCK)) + video + audio
 
 
 class Camera:
@@ -75,6 +75,56 @@ def reject(callback, errors=(ValueError,)):
     except errors:
         return
     raise AssertionError("invalid take accepted")
+
+
+def stereo(root):
+    mirror = importlib.import_module("5d4_lj_mirror")
+    recover = importlib.import_module("5d4_mlv_recover").recover
+    repack = importlib.import_module("5d4_mlv_repack")
+    fmt = (1, 2, 48000, 192000, 4, 16)
+    pcm = struct.pack("<hh", -1234, 5678) * 1920
+    meta = b"".join(block(k, bytes(n - 16)) for k, n in
+                    ((b"RTCI", 44), (b"EXPO", 40), (b"LENS", 96), (b"WBAL", 44), (b"INFO", 128)))
+    mark = block(b"MARK", struct.pack("<I", 1), 123)
+    card, host = root / "stereo.MLV", root / "mirror.MLV"
+    split = card.with_suffix(".M00")
+    card.write_bytes(piece(0, 2, fmt=fmt, pcm=pcm, metadata=meta))
+    for bad in (piece(1, 2), piece(1, 2, fmt=fmt, pcm=pcm, ts=80000)):
+        split.write_bytes(bad)
+        reject(lambda: take.inspect(card))
+    split.write_bytes(piece(1, 2, fmt=fmt, pcm=pcm, metadata=meta) + mark)
+    report = take.inspect(card, True)
+    assert report["audio_channels"] == 2 and report["audio_samples"] == 3840
+    assert report["audio_end_minus_video_us"] == 0
+    extracted = root / "extracted.MLV"
+    assert recover(split, extracted)["audio_samples"] == 1920
+    assert recover(extracted)["audio_samples"] == 1920
+    split.unlink()
+    for bad in ((1, 2, 48000, 96000, 4, 16), (1, 2, 48000, 192000, 2, 16),
+                (1, 3, 48000, 288000, 6, 16), (1, 2, 44100, 176400, 4, 16)):
+        card.write_bytes(piece(fmt=bad, pcm=pcm))
+        reject(lambda: take.inspect(card))
+        reject(lambda: recover(card))
+    for bad in (piece(fmt=fmt, pcm=pcm[:-2]), piece(fmt=fmt, pcm=pcm, ts=1000)):
+        card.write_bytes(bad)
+        reject(lambda: take.inspect(card))
+        assert recover(card)["stop"] == "invalid b'AUDF'"
+    card.write_bytes(piece(fmt=fmt, pcm=pcm, blocks=1, metadata=meta) + mark)
+    restored = root / "restored.MLV"
+    assert recover(card, restored)["stop"] == "eof"
+    assert restored.read_bytes() == card.read_bytes()
+    assert repack.inspect(card)[-1]["audio_samples"] == 1920
+    # The USB header omits the card slate and trailing markers.
+    wire = piece(fmt=fmt, pcm=pcm)
+    vid, aud = wire.index(b"VIDF"), wire.index(b"AUDF")
+    events = (wire[:36] + bytes(8) + wire[44:wire.index(b"NULL")],
+              wire[vid:aud], wire[aud:])
+    with patch.object(mirror, "blocks", return_value=(b for b in events)):
+        assert mirror.capture(None, host, None)["audio_channels"] == 2
+    assert host.read_bytes().endswith(pcm)
+    assert mirror.compare(host, card)["audio_samples"] == 1920
+    host.write_bytes(host.read_bytes()[:-4] + struct.pack("<hh", 5678, -1234))
+    reject(lambda: mirror.compare(host, card))
 
 
 def test(root):
@@ -139,4 +189,5 @@ def test(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as temp:
+        stereo(Path(temp))
         test(Path(temp))

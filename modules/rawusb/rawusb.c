@@ -1892,6 +1892,11 @@ static int rawusb_upload(struct ptp_context *context, uint32_t page)
 }
 
 #ifdef USB_COMBINED
+#include "ml-cbr.h"
+extern int fio_usb_guard(int acquire) __attribute__((weak));
+static int (*volatile usb_guard_fn)(int) = fio_usb_guard;
+static void usb_only_unlock(void) { usb_guard_fn(0); }
+static int usb_only_lock(void) { return usb_guard_fn && usb_guard_fn(1); }
 #include "../usbplus/mirror.h"
 #include "../usbplus/stream.h"
 #include "../usbplus/ui.h"
@@ -1966,12 +1971,16 @@ static int rawusb_dispatch(void *unused, struct ptp_context *context, uint32_t o
         return context->send_resp(context->handle, &response);
     }
 #else
-    if (page >= MIRROR_BASE && page <= MIRROR_BASE + 2)
+    if (page >= MIRROR_BASE && page <= MIRROR_BASE + 4)
     {
         response.param_count = 0;
-        int ready = !usb_waiting() && usb_service == USB_DATA && !usb_mounted && !usb_stream_active() &&
+        int only = page == MIRROR_BASE + 3 || mirror.exclusive;
+        int start = page == MIRROR_BASE + 1 || page == MIRROR_BASE + 3;
+        int mode = only ? (usb_service == USB_PTP || usb_service == USB_DATA || usb_service == USB_WEBCAM)
+                        : usb_service == USB_DATA;
+        int ready = !usb_waiting() && mode && !usb_mounted && !usb_stream_active() &&
                     !usb_disconnect_pending && usb_cable_in() && !rawusb_stopping &&
-                    (page != MIRROR_BASE + 1 || !usb_blocked());
+                    (!start || !usb_blocked());
         if (!mirror_request(context, page, &response, ready)) response.id = PTP_RC_GeneralError;
         return context->send_resp(context->handle, &response);
     }
@@ -2123,7 +2132,7 @@ static int rawusb_status(void *unused, struct ptp_context *context, uint32_t opc
     /* Passive inspection leaves the dial available. A host control
      * session accepts the default, never the highlighted service. */
     unsigned cmd = page - USB_CONTROL_BASE;
-    if (page == RAWUSB_UPLOAD || page == RAWUSB_UPDATE || page == RAWUSB_RELOAD_PROBE ||
+    if (page == MIRROR_BASE + 3 || page == RAWUSB_UPLOAD || page == RAWUSB_UPDATE || page == RAWUSB_RELOAD_PROBE ||
         page == RAWUSB_RAW_PROGRESS || (cmd >= 1 && cmd <= 3) ||
         (cmd >= 16 && cmd < 16 + USB_RAMDISK) ||
         (cmd >= REMOTE_STATUS && cmd <= TEST_STOP) || cmd == 49 || cmd == 50 ||

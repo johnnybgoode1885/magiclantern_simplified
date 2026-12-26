@@ -20,6 +20,7 @@ from usb5d4_ptp import PTP, OK
 
 ingest = importlib.import_module("5d4_stream_ingest")
 OP, STOP, ARM, NEXT = 0xa1e9, 0x4c4a5000, 0x4c4a5001, 0x4c4a5002
+USB_ONLY, DRAIN, USB_ABI = STOP + 3, STOP + 4, 0x554C4A01
 CAP = 6 << 20
 SIZES = {(OP, NEXT): range(16, CAP + 2)}
 FAULTS = {1: "host fell behind", 2: "invalid block size", 3: "DMA failed", 4: "recorder error"}
@@ -32,17 +33,24 @@ def fingerprint(data):
     return ((h ^ data[-1]) * 16777619) & 0xffffffff
 
 
-def blocks(ptp, stop, wait):
-    code, body = ptp.call(OP, ARM)
+def blocks(ptp, stop, wait, poll=None, usb_only=False):
+    page = USB_ONLY if usb_only else ARM
+    code, body = ptp.call(OP, page)
+    if usb_only and code != OK:
+        raise RuntimeError("USB-only start refused. Check guarded core, paired modules, idle 1080p25 Live View, ML RAW lossless 14-bit and pre-record off.")
     if code != OK:
         raise RuntimeError("mirror unavailable, check paired modules, RAW video mode and memory")
     try:
-        if body or ptp.last_params not in ((ARM, 2, CAP), (ARM, 3, CAP)):
+        suffix = (USB_ABI,) if usb_only else ()
+        if body or ptp.last_params not in [(page, n, CAP) + suffix for n in (2, 3)]:
             raise RuntimeError("unexpected mirror revision")
-        print("Armed. Start and stop the lossless take on the camera.", file=sys.stderr, flush=True)
+        if poll is None and not usb_only:
+            print("Armed. Start and stop the lossless take on the camera.", file=sys.stderr, flush=True)
         deadline = time.monotonic() + wait
         count = 0
         while not stop.is_set():
+            if poll is not None:
+                poll()
             code, data = ptp.call(OP, NEXT)
             if code != OK or len(ptp.last_params) != 5:
                 raise RuntimeError("mirror ended without a trailer")
@@ -67,6 +75,8 @@ def blocks(ptp, stop, wait):
             yield data[:size]
             count += 1
             deadline = time.monotonic() + 15
+        if usb_only:
+            raise RuntimeError("USB-only capture interrupted. Incomplete MLV retained on PC.")
         raise RuntimeError("host capture interrupted, check the primary card take")
     finally:
         if not ptp.broken:
@@ -75,16 +85,21 @@ def blocks(ptp, stop, wait):
                 raise RuntimeError("mirror release failed")
 
 
-def capture(ptp, output, stop, wait=90, strict=False, decoder=None):
+def capture(ptp, output, stop, wait=90, strict=False, decoder=None, progress=None, poll=None, usb_only=False):
     if output.suffix.upper() != ".MLV" or output.exists() or output.is_symlink():
         raise ValueError("use a fresh output name ending in .MLV")
     partial = output.with_suffix(".partial.MLV")
     frames = audio = 0
     with partial.open("xb") as out:
-        with closing(blocks(ptp, stop, wait)) as stream:
+        with closing(blocks(ptp, stop, wait, poll, usb_only)) as stream:
             for index, data in enumerate(stream):
                 if index == 0:
                     hdr = ingest.MLVI.unpack_from(data)
+                    if usb_only and (hdr[8:] != (1, 0, 0, 25000, 1000) or
+                                     data[ingest.MLVI.size:ingest.MLVI.size+4] != b"RAWI" or
+                                     struct.unpack_from("<HH",data, ingest.MLVI.size + 16) != (2232,1261) or
+                                     struct.unpack_from("<iii",data, ingest.MLVI.size + 44) != (14,2048,16383)):
+                        raise ValueError("USB-only mode requires 2232 × 1261 RAW14 at 25p with PCM")
                     if hdr[0] != b"MLVI" or hdr[4:7] != (0, 1, 0) or hdr[7] != 33 or hdr[9]:
                         raise ValueError("invalid first MLV header")
                 else:
@@ -95,13 +110,18 @@ def capture(ptp, output, stop, wait=90, strict=False, decoder=None):
                     audio += name == b"AUDF"
                 if out.write(data) != len(data):
                     raise OSError("short host write")
+                if progress is not None:
+                    progress(frames, out.tell(), data)
         if not frames:
             raise ValueError("no video frames received")
         out.seek(36)
         out.write(struct.pack("<II", frames, audio))
         out.flush()
         os.fsync(out.fileno())
-    report = ingest.checked_take(partial, strict, decoder)
+    report = ingest.checked_take(partial, strict or usb_only, decoder)
+    if usb_only and (report["audio_channels"] != 1 or not report["audio_samples"] or
+                     abs(report["audio_end_minus_video_us"]) > 42):
+        raise ValueError("Missing or misaligned USB audio")
     if report["frames"] != frames or report["audio_blocks"] != audio:
         raise ValueError("mirror counts differ")
     if output.with_suffix(".M00").exists():

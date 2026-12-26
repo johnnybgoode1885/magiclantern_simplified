@@ -51,7 +51,7 @@ static int category(const struct codebook *table)
     return -1;
 }
 
-static int decode(unsigned width, unsigned height)
+static int decode(unsigned width, unsigned height, int preview)
 {
     size_t n = fread(input, 1, sizeof(input), stdin);
     REQUIRE(!ferror(stdin) && n <= LIMIT && n >= 100);
@@ -110,6 +110,7 @@ static int decode(unsigned width, unsigned height)
         int previous[2] = {above[0], above[1]};
         uint32_t packed = 0;
         unsigned used = 0, output = 0;
+        uint16_t pixels[MAX_WIDTH];
         uint8_t bytes[MAX_WIDTH * 14 / 8];
         for (unsigned x = 0; x < width; x++) {
             unsigned c = x & 1;
@@ -122,6 +123,10 @@ static int decode(unsigned width, unsigned height)
             REQUIRE(sample >= 0 && sample < (1 << 14));
             previous[c] = sample;
             if (x < 2) above[c] = sample;
+            if (preview) {
+                pixels[x] = sample;
+                continue;
+            }
             packed = (packed << 14) | (unsigned)sample;
             used += 14;
             if (used >= 16) {
@@ -129,6 +134,10 @@ static int decode(unsigned width, unsigned height)
                 bytes[output++] = packed >> used;
                 bytes[output++] = packed >> (used + 8);
             }
+        }
+        if (preview) {
+            REQUIRE(fwrite(pixels, sizeof(*pixels), width, stdout) == width);
+            continue;
         }
         REQUIRE(!used && fwrite(bytes, 1, output, stdout) == output);
     }
@@ -138,11 +147,13 @@ static int decode(unsigned width, unsigned height)
 
 int main(int argc, char **argv)
 {
-    if (argc != 3) return 2;
+    /* Native uint16 samples for the local GUI only. */
+    int preview = argc == 4 && !strcmp(argv[3], "--unpacked");
+    if (argc != 3 && !preview) return 2;
     unsigned width = strtoul(argv[1], NULL, 10), height = strtoul(argv[2], NULL, 10);
     if (!((width == 2232 && (height == 1261 || height == 936)) || (width == 1920 && height == 1080) ||
           (width == 1280 && height == 720))) return 2;
-    int rc = decode(width, height);
+    int rc = decode(width, height, preview);
     if (rc) fprintf(stderr, "invalid Canon SOF3 frame at check %d\n", rc);
     return rc ? 1 : 0;
 }

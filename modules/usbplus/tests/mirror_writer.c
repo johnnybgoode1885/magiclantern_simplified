@@ -7,6 +7,13 @@ uint32_t camera_model_id;
 static struct output take;
 static uint64_t total;
 
+/* Replace the parked DryOS supervisor and sensor only. */
+void fixture_usb_notify(void *data)
+{
+    /* Live View and recorder state come from fixture_restart_setup. */
+    mlv_lite_5d4_usb(USB_ONLY_EVENT, data);
+}
+
 int fixture_writer(unsigned kind, uint8_t *src, unsigned size)
 {
     switch (kind)
@@ -20,6 +27,15 @@ int fixture_writer(unsigned kind, uint8_t *src, unsigned size)
             fps_nom = 25000;
             session_guid = 100;
             memcpy(take.base, "B:/TEST.MLV", 12);
+            if (usb_pending)
+            {
+                usb_running = 1;
+                const struct lj_window *w = lj_window_for(0);
+                out_width = w->width;
+                out_height = w->height;
+                lj_aud_bytes_out = lj_aud_frames = 0;
+                return take.ok = write_headers(NULL,0,0,0);
+            }
             return open_chunk(&take);
         case 2:
         {
@@ -31,7 +47,7 @@ int fixture_writer(unsigned kind, uint8_t *src, unsigned size)
             lj_q[0].hdr = base;
             lj_q[0].addr = base + sizeof(mlv_vidf_hdr_t);
             lj_q[0].end = base + size;
-            lj_q[0].frame = 0; lj_q[0].tick = 100;
+            lj_q[0].frame = take.frames; lj_q[0].tick = 100 + take.frames*40000;
             int written = 0;
             return lj_write_run(&take, 0, 1, 100, &written, ~0u) && written == 1;
         }
@@ -39,6 +55,12 @@ int fixture_writer(unsigned kind, uint8_t *src, unsigned size)
             return take.ok && size > sizeof(mlv_audf_hdr_t) &&
                    lj_aud_emit(&take, (mlv_audf_hdr_t *)src, size - sizeof(mlv_audf_hdr_t), &total);
         case 4:
+            if (usb_pending)
+            {
+                if (usb_emit(0,NULL,0,0)) return 0;
+                usb_done(take.ok && take.frames && lj_aud_frames);
+                return 1;
+            }
             close_chunk(&take);
             usbplus_lj_v1(4, NULL, 0, 0);
             return take.ok && take.frames == 1;
