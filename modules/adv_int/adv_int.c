@@ -648,6 +648,13 @@ static int compute_ramp(int start_val, int end_val, int start_time, int end_time
     return (time - start_time) * (end_val - start_val) / (end_time - start_time) + start_val;
 }
 
+/* Canon accepts 1/3 and 1/2 EV steps */
+static int round_iso(int raw)
+{
+    static const int8_t nearest[8] = {0, 0, 3, 3, 4, 5, 5, 8};
+    return raw / 8 * 8 + nearest[raw % 8];
+}
+
 static unsigned int adv_int_cbr()
 {
     if(adv_int && keyframes)
@@ -700,7 +707,7 @@ static unsigned int adv_int_cbr()
             if(current_keyframe->iso && last_keyframe->iso)
             {
                 int computed = compute_ramp(last_keyframe->iso, current_keyframe->iso, last_keyframe->time,current_keyframe->time, ramp_time);
-                lens_set_rawiso(computed / 8 * 8); //round to nearest analog ISO
+                lens_set_rawiso(round_iso(computed));
             }
             if(current_keyframe->focus != last_keyframe->focus)
             {
