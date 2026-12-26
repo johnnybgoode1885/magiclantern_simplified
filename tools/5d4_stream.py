@@ -105,7 +105,7 @@ def index_path(path):
     return path.with_name(path.name + ".jsonl")
 
 
-def receive(ptp, path, frames, stop):
+def receive(ptp, path, frames, stop, progress=None):
     """Queue only host-owned buffers. Bound memory and stop on disk backlog."""
     work = queue.Queue(maxsize=4)
     failures = []
@@ -145,6 +145,8 @@ def receive(ptp, path, frames, stop):
                         raise RuntimeError("disk writer fell behind, stopped at the last queued frame") from error
                     count += 1
                     skips += frame.estimated_skips
+                    if progress is not None:
+                        progress(frame, skips)
         finally:
             while thread.is_alive():
                 try:

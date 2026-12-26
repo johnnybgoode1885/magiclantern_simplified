@@ -6948,6 +6948,34 @@ end:
     free(cfg);
 }*/
 
+#ifdef CONFIG_5D4
+/* Snapshot names and limits only. Never run display callbacks or export
+ * pointers into menus that can be removed between USB transactions. */
+int menu_5d4_descriptor(unsigned index, char menu_name[36], char item[36], int *low, int *high)
+{
+    if (!menu_sem || take_semaphore(menu_sem, 100)) return -1;
+    int found = 0;
+    for (struct menu *m = menus; m && !found; m = m->next)
+    {
+        if (m->no_name_lookup || !m->name || strlen(m->name)>34) continue;
+        for (struct menu_entry *e = m->children; e; e = e->next)
+        {
+            if (MENU_IS_PLACEHOLDER(e) || !e->name || !IS_ML_PTR(e->priv) ||
+                e->min >= e->max || strlen(e->name)>34 || e->shidden) continue;
+            if (index) { index--; continue; }
+            strcpy(menu_name, m->name);
+            strcpy(item, e->name);
+            *low = e->min;
+            *high = e->max;
+            found = 1;
+            break;
+        }
+    }
+    give_semaphore(menu_sem);
+    return found;
+}
+#endif
+
 int menu_get_value_from_script(const char* name, const char* entry_name)
 {
     struct menu_entry * entry = entry_find_by_name(name, entry_name);

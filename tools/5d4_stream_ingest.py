@@ -27,6 +27,11 @@ RASTERS = {(2232, 1261), (1920, 1080), (1280, 720), (2232, 936)}
 WAVI = (1, 1, 48000, 96000, 2, 16)
 
 
+PCM_FORMATS = (WAVI, (1, 2, 48000, 192000, 4, 16))
+# Fixed clip_data blocks and trailing markers from the 5D4 writer.
+METADATA = {b"RTCI": 44, b"EXPO": 40, b"LENS": 96, b"WBAL": 44, b"INFO": 128, b"MARK": 20}
+
+
 def require(valid, detail):
     if not valid:
         raise ValueError(detail)
@@ -96,6 +101,7 @@ def inspect(path, strict=False, decoder=None, media_hash=None, timeline=None):
     require(not path.with_suffix(f".M{total-1:02d}").exists(), "extra split piece, inspect MLVI fileCount")
     previous, prev_ts, gaps, worst, count = None, None, 0, 0, 0
     audio_bytes = audio_blocks = 0
+    pcm = None
     missing_slots = gap_intervals = video_bytes = peak_second = 0
     window = deque(maxlen=25)
     window_bytes = 0
@@ -175,20 +181,24 @@ def inspect(path, strict=False, decoder=None, media_hash=None, timeline=None):
                     local_count += 1
                     count += 1
                 elif key == b"WAVI":
-                    require(audio and not wavi and length == 32 and struct.unpack("<HHIIHH", body) == WAVI,
-                            "unexpected audio format")
+                    require(audio and not wavi and length == 32, "unexpected WAVI")
+                    fmt = struct.unpack("<HHIIHH", body)
+                    require(fmt in PCM_FORMATS and pcm in (None, fmt), "unexpected or changed audio format")
+                    pcm = fmt
                     wavi = True
                 elif key == b"AUDF":
                     require(wavi and length >= 24, "missing WAVI or short AUDF")
                     number, skip = struct.unpack_from("<II", body)
                     samples = len(body) - 8 - skip
-                    require(number == audio_blocks and samples > 0 and not samples % 2
-                            and abs(ts - audio_bytes * 1000000 // WAVI[3]) <= 1, "bad PCM size or timing")
+                    require(number == audio_blocks and samples > 0 and not samples % pcm[4]
+                            and abs(ts - audio_bytes * 1000000 // pcm[3]) <= 1, "bad PCM size or timing")
                     if media_hash is not None:
                         media_hash.update(head)
                         media_hash.update(body)
                     audio_blocks += 1
                     audio_bytes += samples
+                elif key in METADATA:
+                    require(length == METADATA[key], f"invalid {key!r} size")
                 else:
                     require(key in (b"IDNT", b"RAWC"), f"unexpected block {key!r}")
             # Older finalized clips wrote zero even with PCM. A nonzero
@@ -205,11 +215,12 @@ def inspect(path, strict=False, decoder=None, media_hash=None, timeline=None):
                 video_end_us=video_end, video_bytes=video_bytes,
                 required_video_Bps_25p=video_bytes * 25 // count,
                 peak_25_frames_bytes=peak_second or None,
-                audio_end_minus_video_us=(audio_bytes * 1000000 // WAVI[3] - video_end) if audio else None,
+                audio_end_minus_video_us=(audio_bytes * 1000000 // pcm[3] - video_end) if audio else None,
                 guid=f"{guid:016x}", width=geometry[0], height=geometry[1],
                 sof_precision=14, black=geometry[3], white=geometry[4], frames=count,
                 missing_ordinals=gaps, longest_interval_us=worst, audio_blocks=audio_blocks,
-                audio_samples=audio_bytes // 2, pieces=pieces)
+                audio_channels=pcm[1] if pcm else 0,
+                audio_samples=audio_bytes // pcm[4] if pcm else 0, pieces=pieces)
 
 
 def checked_usb(ptp, page, sizes):

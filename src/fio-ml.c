@@ -7,6 +7,11 @@
 #include "beep.h"
 #include "config.h"
 #include "fio-ml.h"
+#ifdef CONFIG_5D4
+#include "fio-usb-guard.h"
+#else
+#define FIO_MUTATION_IF(condition, failure)
+#endif
 
 #if defined(MODULE)
     #error "Module builds shouldn't use fio-ml.c directly!  Call the exports of ML!"
@@ -392,6 +397,7 @@ FILE* _FIO_OpenFile(const char* filename, unsigned mode );
 /* this one returns 0 on error, just like in plain C */
 FILE* FIO_OpenFile(const char* filename, unsigned mode )
 {
+    FIO_MUTATION_IF(mode & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND), NULL);
     char new_filename[FIO_MAX_PATH_LENGTH];
 
     if (filename == NULL)
@@ -442,6 +448,7 @@ int FIO_GetFileSize64(const char * filename, uint64_t * size)
 int _FIO_RemoveFile(const char * filename);
 int FIO_RemoveFile(const char * filename)
 {
+    FIO_MUTATION_IF(1, -1);
     char new_filename[FIO_MAX_PATH_LENGTH];
     if (filename == NULL)
     {
@@ -509,6 +516,7 @@ struct file_info convert_fio_file_info(struct fio_file *fio_file)
 int _FIO_CreateDirectory(const char * dirname);
 int FIO_CreateDirectory(const char * dirname)
 {
+    FIO_MUTATION_IF(1, -1);
     char new_dirname[FIO_MAX_PATH_LENGTH];
     if (dirname == NULL)
     {
@@ -524,6 +532,7 @@ int FIO_CreateDirectory(const char * dirname)
 int _FIO_RenameFile(const char * src, const char * dst);
 int FIO_RenameFile(const char * src, const char * dst)
 {
+    FIO_MUTATION_IF(1, -1);
     char newSrc[FIO_MAX_PATH_LENGTH];
     char newDst[FIO_MAX_PATH_LENGTH];
     if (src == NULL)
@@ -541,6 +550,7 @@ int FIO_RenameFile(const char * src, const char * dst)
 #else
 int FIO_RenameFile(const char * src, const char * dst)
 {
+    FIO_MUTATION_IF(1, -1);
     // FIO_RenameFile not known, or doesn't work
     // emulate it by copy + erase (poor man's rename :P )
     if (src == NULL)
@@ -652,6 +662,7 @@ static FILE* _FIO_CreateFileEx(const char* name)
 
 FILE* FIO_CreateFile(const char* name)
 {
+    FIO_MUTATION_IF(1, NULL);
     char new_name[FIO_MAX_PATH_LENGTH];
     if (name == NULL)
     {
@@ -698,6 +709,7 @@ int FIO_ReadFile( FILE* stream, void* ptr, size_t count )
 // even that doesn't let you read back data without the close and open.
 int FIO_WriteFile( FILE* stream, const void* ptr, size_t count )
 {
+    FIO_MUTATION_IF(1, -1);
     /* we often assumed that the FIO routines will somehow care for buffers being still in cache.
        proven by the fact that even canon calls FIO_WriteFile with cached memory as source.
        that was simply incorrect. force cache flush if the buffer is a cachable one.
@@ -719,6 +731,7 @@ int FIO_WriteFile( FILE* stream, const void* ptr, size_t count )
 
 FILE* FIO_CreateFileOrAppend(const char* name)
 {
+    FIO_MUTATION_IF(1, NULL);
     if (name == NULL)
     {
         DryosDebugMsg(0, 15, "F_cfoa NULL");
@@ -756,6 +769,7 @@ static int copy_file_size(const char * filename, uint64_t * size, uint64_t * mas
 /* An existing destination is replaced; callers that need to keep it must check first. */
 int FIO_CopyFile(const char * src, const char * dst)
 {
+    FIO_MUTATION_IF(1, -1);
     if (src == NULL)
     {
         return -1;
@@ -826,6 +840,7 @@ int FIO_CopyFile(const char * src, const char * dst)
 
 int FIO_MoveFile(const char * src, const char * dst)
 {
+    FIO_MUTATION_IF(1, -1);
     if (src == NULL)
     {
         return -1;

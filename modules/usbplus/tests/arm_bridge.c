@@ -8,6 +8,11 @@
 #include "../../rawusb/rawusb.h"
 
 typedef uint32_t u32;
+#include "../usb_only.h"
+static unsigned cli(void) { return 0; }
+static void sei(unsigned irq) { (void)irq; }
+#include "../../../src/fio-usb-guard.h"
+void fixture_usb_notify(void *data);
 #define CAP ((6u << 20) + 128u)
 static __attribute__((noreturn)) void finish(int status)
 {
@@ -65,12 +70,14 @@ static struct file *lookup(const char *name)
 }
 struct file *FIO_OpenFile(const char *name, unsigned flags)
 {
+    CHECK(!fio_usb_locked);
     struct file *f = lookup(name);
     if (f) f->pos = 0;
     return f;
 }
 struct file *FIO_CreateFile(const char *name)
 {
+    CHECK(!fio_usb_locked);
     struct file *f = lookup(name);
     if (!f) for (unsigned i = 0; i < 16; i++)
         if (!files[i].path[0]) { f = files+i; break; }
@@ -103,6 +110,7 @@ int FIO_ReadFile(struct file *f, void *buf, unsigned n)
 }
 int FIO_WriteFile(struct file *f, const void *buf, unsigned n)
 {
+    CHECK(!fio_usb_locked);
     CHECK(f && f->pos <= CAP && n <= CAP-f->pos);
     memcpy(f->bytes+f->pos, buf, n);
     f->pos += n;
@@ -116,6 +124,7 @@ int64_t FIO_SeekSkipFile(struct file *f, int64_t pos, int whence)
 }
 int FIO_RemoveFile(const char *name)
 {
+    CHECK(!fio_usb_locked);
     struct file *f = lookup(name);
     if (!f) return -1;
     f->path[0] = 0;
@@ -123,6 +132,7 @@ int FIO_RemoveFile(const char *name)
 }
 int FIO_RenameFile(const char *from, const char *to)
 {
+    CHECK(!fio_usb_locked);
     struct file *f = lookup(from);
     if (!f || lookup(to)) return -1;
     strcpy(f->path, to);
@@ -156,6 +166,11 @@ static unsigned fault, current_task=42, recorder_task=60;
 static void *park_context[5];
 void ml_notify_cbr(const char *event, void *data)
 {
+    if (!strcmp(event,USB_ONLY_EVENT)) {
+        CHECK(fio_usb_locked && !fio_begin_mutation());
+        fixture_usb_notify(data);
+        return;
+    }
     if (!strcmp(event,"5d4_raw_restart")) {
         if (fault != 16) fixture_restart_notify(data);
         return;
@@ -321,6 +336,9 @@ void _start(void)
     while (cfg->name && strcmp(cfg->name, "usb_default")) cfg++;
     CHECK(cfg->name && !strcmp(cfg->ref->key, "usb.default") && !*cfg->ref->value);
     files_ready = 1;
+    int entered = fio_begin_mutation();
+    CHECK(entered && !fio_usb_guard(1));
+    fio_end_mutation(&entered);
     FIO_WriteFile(FIO_CreateFile("ML/LOGS/RAWTRACE.CSV"),"test\n",5);
     /* Minimal boot sector for read-only transport tests. */
     struct file *img = FIO_CreateFile("B:/MLDISK.IMG");
@@ -402,5 +420,6 @@ void _start(void)
         if (sent) io(1,download,sent);
     }
     CHECK(!used);
+    CHECK(!fio_usb_locked);
     finish(0);
 }

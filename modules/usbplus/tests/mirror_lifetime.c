@@ -28,6 +28,17 @@ static int hpcopy_reserve(int *ch) { *ch = 12; return 0; }
 static int hpcopy_release(int ch) { assert(ch == 12); return 0; }
 static int xdmac_copy_sync(int, void *, void *, unsigned);
 static int usb_send_buffer(struct ptp_context *, const void *, unsigned);
+#include "../usb_only.h"
+static unsigned supported, locked, recorder, waited;
+static void msleep(unsigned n) { assert(!irq_depth && locked); waited+=n; }
+static int usb_only_lock(void) { assert(!locked); return locked=supported; }
+static void usb_only_unlock(void) { assert(locked); locked=0; }
+static void ml_notify_cbr(const char *event, void *data)
+{
+    struct usb_only_request *r=data;
+    assert(!strcmp(event,USB_ONLY_EVENT) && r->abi==USB_ONLY_ABI && locked);
+    r->accepted=recorder;
+}
 #include "../mirror.h"
 
 static uint8_t data[1024];
@@ -81,5 +92,28 @@ int main(void)
     fail_send = 1;
     assert(!mirror_request(NULL, MIRROR_BASE+2, &msg, 1));
     assert(!allocated && !usb_mirror_active());
+    assert(!mirror_request(NULL,MIRROR_BASE+3,&msg,1)); /* no core */
+    supported=1;
+    assert(!mirror_request(NULL,MIRROR_BASE+3,&msg,1)); /* no recorder */
+    assert(!locked && !allocated);
+    recorder=1;
+    for (int i=0;i<3;i++) {
+        assert(mirror_request(NULL,MIRROR_BASE+3,&msg,1) && locked);
+        assert(usb_only_publish(1,data,sizeof(data),0));
+        if (i==0) now+=3001;
+        if (i==1) usb_mirror_close();
+        if (i==2) {
+            for (int j=0;j<3;j++) assert(usb_only_publish(3,data,sizeof(data),0));
+            assert(!usb_only_publish(3,data,sizeof(data),0));
+            assert(waited==250 && mirror.fault==1);
+            usb_mirror_close();
+        }
+        usb_mirror_poll();
+        assert(locked && allocated && !usb_only_publish(0,NULL,0,0));
+        assert(usb_only_publish(5,NULL,0,0));
+        usb_mirror_poll();
+        assert(!locked && !allocated && !usb_mirror_active());
+    }
+    puts("USB-only guard, refusal, timeout, disconnect and queue exhaustion passed");
     puts("mirror low memory, timer wrap, cancellation during DMA and concurrent send failure passed");
 }

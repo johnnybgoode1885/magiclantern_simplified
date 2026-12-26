@@ -46,7 +46,7 @@ class Session(PTP):
         self.events = iter(())
 
     def emit(self, event, data=b"", source=1):
-        gap = struct.unpack_from("<I", data, 28)[0] if event == 2 else 0
+        gap = struct.unpack_from("<I", data, 28)[0] if source in (1, 2) and event == 2 else 0
         self.out.child.stdin.write(struct.pack("<4I", source, event, gap, len(data)) + data)
         self.out.child.stdin.flush()
 
