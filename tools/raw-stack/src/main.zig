@@ -151,6 +151,24 @@ pub fn main() !u8 {
     }
 }
 
+/// Is this the name of an MLV file or one of its pieces (.MLV, .M00 ... .M99)?
+/// The last argument is the output, so a forgotten output name would make
+/// the last recording the output, and opening it for writing erases it.
+fn isRecordingName(path: []const u8) bool {
+    const ext = std.fs.path.extension(path);
+    if (ext.len != 4) return false;
+    if (std.ascii.eqlIgnoreCase(ext, ".mlv")) return true;
+    return std.ascii.toLower(ext[1]) == 'm' and std.ascii.isDigit(ext[2]) and std.ascii.isDigit(ext[3]);
+}
+
+fn refuseOutput(stderr: anytype, command: []const u8, path: []const u8) !u8 {
+    try stderr.print(
+        "raw-stack {s}: the last argument is the output, and '{s}' is a recording. Add an output name.\n",
+        .{ command, path },
+    );
+    return 2;
+}
+
 /// dark-subtract MASTER_DARK IN.mlv [IN2.mlv ...] OUT[.fits|.bin]
 /// Master dark is a raw u16 little-endian file (typically the output of
 /// `mean-frame` or `median-frame` run over a set of dark-frame
@@ -170,6 +188,7 @@ fn runDarkSubtract(allocator: std.mem.Allocator, args: [][:0]u8) !u8 {
     const dark_path = args[0];
     const out_path = args[args.len - 1];
     const inputs = args[1 .. args.len - 1];
+    if (isRecordingName(out_path)) return refuseOutput(stderr, "dark-subtract", out_path);
 
     // Load master dark as raw u16 LE.
     var dark_file = std.fs.cwd().openFile(dark_path, .{}) catch |err| {
@@ -362,6 +381,7 @@ fn runSigmaStack(allocator: std.mem.Allocator, args: [][:0]u8) !u8 {
     }
     const out_path = positional.items[positional.items.len - 1];
     const inputs = positional.items[0 .. positional.items.len - 1];
+    if (isRecordingName(out_path)) return refuseOutput(stderr, "sigma-stack", out_path);
 
     var dims: ?struct { w: i32, h: i32 } = null;
     var samples = std.ArrayList(std.ArrayList(u16)).init(allocator);
@@ -594,6 +614,7 @@ fn runMedianFrame(allocator: std.mem.Allocator, args: [][:0]u8) !u8 {
     }
     const out_path = args[args.len - 1];
     const inputs = args[0 .. args.len - 1];
+    if (isRecordingName(out_path)) return refuseOutput(stderr, "median-frame", out_path);
 
     var dims: ?struct { w: i32, h: i32 } = null;
 
@@ -826,6 +847,7 @@ fn runMeanFrame(allocator: std.mem.Allocator, args: [][:0]u8) !u8 {
     }
     const out_path = args[args.len - 1];
     const inputs = args[0 .. args.len - 1];
+    if (isRecordingName(out_path)) return refuseOutput(stderr, "mean-frame", out_path);
 
     var dims: ?struct { w: i32, h: i32 } = null;
     var running_sum: ?[]u64 = null;
@@ -1327,4 +1349,11 @@ fn runInspect(allocator: std.mem.Allocator, args: [][:0]u8) !u8 {
 
 test "version flag is recognised" {
     try std.testing.expectEqual(@as(?Subcommand, .version), parseSubcommand("--version"));
+}
+
+test "a recording is not accepted as output" {
+    try std.testing.expect(isRecordingName("a/M26-1200.MLV"));
+    try std.testing.expect(isRecordingName("clip.m07"));
+    try std.testing.expect(!isRecordingName("mean.fits"));
+    try std.testing.expect(!isRecordingName("out.bin"));
 }
