@@ -61,11 +61,13 @@ void *calloc(size_t nmemb, size_t size)
 
 void *realloc(void *ptr, size_t size)
 {
+    extern size_t __mem_size(void *buf);
     void *ret = malloc(size);
     
-    if (ptr)
+    /* on failure, the old block must remain valid */
+    if (ptr && ret)
     {
-        memcpy(ret, ptr, size);
+        memcpy(ret, ptr, MIN(size, __mem_size(ptr)));
         free(ptr);
     }
     

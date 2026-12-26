@@ -1006,6 +1006,12 @@ void* __mem_malloc(size_t size, unsigned int flags, const char *file, unsigned i
     return 0;
 }
 
+/* size requested when this buffer was allocated */
+size_t __mem_size(void *buf)
+{
+    return ((struct memcheck_hdr *)((unsigned int)buf - MEM_SEC_ZONE))->length;
+}
+
 void __mem_free(void *buf)
 {
     if (!buf)
