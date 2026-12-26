@@ -702,7 +702,14 @@ static inline int32_t raw_to_8bit(int32_t raw, int32_t wb, struct raw_info * raw
 static int dng_thumbnail_pixel(struct raw_info *info, int x, int y)
 {
     if (info->bits_per_pixel != 12)
+    {
+        #ifdef CONFIG_MAGICLANTERN
+        /* the image may be in another buffer than the one from LiveView */
+        return raw_get_pixel_ex(info->buffer, x, y);
+        #else
         return get_raw_pixel(x, y);
+        #endif
+    }
     const uint16_t *row = (const void *)((const uint8_t *)info->buffer + y * info->pitch);
     const uint16_t *p = row + (x / 4) * 3;
     switch (x & 3)
