@@ -161,10 +161,23 @@ static const char * list_dir(const char * dir, int depth)
     if (!f)
         return "Not enough memory";
     struct fio_dirent * e = FIO_FindFirstEx(dir, f);
+    for (int i = 0; i < 3 && IS_ERROR(e); i++)
+    {
+        msleep(100);
+        e = FIO_FindFirstEx(dir, f);
+    }
     if (IS_ERROR(e))
     {
         free(f);
-        return depth ? 0 : "Can't read the card";       /* an empty folder has no first entry */
+        if (!depth)
+            return "Can't read the card";
+        /* An empty folder has no first entry, but Canon returns the same value for a read error.
+         * These are never empty in a working installation. */
+        if (!strcasecmp(dir, "B:/ML/") || !strcasecmp(dir, "B:/ML/SETTINGS/") ||
+            !strcasecmp(dir, "B:/ML/MODULES/") || !strcasecmp(dir, "B:/ML/FONTS/"))
+            return "Can't read an ML folder";
+        printf("[cardfmt] %s looks empty\n", dir);
+        return 0;
     }
     do
     {
