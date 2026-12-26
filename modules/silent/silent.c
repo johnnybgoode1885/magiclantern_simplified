@@ -527,24 +527,23 @@ static int save_lossless_dng(char * filename, struct raw_info * raw_info)
         return 0;
     }
 
+    int ok = 0;
     ASSERT(out_suite->size == max_compressed_size);
 
     out_raw_info.frame_size = lossless_compress_raw(&out_raw_info, out_suite);
 
     if (out_raw_info.frame_size > out_suite->size)
     {
-        bmp_printf( FONT_MED, 0, 83, "Warning: output truncated (%s)", format_memory_size(out_suite->size));
-        out_raw_info.frame_size = out_suite->size;
+        bmp_printf( FONT_MED, 0, 83, "Compressed image too large (%s)", format_memory_size(out_suite->size));
     }
-
-    if (out_raw_info.frame_size > 0)
+    else if (out_raw_info.frame_size > 0)
     {
         out_raw_info.buffer = GetMemoryAddressOfMemoryChunk(GetFirstChunkFromSuite(out_suite));
 
-        if (!save_dng(filename, &out_raw_info))
+        ok = save_dng(filename, &out_raw_info);
+        if (!ok)
         {
             bmp_printf( FONT_MED, 0, 83, "DNG save error (card full?)");
-            return 0;
         }
     }
     else
@@ -553,7 +552,7 @@ static int save_lossless_dng(char * filename, struct raw_info * raw_info)
     }
 
     shoot_free_suite(out_suite);
-    return 1;
+    return ok;
 }
 
 static int silent_pic_save_file(struct raw_info * raw_info)
