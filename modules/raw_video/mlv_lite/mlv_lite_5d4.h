@@ -5,7 +5,9 @@
 #include <ml-cbr.h>
 
 extern int raw_5d4_shoot_mode;
+extern int raw_5d4_scene, raw_5d4_shot, raw_5d4_take, raw_5d4_marker;
 #ifdef MLV_5D4_RECORDER
+ml_cbr_action mlv_lite_5d4_usb(const char *event, void *data);
 ml_cbr_action mlv_lite_5d4_remote(const char *event, void *data);
 
 ml_cbr_action mlv_lite_5d4_restart(const char *event, void *data);

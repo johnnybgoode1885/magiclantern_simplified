@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 /* 70D audio-common.c peak history and dB thresholds adapted to the
- * writer's 48 kHz mono s16 stream. Never retain a pointer to the ring. */
+ * writer's 48 kHz s16 stream. Never retain a pointer to the ring. */
 struct pcm_monitor {
     unsigned enabled, ahead, samples, skipped, rails, peak, quiet, longest;
     unsigned block, count, recent[6], latest, last_ms, drops;
@@ -39,14 +39,14 @@ static inline void pcm_window(struct pcm_monitor *m)
     m->count=m->block=0;
 }
 
-static inline void pcm_samples(struct pcm_monitor *m, const volatile int16_t *p,
-                               unsigned n)
+static inline void pcm_lane(struct pcm_monitor *m, const volatile int16_t *p,
+                               unsigned n,unsigned stride)
 {
     unsigned peak=m->block, quiet=m->quiet, longest=m->longest, rails=m->rails;
     m->samples+=n;
     for (unsigned i=0;i<n;i++)
     {
-        int sample=p[i];
+        int sample=p[i*stride];
         unsigned mag=sample<0 ? -sample : sample;
         if (mag>peak) peak=mag;
         if (sample==32767 || sample==-32768) rails++;
@@ -66,34 +66,59 @@ static inline void pcm_samples(struct pcm_monitor *m, const volatile int16_t *p,
     if (peak>m->peak) m->peak=peak;
 }
 
+static inline void pcm_samples(struct pcm_monitor *m,const volatile int16_t *p,unsigned n)
+{
+    pcm_lane(m,p,n,1);
+}
+
 /* ahead counts bytes already scanned but still queued. Scan at most
  * half a second per writer pass. Never advance the writer or delay a
  * scheduled flush to complete a measurement. */
-static inline unsigned pcm_poll(struct pcm_monitor *m, const volatile int16_t *ring,
+static inline unsigned pcm_poll_input(struct pcm_monitor *m,struct pcm_monitor *r, const volatile int16_t *ring,
     unsigned cap, unsigned pos, unsigned avail, unsigned budget, uint32_t now)
 {
-    if (!m->enabled || !ring || !cap || (cap|pos)&1 || avail>cap || avail<=m->ahead)
+    unsigned step=r ? 4 : 2;
+    if (!m->enabled || !ring || !cap || (cap|pos)&(step-1) || avail>cap || avail<=m->ahead)
         return 0;
-    unsigned n=(avail-m->ahead)&~1u;
-    if (n>budget) n=budget&~1u;
+    unsigned n=(avail-m->ahead)&~(step-1);
+    if (n>budget) n=budget&~(step-1);
     if (!n) return 0;
     unsigned off=(pos%cap+m->ahead)%cap;
     unsigned first=n<cap-off ? n : cap-off;
-    pcm_samples(m,ring+off/2,first/2);
-    if (first<n) pcm_samples(m,ring,(n-first)/2);
+    for (unsigned i=0;i<step/2;i++)
+    {
+        struct pcm_monitor *lane=i ? r : m;
+        pcm_lane(lane,ring+off/2+i,first/step,step/2);
+        if (first<n) pcm_lane(lane,ring+i,(n-first)/step,step/2);
+    }
     m->ahead+=n;
     m->last_ms=now;
     return n;
 }
 
-static inline void pcm_release(struct pcm_monitor *m, unsigned bytes)
+static inline unsigned pcm_poll(struct pcm_monitor *m,const volatile int16_t *ring,
+    unsigned cap,unsigned pos,unsigned avail,unsigned budget,uint32_t now)
+{
+    return pcm_poll_input(m,0,ring,cap,pos,avail,budget,now);
+}
+
+static inline void pcm_release_input(struct pcm_monitor *m,struct pcm_monitor *r,unsigned bytes)
 {
     if (m->ahead>=bytes) m->ahead-=bytes;
     else
     {
-        m->skipped+=(bytes-m->ahead)/2;
+        m->skipped+=(bytes-m->ahead)/(r ? 4 : 2);
+        if (r)
+        {
+            r->quiet=r->count=r->block=r->latest=0;
+            for (int i=0;i<6;i++) r->recent[i]=0;
+        }
         m->ahead=m->quiet=m->count=m->block=m->latest=0;
         for (int i=0;i<6;i++) m->recent[i]=0;
     }
+}
+static inline void pcm_release(struct pcm_monitor *m,unsigned bytes)
+{
+    pcm_release_input(m,0,bytes);
 }
 #endif

@@ -1411,7 +1411,7 @@ static int lj_write_run(struct output *out, uint32_t t, int n, uint32_t first_ti
         out->ok = 0;
         return 0;
     }
-    if (out->written + bytes > FILE_LIMIT)
+    if (!usb_running && out->written + bytes > FILE_LIMIT)
     {
         uint32_t rollover=rp_now();
         close_chunk(out);
@@ -1439,11 +1439,27 @@ static int lj_write_run(struct output *out, uint32_t t, int n, uint32_t first_ti
         vidf->cropPosY = vidf->panPosY = out_y;
 #ifdef USB_LJ_MIRROR
         uint32_t mirror=rp_now();
-        usbplus_lj_v1(2, vidf, vidf->blockSize, vidf->frameSpace);
+        if (usb_running)
+        {
+            if (!usb_emit(2, vidf, vidf->blockSize, vidf->frameSpace))
+            {
+                out->ok = 0;
+                return 0;
+            }
+        }
+        else mirror_send(2, vidf, vidf->blockSize, vidf->frameSpace);
         rp_elapsed(RP_mirror,mirror);
 #endif
     }
     rp_elapsed(RP_headers,headers);
+    if (usb_running)
+    {
+        write_bytes += bytes;
+        out->written += bytes;
+        out->frames += k;
+        *written_frames = k;
+        return k;
+    }
     if (rp_on) rp->write_epoch++;
     uint64_t started = get_us_clock();
     if (rp_on)
@@ -1511,10 +1527,11 @@ static uint32_t lj_sess_ms;
  * Sync: the first sample's time is estimated as min over callbacks of (callback time - bytes so far / byte
  * rate); samples before the first video frame are dropped, a late start is led in with silence. */
 #define LJ_AUD_RATE 48000
-#define LJ_AUD_CH 1
+#define LJ_AUD_CH (out_audio_ch == 2 ? 2u : 1u)
 #define LJ_AUD_BPS (LJ_AUD_RATE * LJ_AUD_CH * 2)
-#define LJ_AUD_BUF 0x000C0000u             /* 768 KB region: 64 B header room + byte ring (~8 s) */
-#define LJ_AUD_CAP (LJ_AUD_BUF - 64u)
+#define LJ_AUD_BUF 0x000C0000u
+#define LJ_AUD_RESERVE (LJ_AUD_BUF * LJ_AUD_CH) /* 768 KiB per channel: 64 B header room + byte ring (~8 s) */
+#define LJ_AUD_CAP (LJ_AUD_RESERVE - 64u)
 #define LJ_AUD_BATCH (LJ_AUD_BPS * 4)       /* write audio in >= 4 s blocks */
 static uint32_t lj_aud_base, lj_aud_param[9];
 static volatile uint32_t lj_aud_wpos, lj_aud_rpos, lj_aud_drop, lj_aud_stop_seen, lj_aud_on, lj_aud_cbs;
@@ -1529,8 +1546,20 @@ static int lj_prewrite;
 static int out_audio_ch_dead;
 /* Older cores may lack the non-asserting task allocator. Refuse a take
  * there instead of calling the Canon wrapper that asserts on exhaustion. */
-extern WEAK_FUNC(ret_0) int task_create_optional(const char *, uint32_t, uint32_t,
+#ifdef MLV_5D4_DUAL
+/* The packaged recorder requires this export for both capture engines. */
+extern int task_create_optional(const char *, uint32_t, uint32_t, void (*)(void *), void *);
+#else
+static int lj_no_task(const char *name, uint32_t priority, uint32_t stack,
+                      void (*entry)(void *), void *arg)
+{
+    (void)name; (void)priority; (void)stack; (void)entry; (void)arg;
+    return 0;
+}
+extern WEAK_FUNC(lj_no_task) int task_create_optional(const char *, uint32_t, uint32_t,
                                                   void (*)(void *), void *);
+
+#endif
 
 static int lj_start_workers(int encode)
 {
@@ -1617,7 +1646,7 @@ static void lj_wlog(uint32_t t0_us, uint64_t off, uint32_t bytes, int aud)
 }
 static uint32_t lj_aud_skip_left, lj_aud_frames, lj_aud_started_write, lj_aud_err, lj_aud_bytes_out;
 static int32_t lj_aud_offset_us;
-static uint8_t lj_aud_zero[sizeof(mlv_audf_hdr_t) + LJ_AUD_BPS / 2] __attribute__((aligned(32)));
+static uint8_t lj_aud_zero[sizeof(mlv_audf_hdr_t) + LJ_AUD_RATE * 2u] __attribute__((aligned(32)));
 
 #include "pcm_ui.h"
 
@@ -1626,28 +1655,31 @@ static inline uint8_t *lj_aud_ptr(uint32_t count)
     return (uint8_t *)((lj_aud_base + 64u + count % LJ_AUD_CAP) | 0x40000000);
 }
 /* src 0: silence */
-static void lj_aud_put(uint32_t src, uint32_t n)
+static uint32_t lj_aud_put(uint32_t pos, uint32_t src, uint32_t n)
 {
     while (n)
     {
-        uint32_t room = LJ_AUD_CAP - lj_aud_wpos % LJ_AUD_CAP, k = MIN(n, room);
+        uint32_t room = LJ_AUD_CAP - pos % LJ_AUD_CAP, k = MIN(n, room);
         if (src)
         {
-            memcpy(lj_aud_ptr(lj_aud_wpos), (void *)(src | 0x40000000), k);
+            memcpy(lj_aud_ptr(pos), (void *)(uintptr_t)(src | 0x40000000), k);
             src += k;
         }
-        else memset(lj_aud_ptr(lj_aud_wpos), 0, k);
-        lj_aud_wpos += k;
+        else memset(lj_aud_ptr(pos), 0, k);
+        pos += k;
         n -= k;
     }
+    return pos;
 }
 static volatile uint32_t lj_aud_take, lj_aud_idle_cbs, lj_aud_boot_starts;
 static void lj_aud_receive(uint32_t obj)
 {
     uint64_t now = get_us_clock();
     uint32_t ad1 = LJ_W(obj + 0xd4), sz1 = LJ_W(obj + 0xd8), ad2 = LJ_W(obj + 0xdc), sz2 = LJ_W(obj + 0xe0);
-    if (sz1 > 0x100000) sz1 = 0;
-    if (sz2 > 0x100000) sz2 = 0;
+    if ((sz1 && (!ad1 || sz1 > 0x100000 || ad1+sz1 < ad1)) ||
+        (sz2 && (!ad2 || sz2 > 0x100000 || ad2+sz2 < ad2)) ||
+        ((sz1+sz2) & (2*LJ_AUD_CH-1)))
+    { lj_aud_drop++; return; }
     uint32_t n = sz1 + sz2;
     lj_aud_cbs++;
     lj_aud_bytes_in += n;
@@ -1661,18 +1693,25 @@ static void lj_aud_receive(uint32_t obj)
         return;
     /* keep 64 B free behind the read position: the writer puts the AUDF header there */
     uint32_t room = LJ_AUD_CAP - 64 - (lj_aud_wpos - lj_aud_rpos);
+    uint32_t pos = lj_aud_wpos;
     if (lj_aud_gap)
     {
         /* Sound was lost while the ring was full. Put silence in its place, so that
-         * the rest stays in sync. A long gap takes several callbacks. */
-        uint32_t k = MIN(MIN(lj_aud_gap, room), LJ_AUD_BPS);
-        lj_aud_put(0, k);
+         * the rest stays in sync. A long gap takes several callbacks. Whole pairs only. */
+        uint32_t k = MIN(MIN(lj_aud_gap, room), LJ_AUD_BPS) & ~(2*LJ_AUD_CH-1);
+        if (pos+k < pos) k = 0;
+        pos = lj_aud_put(pos, 0, k);
         lj_aud_gap -= k;
         room -= k;
+        __asm__ volatile ("" ::: "memory");
+        lj_aud_wpos = pos;
     }
-    if (lj_aud_gap || n > room) { lj_aud_gap += n; lj_aud_drop++; return; }
-    if (sz1) lj_aud_put(ad1, sz1);
-    if (sz2) lj_aud_put(ad2, sz2);
+    if (lj_aud_gap || n > room || pos+n < pos) { lj_aud_gap += n; lj_aud_drop++; return; }
+    /* The DMA wrap can fall between L and R. Publish only whole pairs. */
+    if (sz1) pos=lj_aud_put(pos,ad1,sz1);
+    if (sz2) pos=lj_aud_put(pos,ad2,sz2);
+    __asm__ volatile ("" ::: "memory");
+    lj_aud_wpos=pos;
 }
 /* Close admission before draining the ring. Never hold the interrupt
  * mask across the PCM copy or stop the boot-lifetime Canon stream. */
@@ -1704,6 +1743,8 @@ static void lj_aud_stop(void)
 
 static void lj_aud_stop_cb(uint32_t r0, uint32_t r1) { lj_aud_stop_seen++; }
 
+#include "lj_stereo.h"
+
 /* v27: Canon's stream stop (FE27412A) leaves the music ADC unable to deliver data again until a restart
  * (audprb2 fresh boot: 1st start 2 callbacks, starts 2-5 none; restoring mode word A5A8 and the rec object
  * words does not help, audfix). So the stream is started once per boot and kept running; takes only switch
@@ -1711,13 +1752,15 @@ static void lj_aud_stop_cb(uint32_t r0, uint32_t r1) { lj_aud_stop_seen++; }
 static int lj_aud_start(void)
 {
     lj_aud_take = 0;
-    sound_meter=(struct pcm_monitor){.enabled=out_audio_ch && sound_display};
+    sound_channels=out_audio_ch;
+    sound_right=sound_meter=(struct pcm_monitor){.enabled=out_audio_ch && sound_display};
     lj_aud_wpos = lj_aud_rpos = lj_aud_drop = lj_aud_stop_seen = lj_aud_cbs = 0;
     lj_aud_bytes_in = 0; lj_aud_t0 = 0; lj_aud_t0_valid = 0; lj_aud_gap = 0;
     lj_aud_skip_left = lj_aud_frames = lj_aud_started_write = lj_aud_err = lj_aud_bytes_out = 0;
     lj_aud_offset_us = 0; lj_aud_settle_ms = 0; out_audio_ch_dead = 0;
     if (!out_audio_ch) { lj_aud_err |= 0x20; return 0; }
     if (!lj_aud_base) { lj_aud_err |= 0x10; return 0; }
+    if (out_audio_ch==2) return stereo_begin();
     if (lj_aud_on)
     {
         lj_aud_take = 1;    /* stream already running from an earlier take: reuse it */
@@ -1727,8 +1770,9 @@ static int lj_aud_start(void)
     int (*stream_start)(uint32_t *) = (void *)0xfe274233;
     if (music_mode(1) || LJ_W(0xa5a4 + 0x1c) != 1) { lj_aud_err |= 4; return 0; }
     memset(lj_aud_param, 0, sizeof(lj_aud_param));
-    lj_aud_param[3] = LJ_AUD_RATE; lj_aud_param[4] = 16; lj_aud_param[5] = LJ_AUD_CH;
-    lj_aud_param[6] = (uint32_t)lj_aud_rec_cb; lj_aud_param[7] = (uint32_t)lj_aud_stop_cb;
+    lj_aud_param[3] = LJ_AUD_RATE; lj_aud_param[4] = 16; lj_aud_param[5] = 1;
+    lj_aud_param[6] = (uintptr_t)lj_aud_rec_cb;
+    lj_aud_param[7] = (uintptr_t)lj_aud_stop_cb;
     lj_aud_take = 1;
     if (stream_start(lj_aud_param)) { lj_aud_stop(); lj_aud_err |= 8; return 0; }
     lj_aud_on = 1;
@@ -1739,7 +1783,7 @@ static int lj_aud_start(void)
 static int lj_aud_emit(struct output *out, mlv_audf_hdr_t *h, uint32_t data, uint64_t *total_written)
 {
     uint32_t bytes = sizeof(*h) + data;
-    if (out->written + bytes > FILE_LIMIT)
+    if (!usb_running && out->written + bytes > FILE_LIMIT)
     {
         uint64_t before = out->written;
         close_chunk(out);
@@ -1756,10 +1800,10 @@ static int lj_aud_emit(struct output *out, mlv_audf_hdr_t *h, uint32_t data, uin
     uint32_t tw = (uint32_t)get_us_clock();
     lj_hb_mark();
 #ifdef USB_LJ_MIRROR
-    usbplus_lj_v1(3, h, bytes, 0);
+    if (!usb_running) mirror_send(3, h, bytes, 0);
 #endif
     uint32_t audio_write=rp_now();
-    int wr = FIO_WriteFile(out->file, h, bytes);
+    int wr = usb_running ? (usb_emit(3,h,bytes,0) ? (int)bytes : -1) : FIO_WriteFile(out->file, h, bytes);
     rp_elapsed(RP_audio_write,audio_write);
     lj_wlog(tw, out->written, bytes, 1);   /* negative kB = audio */
     if (wr != (int)bytes)
@@ -1843,9 +1887,10 @@ static int lj_aud_write(struct output *out, uint32_t first_tick, uint32_t limit,
             if (sound_meter.drops!=lj_aud_drop)
             {
                 sound_meter.drops=lj_aud_drop;
-                sound_meter.quiet=0;
+                sound_meter.quiet=sound_right.quiet=0;
             }
-            budget-=pcm_poll(&sound_meter,(const volatile int16_t *)lj_aud_ptr(0),
+            budget-=pcm_poll_input(&sound_meter,out_audio_ch==2 ? &sound_right : NULL,
+                             (const volatile int16_t *)lj_aud_ptr(0),
                              LJ_AUD_CAP,lj_aud_rpos,avail,budget,get_ms_clock());
         }
         if (!avail || (!final && avail < LJ_AUD_BATCH))
@@ -1856,7 +1901,7 @@ static int lj_aud_write(struct output *out, uint32_t first_tick, uint32_t limit,
         mlv_audf_hdr_t *h = (mlv_audf_hdr_t *)(lj_aud_ptr(lj_aud_rpos) - sizeof(mlv_audf_hdr_t));
         if (!lj_aud_emit(out, h, seg, total_written))
             return 0;
-        if (sound_meter.enabled) pcm_release(&sound_meter,seg);
+        if (sound_meter.enabled) pcm_release_input(&sound_meter,out_audio_ch==2 ? &sound_right : NULL,seg);
         lj_aud_rpos += seg;
     }
 }
@@ -1965,6 +2010,8 @@ static void lj_save_log(const char *name, struct card_info *card, uint32_t saved
     my_fprintf(log, "\n  canon_conflict=%u ch8_idle_max_us=%u", lj_canon_conflict, lj_idle_max_us);
     my_fprintf(log, "\n  prewrite=%d setup_ms=%d first_queue_ms=%d writer_sem=%d",
                lj_prewrite, (int)lj_setup_ms, (int)lj_first_queue_ms, !!lj_writer_sem);
+    my_fprintf(log, "\n  channels=%d stereo_phase=%d stereo_fault=%u",
+        sound_channels, (int)stereo_phase, stereo_fault);
     my_fprintf(log, "\n  audio on=%d cbs=%d bytes_in=%d bytes_out=%d AUDF=%d drops=%d offset_us=%d err=%x stop_seen=%d settle_ms=%d boot_starts=%d idle_cbs=%d\n  warmup blocks=%d max_ms=%d",
         (int)lj_aud_started_write, (int)lj_aud_cbs, (int)lj_aud_bytes_in, (int)lj_aud_bytes_out, (int)lj_aud_frames,
         (int)lj_aud_drop, (int)lj_aud_offset_us, (int)lj_aud_err, (int)lj_aud_stop_seen, (int)lj_aud_settle_ms, (int)lj_aud_boot_starts, (int)lj_aud_idle_cbs, (int)lj_warmup_blocks, (int)lj_warmup_max_ms);
@@ -2053,7 +2100,7 @@ static void lj_save_log(const char *name, struct card_info *card, uint32_t saved
 
 static int lj_start_requested(void)
 {
-    return raw4k_enabled && ml_rec_request && lv && movie_is_fhd25() &&
+    return (!usb_running || usb_emit(0,NULL,0,0)) && raw4k_enabled && ml_rec_request && lv && movie_is_fhd25() &&
            !RECORDING_H264 && !(srm_held && srm_pending());
 }
 
@@ -2107,7 +2154,18 @@ static void record_lj_session(void)
     }
 
     const int ram=rp_mode!=RP_DISK;
-    const int sound=raw_sound;
+    const int disk=!ram && !usb_running;
+    const int sound=usb_running ? 1 : raw_sound;
+    if (sound<0 || sound>2 || (sound && stereo_phase!=ST_IDLE) || (sound==2 && lj_aud_on))
+    {
+        NotifyBox(5000,"RAW sound: restart camera first");
+        return;
+    }
+    if (sound==2 && (RECORDING_H264 || !stereo_ready()))
+    {
+        NotifyBox(5000,"RAW stereo: sound device busy");
+        return;
+    }
     const unsigned batch_limit=rp_batch_limit(rp_on && !ram ? rp_batch_menu : 0,2u*LJ_RUN_MAX);
     if (ram && (sound || raw_lossless!=1 || history_choice || !rp_on)) return;
     if (!rp_begin())
@@ -2123,11 +2181,11 @@ static void record_lj_session(void)
     lj_origin_frame=lj_event=0;
     lj_watch=(struct pre_watch){0};
     lj_auto_mode=armed ? history_trigger : 0;
-    lj_prewrite = !ram && !armed && lj_prewrite_ptr && *lj_prewrite_ptr == 1;
+    lj_prewrite = disk && !armed && lj_prewrite_ptr && *lj_prewrite_ptr == 1;
     lj_first_queue_ms = 0;
     lj_canon_conflict = 0;
     lj_timing_valid = 0;
-    lj_verify = lj_verify_menu;
+    lj_verify = !usb_running && lj_verify_menu;
     lj_exp_count = lj_exp_dropped = 0;
     if (lj_verify) lj_exposure_note(-1, get_us_clock());
     memset(&lj_rows, 0, sizeof(lj_rows));
@@ -2204,13 +2262,13 @@ static void record_lj_session(void)
 
     /* Latch the preset once. Menu redraws and LV readiness checks must
      * never change the encoder while a clip is in progress. */
-    lj_active_window = lj_window_for(*lj_area_ptr);
+    lj_active_window = lj_window_for(usb_running ? 0 : *lj_area_ptr);
     out_width = lj_active_window->width;
     out_height = lj_active_window->height;
     out_x = lj_active_window->x;
     out_y = lj_active_window->y;
-    const int format = lj_record_format(raw_lossless);
-    const int advise = lj_table_advice && !ram && (format == LJ_CANON14 || format == LJ_CANON12);
+    const int format = usb_running ? LJ_CANON14 : lj_record_format(raw_lossless);
+    const int advise = lj_table_advice && disk && (format == LJ_CANON14 || format == LJ_CANON12);
     lj_stock_bits = lj_alt_bits = 0;
     lj_bits = lj_depth(format);
     lj_huff_error = 0;
@@ -2256,22 +2314,23 @@ static void record_lj_session(void)
         out_lj92 = out_audio_ch = 0;
         return;
     }
-    struct card_info *card = raw_card();
+    struct card_info *card = disk ? raw_card() : NULL;
     struct output out = {0};
     lj_prime_us = (uint32_t)get_us_clock()-prime_clock;
     rp_elapsed(RP_canon_prime,prime_start);
     uint32_t name_start=rp_now();
-    if (!ram)
+    if (disk)
     {
         make_file_name(card, out.base, sizeof(out.base));
+        clip_info_begin();
         rp_elapsed(RP_filename,name_start);
     }
-    out_audio_ch = sound ? LJ_AUD_CH : 0; /* v19/v22 menu: WAVI header; AUDF blocks follow if audio starts */
+    out_audio_ch = sound; /* Freeze channel count for the ring and every split WAVI. */
     rp_mark(RP_OPEN);
-    int file_ok = ram || open_chunk(&out);
+    int file_ok = ram || (usb_running ? (out.ok = write_headers(NULL,0,0,0)) : open_chunk(&out));
     rp_mark(RP_HEADER);
     uint32_t query=rp_now();
-    uint64_t free_bytes = ram ? 0 : card_free_bytes(card);
+    uint64_t free_bytes = disk ? card_free_bytes(card) : 0;
     if (!ram) rp_elapsed(RP_space_query,query);
     uint64_t total_written = 0;
 
@@ -2284,9 +2343,9 @@ static void record_lj_session(void)
     {
         snprintf(status, sizeof(status), "Lossless: %s", file_ok ? "no SRM memory" : "file error");
         REC_LINE(0,4000,"RAW: %s",status);
-        if (!ram) close_chunk(&out);
+        if (disk) close_chunk(&out);
 #ifdef USB_LJ_MIRROR
-        if (!ram) usbplus_lj_v1(5, NULL, 0, 0);
+        if (disk) mirror_send(5, NULL, 0, 0);
 #endif
         lj_disable_save_raw();
         srm_release_all();
@@ -2305,9 +2364,9 @@ static void record_lj_session(void)
     {
         snprintf(status, sizeof(status), "Lossless: no room for thumb+ring");
         REC_LINE(0,4000,"RAW: %s",status);
-        if (!ram) close_chunk(&out);
+        if (disk) close_chunk(&out);
 #ifdef USB_LJ_MIRROR
-        if (!ram) usbplus_lj_v1(5, NULL, 0, 0);
+        if (disk) mirror_send(5, NULL, 0, 0);
 #endif
         lj_disable_save_raw();
         srm_release_all();
@@ -2335,16 +2394,19 @@ static void record_lj_session(void)
         dma_clean_range(lj_area_start[lj_nareas], lj_area_end[lj_nareas] - lj_area_start[lj_nareas]);
         lj_nareas++;
     }
+    /* Keep room for a 16 MiB warm-up in grant zero. Take stereo
+     * from the next SRM grant when available, before ring expansion. */
+    lj_aud_base = 0;
+    unsigned audio_area=out_audio_ch==2 && lj_nareas>1 ? 1 : 0;
+    unsigned reserve=out_audio_ch==2 && !lj_prewrite ? 0x00800000u : 0x01000000u;
+    if (out_audio_ch && lj_area_end[audio_area]-lj_area_start[audio_area] > reserve+LJ_AUD_RESERVE)
+    {
+        lj_area_end[audio_area] -= LJ_AUD_RESERVE;
+        lj_aud_base = lj_area_end[audio_area];
+    }
     /* The first-job grants already own all prime inputs, thumb and audio.
      * Run the optional general allocation in parallel with the ring kick. */
     lj_shoot_begin(ram ? 0 : raw_5d4_shoot_mode);
-    /* v19: audio slots (768 KB) from the end of the first output area (~17 MB; the 16 MB warm-up still fits). */
-    lj_aud_base = 0;
-    if (out_audio_ch && lj_area_end[0] - lj_area_start[0] > 0x01000000u + LJ_AUD_BUF)
-    {
-        lj_area_end[0] -= LJ_AUD_BUF;
-        lj_aud_base = lj_area_end[0];
-    }
     lj_alloc_area = 0;
     lj_alloc_pos = lj_area_start[0];
     /* v20: start audio before the warm-up write: Canon's ADC delivered its first sample 62 ms after the first
@@ -2403,14 +2465,19 @@ static void record_lj_session(void)
     rp_mark(RP_AUDIO);
     lj_hb_start(rp_on && !ram);
     /* Direct start leaves the whole output pool available for real frames. */
-    int prepared = lj_prepare_card(&out, card, free_bytes);
-    if (!prepared || !lj_start_requested())
+    int stereo_failed = out_audio_ch==2 && (!audio_active || !stereo_has_pcm());
+    int prepared = usb_running ? (audio_active && !out_audio_ch_dead && lj_aud_cbs && lj_aud_t0_valid) :
+                   !stereo_failed && lj_prepare_card(&out, card, free_bytes);
+    if (out_audio_ch==2 && !stereo_has_pcm()) stereo_failed=1;
+    int requested=lj_start_requested();
+    if (stereo_failed || !prepared || !requested)
     {
         if (!ram) lj_aud_stop();
+        if (out_audio_ch==2) stereo_finish();
         lj_hb_stop();
-        if (!ram) close_chunk(&out);
+        if (disk) close_chunk(&out);
 #ifdef USB_LJ_MIRROR
-        if (!ram) usbplus_lj_v1(5, NULL, 0, 0);
+        if (disk) mirror_send(5, NULL, 0, 0);
 #endif
         lj_disable_save_raw();
         /* No encoder has started. Only SRM slot 0 can be a live
@@ -2419,7 +2486,9 @@ static void record_lj_session(void)
         if (!lj_engine_dead) srm_release_all();
         out_lj92 = out_audio_ch = 0;
         snprintf(status, sizeof(status), "%s", lj_engine_dead ? "DMA fault. Restart camera." :
-                 prepared ? "Start cancelled" : "Card warm-up failed");
+                 stereo_phase==ST_LOCKED ? "Stereo fault. Restart camera." :
+                 stereo_failed && requested ? "Stereo input failed" :
+                 prepared || stereo_failed ? "Start cancelled" : "Card warm-up failed");
         REC_LINE(0,4000,"RAW: %s",status);
         return;
     }
@@ -2429,14 +2498,14 @@ static void record_lj_session(void)
                                    out_width,out_height,14,lj_bits};
     meter_begin(&lj_meter,raw_meter_menu,meter_time());
     if (meter_sparse_mode(raw_meter_menu-1)) lj_meter.stride=2;
-    if (cache_lj && !rp_on)
+    if (disk && cache_lj && !rp_on)
     {
         strip=fio_malloc(sizeof(*strip));
         if (strip) memset(strip,0,sizeof(*strip));
     }
     struct lj_budget scene={0};
-    const int pressure = adaptive_io == 2 && !ram;
-    const int adaptive = pressure || (adaptive_io && !rp_on && !ram && ml_rec_request!=REMOTE_TAKE_REQUEST);
+    const int pressure = adaptive_io == 2 && disk;
+    const int adaptive = pressure || (adaptive_io && !rp_on && disk && ml_rec_request!=REMOTE_TAKE_REQUEST);
     budget_to=0;
     struct queue_trend trend={.tick=get_ms_clock()};
     uint32_t capacity_bytes=0;
@@ -2467,7 +2536,7 @@ static void record_lj_session(void)
     struct remaining_window remaining = { .start_ms = osd_start_ms };
     clip_begin();
     settings_begin();
-    const int estimate_left = show_remaining;
+    const int estimate_left = disk && show_remaining;
     if (ram) NotifyBox(12000,"RAM test: %s, NO CLIP. REC stops",rp_mode==RP_CAPTURE_ONLY?"capture":"encode");
     /* The writer draws the armed/recording status below. */
 
@@ -2477,6 +2546,8 @@ static void record_lj_session(void)
     int failures = !workers_ok, have_first = 0;
     for (;;)
     {
+        if (usb_running && (!usb_emit(0,NULL,0,0) || lj_aud_drop || lj_aud_err ||
+                            lj_stats[3] || lj_stats[4] || lj_stats[5])) ml_rec_request = 0;
         if (ml_rec_request && RECORDING_H264) lj_canon_conflict = 1;
         int recording = raw4k_enabled && ml_rec_request && lv && movie_is_fhd25() && !RECORDING_H264;
         if (ram && (uint32_t)(get_ms_clock()-osd_start_ms)>=10000)
@@ -2525,7 +2596,7 @@ static void record_lj_session(void)
         if (armed)
         {
             uint32_t now=get_ms_clock();
-            if (!recording || !ml_rec_request || lj_aud_drop ||
+            if (!recording || !ml_rec_request || lj_aud_drop || (out_audio_ch==2 && stereo_fault) ||
                 (ml_rec_request==RAW_ARMED && now-osd_start_ms>=60000))
             {
                 cancelled=1;
@@ -2603,6 +2674,7 @@ static void record_lj_session(void)
             armed=0;
             osd_start_ms=osd_last_ms=remaining.start_ms=now;
             settings_begin();
+            clip_info_settings();   /* the wait may have been long */
             osd_last_ms=now-500; /* refresh the recording status immediately */
         }
         /* Write during the take, including while an encode is in flight. */
@@ -2637,7 +2709,7 @@ static void record_lj_session(void)
             uint64_t before = out.written;
             int chunk = out.chunk;
             int wrote_ok = 0;
-            if (free_bytes <= RESERVE_BYTES + total_written + out.written + 16 * 1024 * 1024)
+            if (disk && free_bytes <= RESERVE_BYTES + total_written + out.written + 16 * 1024 * 1024)
             {
                 /* Treat the reserve as terminal. Otherwise the failure path
                  * retires one frame and continues capturing without saving. */
@@ -2750,12 +2822,13 @@ static void record_lj_session(void)
             if (recording && !backlog) sound_draw(osd_last_ms);
             int lost = (int)(lj_stats[3] + lj_stats[4] + lj_stats[5]);
             REC_LINE(recording,0,
-                       "%s%02d:%02d %dx%d %u.%u MB/s %d lost Q%d %d/%d",
+                       "%s%02d:%02d %dx%d %u.%u MB/s %d lost Q%d %d/%d%s",
                        recording ? (policy.ms ? "REC -" : "REC ") : "SAVE ",
                        seconds / 60, seconds % 60, (int)out_width, (int)out_height,
-                       WRITE_RATE_MB, lost, (int)(lj_qhead - lj_qtail), (int)saved, (int)lj_stats[1]);
+                       WRITE_RATE_MB, lost, (int)(lj_qhead - lj_qtail), (int)saved, (int)lj_stats[1],
+                       clip_marks_osd());
             snprintf(status, sizeof(status), "Lossless %s: %d enc, %d saved, %d lost, %d retries",
-                     card->type, (int)lj_stats[1], (int)saved,
+                     usb_running ? "USB" : card->type, (int)lj_stats[1], (int)saved,
                      (int)(lj_stats[3] + lj_stats[4] + lj_stats[5]), (int)lj_stats[2]);
             rp_elapsed(RP_osd,draw);
         }
@@ -2784,15 +2857,17 @@ static void record_lj_session(void)
     rec_clear();
     uint32_t target = have_first && out.ok && out_audio_ch ? lj_aud_limit(first_tick) : 0;
     if (!ram) lj_aud_finish(first_tick, target);
+    if (out_audio_ch==2) stereo_finish();
     lj_hb_stop();
     if (have_first && out.ok && !lj_aud_write(&out, first_tick, target, 1, &total_written))
         failures++;
     if (target && out.ok && (lj_aud_drop || lj_aud_bytes_out != target))
         lj_aud_err |= 0x100;
     int count = out.chunk + !!(out.frames || out.audio_frames);
-    if (!ram)
+    if (disk)
     {
         uint32_t closing=rp_now();
+        write_marks(&out);
         if (!out.ok) mlv_stop_flags |= 8;
         close_chunk(&out);
         if (!out.ok) mlv_stop_flags |= 8;
@@ -2802,13 +2877,20 @@ static void record_lj_session(void)
             NotifyBox(4000, "RAW: clip count not written to every piece");
         }
         if (!out.ok && !failures) failures++;
+        clip_info_done(out.base, saved, header_blocks_bytes());
         rp_elapsed(RP_close,closing);
     }
 #ifdef USB_LJ_MIRROR
-    if (!ram) usbplus_lj_v1(!lj_huff_error && saved && out.ok && !failures && !mlv_stop_flags && (!out_audio_ch || !lj_aud_err) ? 4 : 5,
+    if (disk) mirror_send(!lj_huff_error && saved && out.ok && !failures && !mlv_stop_flags && (!out_audio_ch || !lj_aud_err) ? 4 : 5,
                   NULL, 0, 0);
 #endif
-    if (!ram && !strip && saved && out.ok && !failures)
+    if (usb_running)
+        usb_success = saved && saved == lj_stats[0] && !lj_canon_conflict && !srm_pending_seen &&
+                      !lj_engine_dead && !lj_huff_error && out.ok && !failures &&
+                      !mlv_stop_flags && !clip.invalid && !clip.gaps && !lj_stats[3] &&
+                      !lj_stats[4] && !lj_stats[5] && out_audio_ch==1 && lj_aud_frames &&
+                      !lj_aud_err && !lj_aud_drop && target && lj_aud_bytes_out==target;
+    if (disk && !strip && saved && out.ok && !failures)
     {
         snprintf(review_name,sizeof(review_name),"%s",out.base);
         review_guid=session_guid;
@@ -2818,7 +2900,7 @@ static void record_lj_session(void)
         review_header=header_bytes();
         play_w=out_width; play_h=out_height;
     }
-    if (!ram && !cancelled && !failures && out.ok && !rp_on)
+    if (disk && !cancelled && !failures && out.ok && !rp_on)
     {
         budget_from=format;
         budget_crop=out_width*65536u+out_height;
@@ -2830,17 +2912,26 @@ static void record_lj_session(void)
     }
     review_first=lj_origin_frame;
     rp_mark(RP_CLOSE);
-    if (!ram) take_finish("LJ92",saved,lj_stats[3]+lj_stats[4]+lj_stats[5],failures,policy.reason);
+    if (disk)
+    {
+        take_finish("LJ92",saved,lj_stats[3]+lj_stats[4]+lj_stats[5],failures,policy.reason);
+        take_report.lj = 1;
+        take_report.audio = take_audio(out_audio_ch, target, lj_aud_bytes_out, lj_aud_drop, lj_aud_err);
+        take_report.audio_drops = lj_aud_drop;
+        take_report.gaps = clip.gaps;
+        if (saved && clip.frames == saved && !clip.invalid && out.ok && !failures)
+            take_report.rate = take_kbps(write_bytes, 0, clip.elapsed + clip.period);
+    }
     if (lj_verify) lj_exposure_note(-2, get_us_clock());
     /* No more encoder or writer users. Release before opening the log.
      * A failed encoder stop may still have DMA targeting either pool. */
     if (!lj_engine_dead) lj_shoot_release();
-    if (!ram && !cancelled) lj_save_log(file_ok ? out.base : "(no file)", card, saved, failures, first_tick);
+    if (disk && !cancelled) lj_save_log(file_ok ? out.base : "(no file)", card, saved, failures, first_tick);
     /* v33: keep LTKIDS armed between takes. lj_disarm's lv_set_raw_wp(2) after take 1 put Canon in the
      * 2304x1290 layout for takes 2+, while ch8 kept the 2248 size (row shear). */
     lj_disable_save_raw();
     if (!lj_engine_dead) srm_release_all();
-    if (rp_on && !cancelled)
+    if (!usb_running && rp_on && !cancelled)
     {
         FILE *profile = FIO_CreateFileOrAppend("ML/LOGS/RAW4K.LOG");
         if (profile)
@@ -2869,7 +2960,7 @@ static void record_lj_session(void)
     }
     out_lj92 = 0; out_audio_ch = 0;
     if (ram) redraw();
-    if (saved)
+    if (disk && saved)
     {
         const char *base = out.base;
         for (const char *c = out.base; *c; c++)
@@ -2883,20 +2974,24 @@ static void record_lj_session(void)
         snprintf(status,sizeof(status),"LJ: %u saved, audio incomplete",saved);
     if (!ram && (lj_aud_err & 0x80))
         snprintf(status,sizeof(status),"LJ: %u saved, audio missing (PRE sync)",saved);
+    if (!ram && (lj_aud_err & 0x200))
+        snprintf(status,sizeof(status),"LJ: %u saved, stereo fault",saved);
     if (ram) snprintf(status,sizeof(status),"RAM: %u cap, %u enc. No clip.",lj_stats[0],lj_stats[1]);
-    if (cancelled) snprintf(status,sizeof(status),"LJ PRE cancelled%s",lj_aud_drop?" (audio loss)":"");
+    if (cancelled) snprintf(status,sizeof(status),"LJ PRE cancelled%s",(lj_aud_drop || (lj_aud_err&0x200))?" (audio loss)":"");
+    if (!ram && (lj_aud_err & 0x200) && stereo_phase==ST_LOCKED)
+        snprintf(status,sizeof(status),"Stereo fault. Restart camera.");
     if (!workers_ok) snprintf(status, sizeof(status), "LJ recorder worker unavailable");
     if (lj_huff_error)
         snprintf(status, sizeof(status), "Unexpected Canon JPEG table. Recording stopped.");
     if (lj_engine_dead)
         snprintf(status, sizeof(status), "DMA fault after %u saved. Restart camera.", saved);
-    if (!ram && !cancelled && !lj_engine_dead && !lj_huff_error && !(lj_aud_err & 0x180) &&
+    if (!ram && !cancelled && !lj_engine_dead && !lj_huff_error && !(lj_aud_err & 0x380) &&
         !failures && !mlv_stop_flags && saved && saved==lj_stats[0]-lj_origin_frame &&
         !lj_stats[2] && !lj_stats[3] && !lj_stats[4] && !lj_stats[5])
     {
         REC_LINE(0,3000,"%s",status);
     }
-    else if (lj_stats[2] && !ram && !cancelled && !lj_engine_dead && !lj_huff_error && !(lj_aud_err & 0x180))
+    else if (lj_stats[2] && !ram && !cancelled && !lj_engine_dead && !lj_huff_error && !(lj_aud_err & 0x380))
         REC_LINE(0,5000,"%s  %u retries",status,(unsigned)lj_stats[2]);
     else REC_LINE(0,5000,"RAW: %s",status);
 }

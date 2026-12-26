@@ -33,7 +33,7 @@ def inspect(path):
         if (info['stop'] != 'eof' or info['video'] != info['declared_video']
                 or info['declared_audio'] not in (0, info['audio'])):
             raise ValueError(f'Incomplete or inconsistent chunk {path.name}')
-        identity = guid, count, audio, header[44:52], raw[16:]
+        identity = guid, count, audio, header[44:52], raw[16:], info["audio_channels"]
         return identity, index, w, h, info
 
 

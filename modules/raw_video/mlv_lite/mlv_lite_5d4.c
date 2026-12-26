@@ -282,13 +282,32 @@ static void make_file_name(struct card_info *card, char *name, int size)
 static int mlv_stop_flags;             /* 8 = clip stopped on a write error */
 
 #ifdef USB_LJ_MIRROR
-extern void usbplus_lj_v1(unsigned event, const void *source, unsigned size, unsigned gap);
+/* The USB module is optional. Card recording always works without it. */
+extern void usbplus_lj_v1(unsigned, const void *, unsigned, unsigned) __attribute__((weak));
+static void (*volatile mirror_target)(unsigned, const void *, unsigned, unsigned) = usbplus_lj_v1;
+static void mirror_send(unsigned event, const void *source, unsigned size, unsigned gap)
+{
+    if (mirror_target) mirror_target(event, source, size, gap);
+}
 #endif
+
+#include "../../usbplus/usb_only.h"
+static struct usb_only_request usb_take;
+static volatile int usb_pending;
+static int usb_running, usb_success;
+
+static int usb_emit(unsigned event, const void *data, unsigned size, unsigned gap)
+{
+    return usb_running && usb_take.publish(event,data,size,gap);
+}
+
+#include "clip_info.h"
 
 static int header_blocks_bytes(void)
 {
     return sizeof(mlv_file_hdr_t) + sizeof(mlv_rawi_hdr_t) + sizeof(mlv_idnt_hdr_t) +
-           (out_rawc_y ? sizeof(mlv_rawc_hdr_t) : 0) + (out_audio_ch ? sizeof(mlv_wavi_hdr_t) : 0);
+           (out_rawc_y ? sizeof(mlv_rawc_hdr_t) : 0) + (out_audio_ch ? sizeof(mlv_wavi_hdr_t) : 0) +
+           sizeof(clip_data);
 }
 
 /* NULL block that ends the uncompressed headers on a sector boundary. */
@@ -387,9 +406,11 @@ static int write_headers(FILE *file, uint32_t frames, uint32_t audio_frames, int
         if (out_rawc_y) APPEND_MLV(rawc);
         if (out_audio_ch) APPEND_MLV(wavi);
 #undef APPEND_MLV
-        usbplus_lj_v1(1, header, used, 0);
+        if (usb_running) return usb_emit(1, header, used, 0);
+        mirror_send(1, header, used, 0);
     }
 #endif
+    if (usb_running || !file) return 0;
     /* Uncompressed writers only: LJ92 blocks have no fixed size. */
     static uint8_t pad[512 + sizeof(mlv_hdr_t)];
     int pad_bytes = header_pad_bytes();
@@ -403,6 +424,7 @@ static int write_headers(FILE *file, uint32_t frames, uint32_t audio_frames, int
            FIO_WriteFile(file, &idnt, sizeof(idnt)) == sizeof(idnt) &&
            (!out_rawc_y || FIO_WriteFile(file, &rawc, sizeof(rawc)) == sizeof(rawc)) &&
            (!out_audio_ch || FIO_WriteFile(file, &wavi, sizeof(wavi)) == sizeof(wavi)) &&
+           FIO_WriteFile(file, &clip_data, sizeof(clip_data)) == sizeof(clip_data) &&
            (!pad_bytes || FIO_WriteFile(file, pad, pad_bytes) == pad_bytes);
 }
 
@@ -594,6 +616,24 @@ static int open_chunk(struct output *out)
     return out->ok;
 }
 
+/* Once per clip, after its last frame. A torn tail stays the last block. */
+static void write_marks(struct output *out)
+{
+    static mlv_mark_hdr_t blocks[MARKS_MAX];
+    if (!out->file || !out->ok || !(out->frames || out->audio_frames) || !mark_count)
+        return;
+    const int bytes = clip_mark_blocks(blocks);
+    const int wrote = FIO_WriteFile(out->file, blocks, bytes);
+    if (wrote != bytes)
+    {
+        out->ok = 0;
+        if (wrote > 0 && wrote < bytes)
+            cover_torn_block(out->file, &out->written, wrote);
+        return;
+    }
+    out->written += bytes;
+}
+
 static void close_chunk(struct output *out)
 {
     if (!out->file)
@@ -649,6 +689,7 @@ static int patch_file_counts(const struct output *out, int count)
  * removed by close_chunk. A failed rollover can leave one retained piece. */
 static void finish_uncompressed(struct output *out, int *failures)
 {
+    write_marks(out);
     int count = out->chunk + !!out->frames;
     if (!out->ok) mlv_stop_flags |= 8;
     close_chunk(out);
@@ -997,6 +1038,7 @@ static void record_session(unsigned stops)
     struct card_info *card = raw_card();
     struct output out = {0};
     make_file_name(card, out.base, sizeof(out.base));
+    clip_info_begin();
     int file_ok = open_chunk(&out);
     uint64_t total_written = 0;
 
@@ -1133,7 +1175,7 @@ static void record_session(unsigned stops)
             held[j] = held[j - 1];
             held[j - 1] = swap;
         }
-    if (held_count && (!have_first || (int32_t)(held[0].tick - first_tick) < 0))
+    if (held_count && !saved && (int32_t)(held[0].tick - first_tick) < 0)
         first_tick = held[0].tick;
 
     snprintf(status, sizeof(status), "Saving %d frames", held_count);
@@ -1147,6 +1189,7 @@ static void record_session(unsigned stops)
             failures++;
     }
     finish_uncompressed(&out, &failures);
+    clip_info_done(out.base, saved, header_blocks_bytes());
 
     uint32_t stats[5];
     raw_5d4_rec_get_stats(stats);
@@ -1242,7 +1285,7 @@ static int raw_srm_enabled = 1;         /* menu, not saved */
 static int raw_canon_video = 0;         /* menu, not saved */
 static int raw_sound = 1;               /* menu, not saved: 1080p lossless audio */
 /* 70D pre-record uses the second REC press as the save trigger. */
-enum { RAW_ARMED=3, RAW_TEST_CAPTURE=4, RAW_TEST_ENCODE=5 };
+enum { RAW_ARMED=3, RAW_TEST_CAPTURE=4, RAW_TEST_ENCODE=5, RAW_USB_ONLY=6 };
 static int history_choice,history_trigger;
 static volatile int ml_rec_request;     /* ML-only 1080p clip: set/cleared by Record */
 static volatile int ml_only;            /* current session runs without Canon recording */
@@ -1890,6 +1933,7 @@ static void record_fhd_session(void)
     struct card_info *card = raw_card();
     struct output out = {0};
     make_file_name(card, out.base, sizeof(out.base));
+    clip_info_begin();
     int file_ok = open_chunk(&out);
     uint64_t free_bytes = card_free_bytes(card);
     uint64_t total_written = 0;
@@ -2035,9 +2079,9 @@ static void record_fhd_session(void)
                                out.ok && !failures && fhd_ring_queued(&fhd_ring) <= FHD_RUN_MAX);
             int dropped = (int)FHD_LOST;
             REC_LINE(recording,0,
-                       "%s %02d:%02d  %d saved  %d lost  %u.%u MB/s",
+                       "%s %02d:%02d  %d saved  %d lost  %u.%u MB/s%s",
                        recording ? (policy.ms ? "REC left" : "REC") : "SAVING", seconds / 60, seconds % 60,
-                       (int)saved, dropped, WRITE_RATE_MB);
+                       (int)saved, dropped, WRITE_RATE_MB, clip_marks_osd());
         }
         if (!fhd_capture_run && (!fhd_capture_alive || fhd_retiring) && !fhd_ring_queued(&fhd_ring))
             break;
@@ -2045,6 +2089,7 @@ static void record_fhd_session(void)
         if (!fhd_ring_queued(&fhd_ring)) msleep(5);
     }
     finish_uncompressed(&out, &failures);
+    clip_info_done(out.base, saved, header_blocks_bytes());
     take_finish("16-bit",saved,FHD_LOST,failures,policy.reason);
     if (!fhd_retiring) fhd_save_logs(file_ok ? out.base : "(no file)", card, saved, failures, first_tick);
     if (out.frames && out.ok && !failures)
@@ -2081,6 +2126,7 @@ extern void icache_invalidate(uint32_t addr, uint32_t size);
 #include "../../usbplus/remote.h"
 /* Publish ownership and start with one store to ml_rec_request. */
 #define REMOTE_TAKE_REQUEST 2
+#include "clip_info_ui.h"
 #include "fhd_lj.h"
 
 /* Canon applies the 2248x1265 ch8 size only when Live View starts, so restart
@@ -2109,7 +2155,7 @@ static int ram_test_ready(void)
 static int claim_test_request(int request)
 {
     uint32_t irq = cli();
-    int idle = !session_active && !ml_rec_request;
+    int idle = !usb_pending && !session_active && !ml_rec_request;
     if (idle)
     {
         if (request == REMOTE_TAKE_REQUEST) rp_request(1);
@@ -2136,7 +2182,7 @@ static void encode_bench(int delta) { (void)delta; ram_test_request(RAW_TEST_ENC
 ml_cbr_action mlv_lite_5d4_remote(const char *event, void *data)
 {
     struct remote_raw *r = data;
-    if (!r || !task_running || !raw_video_enabled_ptr || !raw_lossless_ptr)
+    if (usb_pending || !r || !task_running || !raw_video_enabled_ptr || !raw_lossless_ptr)
         return ML_CBR_CONTINUE;
     if (r->action == TEST_STOP)
     {
@@ -2262,10 +2308,66 @@ static int fhd_canon_proxy(void)
     return raw_canon_video && !raw_lossless;
 }
 
+#ifdef USB_LJ_MIRROR
+/* Reserve only a parked supervisor. Do not inject REC or alter saved presets. */
+static void usb_claim(struct usb_only_request *r)
+{
+    if (!r || r->abi != USB_ONLY_ABI || !r->publish) return;
+    unsigned irq = cli();
+    if (restart_parked && restart_phase != RR_QUEUED && restart_phase != RR_STARTING &&
+        task_running && !usb_pending && !session_active && !ml_rec_request)
+    {
+        usb_take = *r;
+        usb_pending = r->accepted = 1;
+    }
+    sei(irq);
+}
+
+static int usb_ready(void)
+{
+    return restart_idle() && lj_lv_restart_allowed() && raw_lossless == LJ_CANON14 &&
+           !history_choice && !fhd_retiring;
+}
+
+ml_cbr_action mlv_lite_5d4_usb(const char *event, void *data)
+{
+    if (usb_ready()) usb_claim(data);
+    return ML_CBR_STOP;
+}
+
+static void usb_done(int ok)
+{
+    usb_take.publish(ok ? 4 : 5, NULL, 0, 0);
+    unsigned irq = cli();
+    ml_rec_request = ml_only = session_active = usb_running = usb_pending = 0;
+    sei(irq);
+}
+
+static void usb_record(void)
+{
+    usb_success = 0;
+    if (usb_ready() && lj_geom_ready())
+    {
+        usb_running = session_active = ml_only = 1;
+        ml_rec_request = RAW_USB_ONLY;
+        rp_mode = RP_DISK;
+        review_reset();
+        record_lj_session();
+        rp_end();
+        set_recording_custom(CUSTOM_RECORDING_NOT_RECORDING);
+        rec_clear();
+    }
+    usb_done(usb_success);
+}
+#endif
+
 static void raw4k_task(void)
 {
     while (task_running)
     {
+#ifdef USB_LJ_MIRROR
+        if (usb_pending) { usb_record(); continue; }
+#endif
         if (jp_dispatch()) continue;
         if (fhd_retiring)
         {
@@ -2680,9 +2782,10 @@ static struct menu_entry raw4k_menu[] = {
     {
         .name = "Sound",
         .priv = &raw_sound,
-        .max = 1,
-        .help = "1080p lossless: record 48 kHz mono audio into the MLV (AUDF blocks).",
-        .help2 = "Off for an A/B test of frame drops without audio.",
+        .max = 2,
+        .choices = CHOICES("OFF", "Mono", "Stereo"),
+        .help = "1080p lossless PCM, 48 kHz. Stereo is experimental. Use a stereo mic.",
+        .help2 = "After a mono take, restart before choosing Stereo.",
     },
     {
         .name = "Canon video",
@@ -2816,6 +2919,10 @@ static struct menu_entry raw4k_menu[] = {
         .help = "Q for optional LJ92 sound levels and take diagnostics.",
     },
     {
+        .name = "Slate and markers", .children = slate_rows, .icon_type = IT_ALWAYS_ON,
+        .help = "Scene, shot and take numbers, good take, and markers in RAW clips.",
+    },
+    {
         .name = "Take controls", .children = take_rows, .icon_type = IT_ALWAYS_ON,
         .help = "Q for local RAW-only stop limits and last recording stats.",
     },
@@ -2859,6 +2966,12 @@ static struct menu_entry raw4k_menu[] = {
 /* Called from mlv_lite's raw keypress hook (GUI task). 0 = swallow. */
 int mlv_lite_5d4_keypress(unsigned int raw_param)
 {
+    if (usb_pending && raw_param == RAW_5D4_REC_BUTTON)
+    {
+        if (ml_rec_request == RAW_USB_ONLY) ml_rec_request = 0;
+        return 0;
+    }
+    if (raw4k_enabled && clip_mark_key(raw_param)) return 0;
     if (raw_param != RAW_5D4_REC_BUTTON || !raw4k_enabled)
         return 1;
     uint32_t irq = cli();
@@ -2888,7 +3001,7 @@ int mlv_lite_5d4_keypress(unsigned int raw_param)
     }
     /* A remote or benchmark task may have claimed the slot during validation. */
     irq = cli();
-    if (!ml_rec_request && !session_active)
+    if (!usb_pending && !ml_rec_request && !session_active)
     {
         if (raw_lossless) rp_request(0);
         ml_rec_request = history_choice ? RAW_ARMED : 1;
@@ -2928,14 +3041,14 @@ void mlv_lite_5d4_update(struct menu_entry *entry, struct menu_display_info *inf
 
 int mlv_lite_5d4_busy(void)
 {
-    return session_active;
+    return usb_pending || session_active;
 }
 
 void mlv_lite_5d4_init(volatile int *raw_video_enabled, int *buffers, int *write_live,
                        int *card_mode, int *half_rate, int *lossless, int *prewrite, int *startup_warmup)
 {
 #ifdef USB_LJ_MIRROR
-    usbplus_lj_v1(0, NULL, 0, 0);
+    mirror_send(0, NULL, 0, 0);
 #endif
     raw4k_card_ptr = card_mode;
     raw4k_menu[2].priv = card_mode;

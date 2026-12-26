@@ -77,6 +77,7 @@
 #include "mlv_lite_5d4.h"
 #include "jp_recorder.h"
 #include "../../usbplus/remote.h"
+#include "../../usbplus/usb_only.h"
 #include "../../silent/lossless.h"
 #include "ml-cbr.h"
 
@@ -129,6 +130,11 @@ static const char * aspect_ratio_choices[] =       {"5:1","4:1","3:1","2.67:1","
 /* config variables */
 
 CONFIG_INT("raw.video.enabled", raw_video_enabled, 0);
+#ifdef MLV_5D4_DUAL
+CONFIG_INT("raw4k2c.enabled", raw_5d4_two_card, 0);
+extern unsigned int raw4k2c_key(unsigned int raw_event);
+extern void raw4k2c_menu(void);
+#endif
 /* 5D4: frames held in RAM per clip, and whether to write during Canon recording. */
 static CONFIG_INT("raw.5d4.buffers", raw_5d4_buffers, 12);
 static CONFIG_INT("raw.5d4.write_live", raw_5d4_write_live, 1);
@@ -141,6 +147,10 @@ static CONFIG_INT("raw.5d4.half_rate", raw_5d4_half_rate, 0);
 /* Independent of the once-per-boot card warm-up. */
 static CONFIG_INT("raw.5d4.prewrite2", raw_5d4_prewrite, 1);
 CONFIG_INT("raw.5d4.shoot_mode", raw_5d4_shoot_mode, 5); /* Max */
+CONFIG_INT("raw.5d4.scene", raw_5d4_scene, 1);
+CONFIG_INT("raw.5d4.shot", raw_5d4_shot, 1);
+CONFIG_INT("raw.5d4.take", raw_5d4_take, 1);
+CONFIG_INT("raw.5d4.marker", raw_5d4_marker, 1);         /* RATE button */
 static CONFIG_INT("raw.5d4.lossless", raw_5d4_lossless, 0);
 
 #define CARD_COUNT 2
@@ -4495,6 +4505,10 @@ unsigned int raw_rec_keypress_cbr_raw(unsigned int raw_event)
 {
     struct event * event = (struct event *) raw_event;
 
+#ifdef MLV_5D4_DUAL
+    /* Also route stop and drain events if a setting changed mid-take. */
+    if (cam_5d4 && !raw4k2c_key(raw_event)) return 0;
+#endif
     /* 5D4: Record can start a RAW-only 1080p clip (Canon video off). */
     if (cam_5d4 && raw_video_enabled)
         return mlv_lite_5d4_keypress(event->param);
@@ -4769,6 +4783,9 @@ static unsigned int raw_rec_init()
         mlv_lite_5d4_init((volatile int *)&raw_video_enabled, &raw_5d4_buffers, &raw_5d4_write_live,
                           &raw_5d4_card, &raw_5d4_half_rate, &raw_5d4_lossless, &raw_5d4_prewrite, &warm_up);
 
+#ifdef MLV_5D4_DUAL
+    if (cam_5d4) raw4k2c_menu();
+#endif
     /* hack: force proper alignment in menu */
     raw_video_menu->children->parent_menu->split_pos = 15;
 
@@ -4837,6 +4854,9 @@ MODULE_CBRS_START()
     MODULE_CBR(CBR_SHOOT_TASK, raw_rec_polling_cbr, 0)
     MODULE_CBR(CBR_DISPLAY_FILTER, raw_rec_update_preview, 0)
 #ifdef MLV_5D4_RECORDER
+#ifdef USB_LJ_MIRROR
+    MODULE_NAMED_CBR(USB_ONLY_EVENT, mlv_lite_5d4_usb)
+#endif
     MODULE_NAMED_CBR(REMOTE_RAW_EVENT, mlv_lite_5d4_remote)
     MODULE_NAMED_CBR(RAW_RESTART_EVENT, mlv_lite_5d4_restart)
     MODULE_NAMED_CBR(JP_EVENT, jp_control)
@@ -4846,6 +4866,9 @@ MODULE_CBRS_END()
 
 MODULE_CONFIGS_START()
     MODULE_CONFIG(raw_video_enabled)
+#ifdef MLV_5D4_DUAL
+    MODULE_CONFIG(raw_5d4_two_card)
+#endif
     MODULE_CONFIG(raw_5d4_buffers)
     MODULE_CONFIG(raw_5d4_write_live)
     MODULE_CONFIG(raw_5d4_card)
@@ -4855,6 +4878,10 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(raw_5d4_lossless)
     MODULE_CONFIG(raw_5d4_prewrite)
     MODULE_CONFIG(raw_5d4_shoot_mode)
+    MODULE_CONFIG(raw_5d4_scene)
+    MODULE_CONFIG(raw_5d4_shot)
+    MODULE_CONFIG(raw_5d4_take)
+    MODULE_CONFIG(raw_5d4_marker)
     MODULE_CONFIG(resolution_index_x)
     MODULE_CONFIG(res_x_fine)
     MODULE_CONFIG(aspect_ratio_index)
