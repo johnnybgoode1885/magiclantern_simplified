@@ -34,9 +34,17 @@ module installs, the restart and the stack overflow fix.
 
 #### USB control and desktop tools
 
-- Add a desktop control panel for settings, recording and preview. Its
-  settings and USB recording code ran on a 5D4 in earlier builds. The window
-  itself has been tested with simulated cameras only.
+- Add a desktop control panel for settings, recording and preview. On a 5D4,
+  a script operated its window to connect, set up the camera, record over USB
+  and restore the settings. Preview, card recording and photos from the
+  window have not been tested on a camera.
+- Set up camera in the panel prepares USB recording in one click: 1080p25
+  movie Live View, 14-bit lossless RAW and a fixed ISO. Restore camera, also
+  done on Disconnect, puts the previous settings back.
+- Show a RAW histogram, clipped areas and a sound meter in the panel during
+  USB recording, and the recording time left on the PC.
+- Renew the camera connection in the panel by itself after a minute without
+  use.
 - Set more Canon settings over USB: photo quality, recording card, photo or
   movie mode, high frame rate, Movie Servo AF, exposure compensation, drive,
   AF mode, metering, picture style, movie audio, exposure simulation and the
