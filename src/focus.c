@@ -446,7 +446,13 @@ focus_stack(
     if (pre_focus) {
         NotifyBox(1000, "Pre-focusing %d steps...", ABS(num_steps*pre_focus) );
         focus_stack_ensure_preconditions();
-        if (LensFocus(-num_steps*pre_focus) == 0) { beep(); return; }
+        if (focus_stack_check_stop() || LensFocus(-num_steps*pre_focus) == 0)
+        {
+            if (prev_drive_mode != -1)
+                lens_set_drivemode(prev_drive_mode);
+            beep();
+            return;
+        }
         focus_moved_total -= (num_steps*pre_focus);
     }
 
