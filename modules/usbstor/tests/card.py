@@ -157,11 +157,15 @@ def sequential_reads():
         partial.write_bytes(data[:2*fs.step+33])
         result = fetch["copy_stream"](fs, name, len(data), out)
         assert result.read_bytes() == data and not partial.exists()
+        # A complete file is accepted again. Another file with the same name is not touched.
+        assert fetch["copy_stream"](fs, name, len(data), out) == result
+        other = data[:-1] + b"!"
+        result.write_bytes(other)
         try:
             fetch["copy_stream"](fs, name, len(data), out)
-            raise AssertionError("overwrote existing file")
+            raise AssertionError("accepted another file")
         except FileExistsError:
-            pass
+            assert result.read_bytes() == other
         fs.close()
     Path(name).unlink()
     print("Sequential read, EOF cleanup, random seek, fallback and resume passed")

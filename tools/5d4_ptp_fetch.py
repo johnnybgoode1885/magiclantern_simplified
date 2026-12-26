@@ -208,8 +208,16 @@ def mlv_get(ptp, index, out):
     chunks = (size + MLV_CHUNK_BYTES - 1) // MLV_CHUNK_BYTES if size is not None else 0x10000
     if chunks > 0x10000:
         raise RuntimeError("file too large for the chunk index")
-    if dest.exists():
-        raise FileExistsError(dest)
+    def read(pos, _):
+        for _ in range(3):
+            code, data = ptp.call(RAWUSB_OPCODE, RAWUSB_MLV_CHUNK | index << 16 | pos // MLV_CHUNK_BYTES)
+            p = ptp.last_params
+            if code == 0x2001 and len(p) >= 2 and p[0] == len(data) and zlib.crc32(data) == p[1]:
+                return data
+        raise RuntimeError(f"{path}: cannot compare with {dest}")
+
+    if already_here(dest, size, MLV_CHUNK_BYTES, read):
+        return dest
     partial = dest.with_name(dest.name + ".part")
     with partial.open("wb") as f:
         for chunk in range(chunks):
@@ -233,6 +241,22 @@ def mlv_get(ptp, index, out):
         raise RuntimeError(f"size mismatch: {partial.stat().st_size} != {size}")
     publish(partial, dest)
     return dest
+
+
+def already_here(dest, size, step, read):
+    """True if dest is a finished download of this file: same size, start and end."""
+    if not dest.exists():
+        return False
+    if size is None or dest.stat().st_size != size:
+        raise FileExistsError(dest)
+    with dest.open("rb") as f:
+        for pos in sorted({0, (size - 1) // step * step}):
+            f.seek(pos)
+            want = min(step, size - pos)
+            if read(pos, want) != f.read(want):
+                raise FileExistsError(dest)
+    print(f"{dest} is already complete", file=sys.stderr)
+    return True
 
 
 def publish(partial, dest):
@@ -330,8 +354,8 @@ def copy_stream(fs, path, size, out):
     out.mkdir(parents=True, exist_ok=True)
     dest = out / "_".join(parts)
     partial = dest.with_name(dest.name + ".part")
-    if dest.exists():
-        raise FileExistsError(dest)
+    if already_here(dest, size, fs.step, lambda pos, n: fs.read(parts, pos, n)):
+        return dest
     digest = hashlib.sha256()
     start = time.monotonic()
     try:
