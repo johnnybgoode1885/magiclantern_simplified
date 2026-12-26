@@ -47,7 +47,7 @@ static inline int scope_sample(struct scope_image *out,const volatile uint32_t *
                 if (mode==METER_FULL_PEAK)
                 {
                     uint32_t pair=meter_pair(p+step,v->bits);
-                    near=v->bits==12?(pair&65535)<<2:pair>>16;
+                    near=v->bits==12?(pair&4095)<<2:pair&16383&(0x3fffu<<(14-v->precision));
                 }
             }
             else
