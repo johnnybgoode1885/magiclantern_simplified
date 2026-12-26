@@ -216,6 +216,14 @@ namespace EOSMovieFixer
             {
                 Log("");
                 Log("[E] " + ex.ToString());
+                Log("[E] The movie was not repaired, so it cannot be saved.");
+
+                /* the atoms may be half changed, the file has to be loaded again */
+                InFile.Close();
+                btnLoad.Enabled = true;
+                btnPatch.Enabled = false;
+                btnSave.Enabled = false;
+                return;
             }
 
             TreeNode root = new TreeNode("patched");
