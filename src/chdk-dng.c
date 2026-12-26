@@ -751,24 +751,31 @@ static void create_thumbnail(struct raw_info * raw_info)
 
 static int32_t write_dng(FILE* fd, struct raw_info * raw_info) 
 {
+    int32_t ok = 0;
+
     create_dng_header(raw_info);
     char* rawadr = (void*)raw_info->buffer;
 
-    if (dng_header_buf)
+    /* no header if out of memory */
+    if (dng_header_buf && thumbnail_buf)
     {
         create_thumbnail(raw_info);
-        if (write(fd, dng_header_buf, dng_header_buf_size) != dng_header_buf_size) return 0;
-        if (write(fd, thumbnail_buf, dng_th_width*dng_th_height*3) != dng_th_width*dng_th_height*3) return 0;
 
-        if (!is_lossless_jpeg(raw_info))
+        ok = write(fd, dng_header_buf, dng_header_buf_size) == dng_header_buf_size
+          && write(fd, thumbnail_buf, dng_th_width*dng_th_height*3) == dng_th_width*dng_th_height*3;
+
+        if (ok)
         {
-            reverse_bytes_order(UNCACHEABLE(rawadr), camera_sensor.raw_size);
+            if (!is_lossless_jpeg(raw_info))
+            {
+                reverse_bytes_order(UNCACHEABLE(rawadr), camera_sensor.raw_size);
+            }
+            ok = write(fd, UNCACHEABLE(rawadr), camera_sensor.raw_size) == camera_sensor.raw_size;
         }
-        if (write(fd, UNCACHEABLE(rawadr), camera_sensor.raw_size) != camera_sensor.raw_size) return 0;
-
-        free_dng_header();
     }
-    return 1;
+
+    free_dng_header();
+    return ok;
 }
 
 #ifdef CONFIG_MAGICLANTERN
