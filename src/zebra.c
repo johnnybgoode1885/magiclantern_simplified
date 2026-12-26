@@ -4939,16 +4939,27 @@ static void make_overlay()
             *bp = *mp = ((*lvp) * 41 >> 16) + 38;
         }
     }
-    FILE* f = FIO_CreateFile("ML/DATA/overlay.dat");
+    /* keep the previous overlay until the new one is complete */
+    int ok = 0;
+    FILE* f = FIO_CreateFile("ML/DATA/overlay.tmp");
     if (f)
     {
         /* note: bvram_mirror's size is smaller than BMP_VRAM_SIZE */
-        FIO_WriteFile( f, (const void *) bvram_mirror, BMPPITCH * 480);
+        ok = FIO_WriteFile( f, (const void *) bvram_mirror, BMPPITCH * 480) == BMPPITCH * 480;
         FIO_CloseFile(f);
+    }
+    if (ok)
+    {
+        FIO_RemoveFile("ML/DATA/overlay.dat");
+        ok = FIO_RenameFile("ML/DATA/overlay.tmp", "ML/DATA/overlay.dat") == 0;
+    }
+    if (ok)
+    {
         bmp_printf(FONT_MED, 0, 0, "Overlay saved.   ");
     }
     else
     {
+        FIO_RemoveFile("ML/DATA/overlay.tmp");
         bmp_printf(FONT_MED, 0, 0, "Overlay error.   ");
     }
     msleep(1000);
