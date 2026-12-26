@@ -1105,6 +1105,7 @@ mcp_menu_item host_menu[] = {
     {.menu = "RAW video", .name = "1080p format", .number = 1, .handler = 1, .max = 6},
     {.menu = "RAW video", .name = "4K on two cards", .number = 1, .handler = 1, .max = 1},
     {.menu = "Movie", .name = "Two-card RAW", .number = 1, .max = 1},
+    {.menu = "RAW video", .name = "Sound", .number = 1, .value = 1, .max = 2},
     {.menu = "Film simulation", .name = "Stock", .number = 1, .max = 9},
     {.menu = "Debug", .name = "Task list", .action = 1, .draws = 1},
     {.menu = "Modules debug", .name = "Disable all modules", .number = 1, .max = 1, .modules = 1},
