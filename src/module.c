@@ -1336,11 +1336,7 @@ int module_send_keypress(int module_key)
             break;
 
         case MODULE_KEY_UNPRESS_FULLSHUTTER:
-#ifdef CONFIG_5D4
             SW2(0,0);
-#else
-            SW1(0,0);
-#endif
             break;
             
         default:
