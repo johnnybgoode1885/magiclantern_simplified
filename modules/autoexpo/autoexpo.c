@@ -113,6 +113,7 @@ typedef struct
 {
     int ec; // E
     int tv; // T
+    int tv_wanted; // T without the limits
     int av; // A
     int sv; // S
 } exposure;
@@ -142,7 +143,8 @@ static exposure get_exposure(int bv, int simul) {
     expo.ec = COERCE(ec - (MIN(bv - (ec_off + same_tv_offset), 0) * ec_step) / 10, ec_min, ec_max);
     
     //tv
-    expo.tv = COERCE((bv - expo.av + expo.sv) - expo.ec, tv_min, 130);
+    expo.tv_wanted = (bv - expo.av + expo.sv) - expo.ec;
+    expo.tv = COERCE(expo.tv_wanted, tv_min, 130);
     
     //ec
     expo.ec = bv - (expo.tv + expo.av - expo.sv);
@@ -200,7 +202,7 @@ static void autoexpo_task()
 
     //the camera may use a slightly different aperture; correct the shutter speed
     if(lens_info.raw_aperture)
-        expo.tv = COERCE(expo.tv + expo.av - APEX10_RAW2AV((int)lens_info.raw_aperture), tv_min, 130);
+        expo.tv = COERCE(expo.tv_wanted + expo.av - APEX10_RAW2AV((int)lens_info.raw_aperture), tv_min, 130);
     lens_set_rawshutter(APEX10_TV2RAW(expo.tv));
 
     cleanup:
@@ -242,7 +244,7 @@ static void update_graph()
     }
     
     graph_draw:
-    last_expo = (exposure){-1, -1, -1, -1};
+    last_expo = (exposure){-1, -1, -1, -1, -1};
     for(int bv = BV_MAX; bv >= BV_MIN; bv -= (draw_label) ? 20 : GRAPH_STEP)
     {
         int x = GRAPH_XOFF + (BV_MAX - bv) * GRAPH_XSIZE;
