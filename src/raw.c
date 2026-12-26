@@ -1794,9 +1794,7 @@ int FAST raw_get_gray_pixel(int x, int y, int gray_projection)
             int b = blue_pixel(x, y);
             int M = MAX(MAX(r,g),b);
             int m = MIN(MIN(r,g),b);
-            if (r >= m && r <= M) return r;
-            if (g >= m && g <= M) return g;
-            return b;
+            return r + g + b - m - M;
         }
         default:
             return -1;
