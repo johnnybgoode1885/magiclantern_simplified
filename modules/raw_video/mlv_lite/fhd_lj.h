@@ -1433,8 +1433,7 @@ static int lj_write_run(struct output *out, uint32_t t, int n, uint32_t first_ti
         set_type(vidf, "VIDF");
         vidf->blockSize = lj_q[i].end - lj_q[i].hdr;
         vidf->frameSpace = lj_q[i].addr - lj_q[i].hdr - sizeof(*vidf);
-        int32_t offset = (int32_t)(lj_q[i].tick - first_tick);
-        vidf->timestamp = offset > 0 ? (uint32_t)offset : 0;
+        vidf->timestamp = clip_time_us(lj_q[i].tick, first_tick);
         vidf->frameNumber = lj_q[i].frame - lj_origin_frame;
         vidf->cropPosX = vidf->panPosX = out_x;
         vidf->cropPosY = vidf->panPosY = out_y;
@@ -1856,7 +1855,7 @@ static uint32_t lj_aud_limit(uint32_t first_tick)
     __asm__ volatile ("" ::: "memory");
     uint32_t last = head != lj_qtail ? lj_q[(head-1) % LJ_QMAX].tick : clip.last;
     if (head == lj_qtail && !clip.frames) return 0;
-    uint64_t us = (uint32_t)(last - first_tick) + (uint64_t)clip.period;
+    uint64_t us = clip_time_us(last, first_tick) + clip.period;
     /* Keep AUDF payloads word-aligned. Round to the nearest sample pair. */
     return (uint32_t)((us * LJ_AUD_BPS + 2000000ull) / 4000000ull) * 4u;
 }

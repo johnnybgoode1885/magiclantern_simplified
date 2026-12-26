@@ -765,7 +765,7 @@ def audio_endpoint():
     src = (folder / 'fhd_lj.h').read_text()
     code = src[src.index('static int lj_aud_write('):src.index('static void lj_save_log(')]
     defs = '\n'.join(re.findall(r'^#define LJ_(?:QMAX|RUN_MAX|AUD_(?:RATE|CH|BPS|CAP|BUF|BATCH)) .*$', src, re.M))
-    run(common + defs + '\n' + f'#include "{folder / "pcm_monitor.h"}"\n' + r"""
+    run(common + defs + '\n' + f'#include "{folder / "pcm_monitor.h"}"\n#include "{folder / "clip_time.h"}"\n' + r"""
 #include <string.h>
 #define MIN(a,b) ((a)<(b)?(a):(b))
 #define get_ms_clock() 0
