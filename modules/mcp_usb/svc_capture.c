@@ -81,8 +81,99 @@ static void bracket_stop(mcp_err *err, const char *files, int shot, int n, const
     }
 }
 
+static int afma_refused(int rc, mcp_err *err)
+{
+    const char *why =
+        rc == -10 ? "the Dot-Tune module is not loaded" :
+        rc == -1 ? "a Dot-Tune scan is running" :
+        rc == -2 ? "the camera has not reported its AF microadjustment, or this build is read-only" :
+        rc == -3 ? "attach a lens with electronic contacts" :
+        rc == -4 ? "AF microadjustment is off; set mode 1 or 2 first" :
+        rc == -5 ? "switch to photo mode" :
+        rc == -6 ? "switch the lens to MF" :
+        rc == -7 ? "no Dot-Tune scan is running" : "refused";
+    mcp_err_set(err, rc == -10 ? "UNSUPPORTED" : rc == -6 || rc == -3 ? "PHYSICAL_ACTION_REQUIRED" :
+                "NOT_AVAILABLE_IN_STATE", why, 0, "not_applied");
+    return -1;
+}
+
+static int afma_tool(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
+{
+    static const char *const scan[] = {"idle", "running", "done", "failed"};
+    mcp_afma a;
+    int rc, i;
+    if (strcmp(name, "focus_halfpress") == 0) {
+        int32_t hold = 0;
+        int seen = 0;
+        if (json_get_i32(args, "hold_ms", &hold, 1, err) < 0) return -1;
+        if (plat_is_recording() || mcp_capture_busy) {
+            mcp_err_set(err, "BUSY", "a recording or capture is active", 1, "not_applied");
+            return -1;
+        }
+        rc = plat_halfpress((int)hold, &seen);
+        if (rc < 0) return afma_refused(rc, err);
+        mcp_write_ok_prefix(r);
+        mcp_puts(r, seen ? "{\"seen\":true}" : "{\"seen\":false}");
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "focus_dottune") == 0) {
+        char action[8];
+        int start;
+        if (json_get_str(args, "action", action, sizeof(action), 1, err) < 0) return -1;
+        start = strcmp(action, "start") == 0;
+        if (start && (plat_is_recording() || mcp_capture_busy)) {
+            mcp_err_set(err, "BUSY", "a recording or capture is active", 1, "not_applied");
+            return -1;
+        }
+        rc = plat_dottune(start);
+        if (rc < 0) return afma_refused(rc, err);
+        mcp_bump_revision();
+        mcp_write_ok_prefix(r);
+        mcp_puts(r, start ? "{\"requested\":\"start\"}" : "{\"requested\":\"cancel\"}");
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "focus_afma_set") == 0) {
+        int32_t mode = 0, wide = 0, tele = 0, all = 0;
+        if (json_get_i32(args, "mode", &mode, 1, err) < 0 || json_get_i32(args, "wide", &wide, 1, err) < 0 ||
+            json_get_i32(args, "tele", &tele, 1, err) < 0 || json_get_i32(args, "all", &all, 1, err) < 0) return -1;
+        rc = plat_afma_set(mode, wide, tele, all);
+        if (rc < 0) return afma_refused(rc, err);
+        mcp_bump_revision();
+        rc = plat_afma_get(&a);
+        if (rc < 0 || a.mode != mode || a.wide != wide || a.tele != tele || a.all != all) {
+            mcp_err_set(err, "OUTCOME_UNKNOWN", "AF microadjustment readback differs from the request", 0, "unknown");
+            return -1;
+        }
+    }
+    rc = plat_afma_get(&a);
+    if (rc < 0) return afma_refused(rc, err);
+    mcp_write_ok_prefix(r);
+    mcp_puts(r, a.known ? "{\"known\":true" : "{\"known\":false");
+    mcp_puts(r, ",\"mode\":"); mcp_put_i32(r, a.mode);
+    mcp_puts(r, ",\"wide\":"); mcp_put_i32(r, a.wide);
+    mcp_puts(r, ",\"tele\":"); mcp_put_i32(r, a.tele);
+    mcp_puts(r, ",\"all\":"); mcp_put_i32(r, a.all);
+    mcp_puts(r, ",\"scan\":"); mcp_put_json_str(r, scan[a.scan & 3]);
+    mcp_puts(r, ",\"scan_result\":");
+    if (a.scan == 2) mcp_put_i32(r, a.result); else mcp_puts(r, "null");
+    mcp_puts(r, ",\"passes\":"); mcp_put_i32(r, a.passes);
+    mcp_puts(r, ",\"scores_from_minus_20\":[");
+    for (i = 0; i < MCP_AFMA_SCORES; i++) {
+        if (i) mcp_putc(r, ',');
+        mcp_put_i32(r, a.score[i]);
+    }
+    mcp_puts(r, "]}");
+    mcp_write_ok_suffix(r);
+    return 0;
+}
+
 int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
 {
+    if (strncmp(name, "focus_afma_", 11) == 0 || strcmp(name, "focus_dottune") == 0 ||
+        strcmp(name, "focus_halfpress") == 0)
+        return afma_tool(name, args, r, err);
     if (strcmp(name, "photo_capture") == 0) {
         /* Default off: this port's AF-lock capture path is not validated. */
         int af = 0;
@@ -603,7 +694,7 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
     }
     if (strcmp(name, "focus_drive") == 0) {
         char dir[8];
-        int32_t steps = 1;
+        int32_t steps = 1, step_size = 1;
         if (json_get_str(args, "direction", dir, sizeof(dir), 1, err) < 0) return -1;
         if (json_get_i32(args, "steps", &steps, 1, err) < 0) return -1;
         if (strcmp(dir, "near") != 0 && strcmp(dir, "far") != 0) {
@@ -615,28 +706,33 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
             return -1;
         }
         {
-            int32_t step_size = 0;
             int got_size = json_get_i32(args, "step_size", &step_size, 0, err);
             if (got_size < 0) return -1;
-            if (got_size > 0) {
-                mcp_err_set(err, "UNSUPPORTED", "step_size is not applied by the focus queue", 0, "not_applied");
+            if (got_size == 0) step_size = 1;
+            if (step_size < 1 || step_size > 3) {
+                mcp_err_set(err, "OUT_OF_RANGE", "step_size must be 1..3", 0, "not_applied");
                 return -1;
             }
         }
         {
-            int before = 0, after = 0;
+            int before = 0, after = 0, done = 0, confirmed = 0, rc;
             int have_before, have_after, moved = -1;
             have_before = plat_lens_focus_cm(&before) == 0;
-            if (plat_focus_drive(strcmp(dir, "near") == 0, steps) < 0) {
-                mcp_err_set(err, "IO_ERROR", "focus drive failed", 1, "not_applied");
+            rc = plat_focus_drive(strcmp(dir, "near") == 0, steps, step_size, &done, &confirmed);
+            if (rc == -1) {
+                mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", plat_focus_drive_block(), 1, "not_applied");
                 return -1;
             }
             have_after = plat_lens_focus_cm(&after) == 0;
             if (have_before && have_after) moved = before != after;
             mcp_write_ok_prefix(r);
-            mcp_puts(r, "{\"queued\":");
+            mcp_puts(r, "{\"requested\":");
             mcp_put_i32(r, steps);
-            mcp_puts(r, ",\"completed\":null,\"direction\":");
+            mcp_puts(r, ",\"completed\":");
+            mcp_put_i32(r, done);
+            mcp_puts(r, ",\"confirmed\":");
+            mcp_put_i32(r, confirmed);
+            mcp_puts(r, ",\"direction\":");
             mcp_put_json_str(r, dir);
             mcp_puts(r, ",\"distance_before_cm\":");
             if (have_before) mcp_put_i32(r, before); else mcp_puts(r, "null");
@@ -645,7 +741,11 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
             mcp_puts(r, ",\"moved\":");
             if (moved < 0) mcp_puts(r, "null");
             else mcp_puts(r, moved ? "true" : "false");
-            mcp_puts(r, ",\"reason\":\"steps were queued; lens movement was not confirmed\"}");
+            mcp_puts(r, ",\"reason\":");
+            if (rc == -3) mcp_puts(r, "\"out of time; ask again for the remaining steps\"}");
+            else if (rc < 0) mcp_puts(r, "\"stopped: Live View, AF or the camera state changed\"}");
+            else if (confirmed < done) mcp_puts(r, "\"steps sent; the camera does not confirm them, check the distance\"}");
+            else mcp_puts(r, "null}");
         }
         mcp_write_ok_suffix(r);
         return 0;
@@ -1037,7 +1137,7 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
             }
             for (i = 0; i < count; i++) {
                 files[i][0] = 0;
-                if (i > 0 && plat_focus_drive(near, steps) < 0) {
+                if (i > 0 && plat_focus_drive(near, steps, 1, NULL, NULL) < 0) {
                     mcp_capture_busy = 0;
                     mcp_err_set(err, "PARTIAL", "focus drive failed mid-stack", 1, "unknown");
                     return -1;

@@ -30,11 +30,12 @@ int movie_stop_action(int recording, int rec_age_ms, int posts, int since_post_m
 
 /* ML RAW takes the record button while its switch is on, Canon takes it
  * otherwise. fhd25: movie size 1080p25 without HDR, the only size where ML
- * records alone; in 4K the button starts Canon's recorder as well. */
-const char *movie_backend_block(int want, int raw_on, int fhd25, int other_card)
+ * records alone. uhd25: 4K 25p, where the button always goes to Canon and ML
+ * writes its RAW beside that movie. The clip MCP names is then Canon's. */
+const char *movie_backend_block(int want, int raw_on, int fhd25, int uhd25, int other_card)
 {
     if (want == MOVIE_REC_CANON)
-        return raw_on ? "ML RAW video is on and would take the record button; turn it off or use backend ml_raw" : 0;
+        return raw_on && !uhd25 ? "ML RAW video is on and would take the record button; turn it off or use backend ml_raw" : 0;
     if (!raw_on) return "ML RAW video is off; turn it on in the Movie menu or use backend canon";
     if (!fhd25) return "ML RAW recording needs the 1080p 25 fps movie size";
     if (other_card) return "ML RAW is set to record to the other card, where MCP cannot identify the clip";

@@ -409,7 +409,7 @@ static void test_unavailable(void)
     expect(strstr(json, "APPROVAL_REQUIRED") != NULL || strstr(json, "PERMISSION_DENIED") != NULL || strstr(json, "isError") != NULL, "restart requires a real grant");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/call\",\"params\":{\"name\":\"artifact_info\",\"arguments\":{\"artifact_id\":\"art-1-1\"}}}", json, sizeof(json));
     expect(strstr(json, "UNSUPPORTED") != NULL && strstr(json, "\"host\":true") == NULL, "the camera does not invent an artifact record");
-    rpc("{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"tools/call\",\"params\":{\"name\":\"camera_capabilities\",\"arguments\":{\"cursor\":\"111\",\"limit\":4}}}", json, sizeof(json));
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"tools/call\",\"params\":{\"name\":\"camera_capabilities\",\"arguments\":{\"cursor\":\"117\",\"limit\":4}}}", json, sizeof(json));
     p = strstr(json, "\"name\":\"camera_restart\"");
     expect(p != NULL, "capabilities lists camera_restart");
     end = p ? strstr(p, "}") : NULL;
@@ -500,8 +500,8 @@ static void test_lens_and_style(void)
     expect(strstr(json, "\"value\":\"on\"") != NULL, "movie audio state");
     expect(strstr(json, "\"value\":\"sd\"") != NULL, "shooting card");
     expect(strstr(json, "\"value\":\"0\"") != NULL, "exposure simulation raw value");
-    rpc("{\"jsonrpc\":\"2.0\",\"id\":427,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"image_quality\",\"value\":\"raw\"},\"_mcp\":{\"op_id\":\"iq1\"}}}", json, sizeof(json));
-    expect(strstr(json, "UNSUPPORTED") != NULL, "image quality is not written");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":427,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"movie_audio\",\"value\":\"on\"},\"_mcp\":{\"op_id\":\"iq1\"}}}", json, sizeof(json));
+    expect(strstr(json, "UNSUPPORTED") != NULL, "movie audio is not written");
 }
 
 static void test_no_space(void)
@@ -544,6 +544,62 @@ static void test_ml_batch_rollback(void)
     expect(strstr(json, "UNSUPPORTED") != NULL, "the MCP write unlock is not an ML setting");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":445,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_settings_set_many\",\"arguments\":{\"changes\":[{\"key\":\"mcp.profile\",\"value\":4}]},\"_mcp\":{\"op_id\":\"mlpol2\"}}}", json, sizeof(json));
     expect(strstr(json, "\"status\":\"applied\"") == NULL, "the MCP profile is not settable in a batch");
+}
+
+static void test_menu_and_afma(void)
+{
+    char json[2048], req[768], grant[128];
+    const char *args = "{\"mode\":2,\"wide\":-5,\"tele\":7,\"all\":0}";
+    const char *go = "{\"action\":\"start\"}", *stop = "{\"action\":\"cancel\"}";
+#define CALL(tool, a, env) (snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":900,\"method\":\"tools/call\",\"params\":{\"name\":\"%s\",\"arguments\":%s%s}}", tool, a, env), rpc(req, json, sizeof(json)))
+#define GRANTED(tool, a, op) do { char e[256]; make_grant(op, tool, a, grant); \
+    snprintf(e, sizeof(e), ",\"_mcp\":{\"op_id\":\"%s\",\"grant\":\"%s\"}", op, grant); CALL(tool, a, e); } while (0)
+    CALL("ml_menu_get", "{\"menu\":\"Shoot\",\"entry\":\"Post Deflicker\"}", "");
+    expect(strstr(json, "\"text\":\"OFF\"") != NULL, "menu entry is read");
+    CALL("ml_menu_get", "{\"menu\":\"Shoot\",\"entry\":\"Nope\"}", "");
+    expect(strstr(json, "NOT_FOUND") != NULL, "unknown menu entry is reported");
+    CALL("ml_menu_set", "{\"menu\":\"Shoot\",\"entry\":\"Post Deflicker\",\"value\":1}", ",\"_mcp\":{\"op_id\":\"mn1\"}");
+    expect(strstr(json, "\"text\":\"ON\"") != NULL, "menu entry is set and read back");
+    CALL("ml_menu_set", "{\"menu\":\"MCP\",\"entry\":\"MCP USB writes\",\"value\":4}", ",\"_mcp\":{\"op_id\":\"mn2\"}");
+    expect(strstr(json, "UNSUPPORTED") != NULL, "the MCP menu cannot be set");
+    CALL("ml_menu_set", "{\"menu\":\"Shoot\",\"entry\":\"Post Deflicker\",\"value\":9}", ",\"_mcp\":{\"op_id\":\"mn3\"}");
+    expect(strstr(json, "INVALID_ARGUMENT") != NULL, "a refused menu value is reported");
+    CALL("ml_menu_run", "{\"action\":\"creative_make\"}", ",\"_mcp\":{\"op_id\":\"mr1\"}");
+    expect(strstr(json, "\"requested\":\"creative_make\"") != NULL, "a listed action runs");
+    CALL("ml_menu_run", "{\"action\":\"creative_make\"}", ",\"_mcp\":{\"op_id\":\"mr2\"}");
+    expect(strstr(json, "already being made") != NULL, "a second picture is refused");
+    CALL("ml_menu_run", "{\"action\":\"precapture_save\"}", ",\"_mcp\":{\"op_id\":\"mr3\"}");
+    expect(strstr(json, "not recording") != NULL, "pre-capture needs a recording");
+    CALL("ml_menu_run", "{\"action\":\"hdr_merge\"}", ",\"_mcp\":{\"op_id\":\"mr5\"}");
+    expect(strstr(json, "\"requested\":\"hdr_merge\"") != NULL, "the merge starts");
+    CALL("ml_menu_run", "{\"action\":\"hdr_merge\"}", ",\"_mcp\":{\"op_id\":\"mr6\"}");
+    expect(strstr(json, "already running") != NULL, "a second merge is refused");
+    CALL("ml_menu_run", "{\"action\":\"hdr_cancel\"}", ",\"_mcp\":{\"op_id\":\"mr7\"}");
+    expect(strstr(json, "\"requested\":\"hdr_cancel\"") != NULL, "the merge is cancelled");
+    CALL("ml_menu_run", "{\"action\":\"format_card\"}", ",\"_mcp\":{\"op_id\":\"mr4\"}");
+    expect(strstr(json, "\"requested\"") == NULL, "an unlisted action is refused");
+    CALL("focus_afma_get", "{}", "");
+    expect(strstr(json, "\"wide\":3,\"tele\":-4") != NULL, "microadjustment is read");
+    CALL("focus_afma_set", args, ",\"_mcp\":{\"op_id\":\"af1\"}");
+    expect(strstr(json, "APPROVAL_REQUIRED") != NULL, "microadjustment writes need a grant");
+    GRANTED("focus_afma_set", args, "af2");
+    expect(strstr(json, "\"wide\":-5,\"tele\":7") != NULL, "microadjustment is written and read back");
+    GRANTED("focus_dottune", stop, "af3");
+    expect(strstr(json, "no Dot-Tune scan is running") != NULL, "cancel without a scan is refused");
+    GRANTED("focus_dottune", go, "af4");
+    expect(strstr(json, "\"requested\":\"start\"") != NULL, "scan starts");
+    GRANTED("focus_dottune", go, "af5");
+    expect(strstr(json, "scan is running") != NULL, "a second scan is refused");
+    CALL("focus_halfpress", "{\"hold_ms\":100}", ",\"_mcp\":{\"op_id\":\"hp1\"}");
+    expect(strstr(json, "scan is running") != NULL, "half-press is refused during a scan");
+    CALL("focus_afma_get", "{}", "");
+    expect(strstr(json, "\"scan\":\"running\"") != NULL, "scan state is visible");
+    GRANTED("focus_dottune", stop, "af6");
+    expect(strstr(json, "\"requested\":\"cancel\"") != NULL, "scan is cancelled");
+    CALL("focus_halfpress", "{\"hold_ms\":100}", ",\"_mcp\":{\"op_id\":\"hp2\"}");
+    expect(strstr(json, "\"seen\":true") != NULL, "half-press is reported");
+#undef CALL
+#undef GRANTED
 }
 
 static void test_batch_rollback(void)
@@ -1225,6 +1281,22 @@ static void test_delete_space(void)
     expect(strstr(json, "OUT_OF_RANGE") != NULL, "a huge directory cursor is rejected");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":557,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_list\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM\",\"cursor\":\"-1:1\"}}}", json, sizeof(json));
     expect(strstr(json, "INVALID_ARGUMENT") != NULL, "a negative directory cursor is rejected");
+    /* New files may be 64 MiB. Replace, append and patch combine or park files and stay at 1 MiB. */
+    for (tick = 0; tick < 1001; tick++) plat_now_ms();
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":558,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_write_begin\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM/BIG.CR2\",\"mode\":\"create\",\"size\":\"67108865\"},\"_mcp\":{\"op_id\":\"big1\"}}}", json, sizeof(json));
+    expect(strstr(json, "QUOTA_EXCEEDED") != NULL, "a new file above 64 MiB is refused");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":559,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_write_begin\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM/BIG.CR2\",\"mode\":\"replace\",\"size\":\"1048577\",\"expected_etag\":\"e1-1-1\"},\"_mcp\":{\"op_id\":\"big2\"}}}", json, sizeof(json));
+    expect(strstr(json, "QUOTA_EXCEEDED") != NULL, "replacing above 1 MiB is still refused");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":560,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_write_begin\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM/BIG.CR2\",\"mode\":\"create\",\"size\":\"37328557\"},\"_mcp\":{\"op_id\":\"big3\"}}}", json, sizeof(json));
+    expect(strstr(json, "up-") != NULL || strstr(json, "NO_SPACE") != NULL, "a 37 MB new file passes the size limit");
+    {
+        const char *idp = strstr(json, "up-");
+        char upid[64]; int n = 0; mcp_handle *upload;
+        while (idp && idp[n] && idp[n] != '"' && idp[n] != '\\' && n + 1 < (int)sizeof(upid)) { upid[n] = idp[n]; n++; }
+        upid[n] = 0;
+        upload = n ? mcp_handle_find_str(upid) : NULL;
+        if (upload) { plat_fs_remove(upload->stage_path); mcp_handle_release(upload); }
+    }
     for (tick = 0; tick < 1001; tick++) plat_now_ms();
     rpc("{\"jsonrpc\":\"2.0\",\"id\":553,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_write_begin\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM/BADSHA.BIN\",\"mode\":\"create\",\"size\":\"2\"},\"_mcp\":{\"op_id\":\"bsh\"}}}", json, sizeof(json));
     {
@@ -1373,14 +1445,14 @@ static void test_focus_queue(void)
     char json[1024];
     plat_set_profile(4);
     rpc("{\"jsonrpc\":\"2.0\",\"id\":502,\"method\":\"tools/call\",\"params\":{\"name\":\"focus_drive\",\"arguments\":{\"direction\":\"near\",\"steps\":3},\"_mcp\":{\"op_id\":\"foc1\"}}}", json, sizeof(json));
-    expect(strstr(json, "\"queued\":3") != NULL, "focus steps are queued");
-    expect(strstr(json, "\"completed\":null") != NULL, "queued focus steps are not reported as completed");
-    expect(strstr(json, "lens movement was not confirmed") != NULL, "focus drive says movement was not confirmed");
+    expect(strstr(json, "\"requested\":3") != NULL, "focus drive reports the requested steps");
+    expect(strstr(json, "\"completed\":3") != NULL, "focus drive reports the finished steps");
+    expect(strstr(json, "\"confirmed\":3") != NULL, "focus drive reports the steps the camera confirmed");
     expect(strstr(json, "\"distance_before_cm\":150") != NULL, "focus drive reports the distance before the queue");
     expect(strstr(json, "\"distance_after_cm\":150") != NULL, "focus drive reports the distance after the queue");
     expect(strstr(json, "\"moved\":false") != NULL, "an unchanged focus distance is not movement");
-    rpc("{\"jsonrpc\":\"2.0\",\"id\":503,\"method\":\"tools/call\",\"params\":{\"name\":\"focus_drive\",\"arguments\":{\"direction\":\"far\",\"steps\":1,\"step_size\":2},\"_mcp\":{\"op_id\":\"foc2\"}}}", json, sizeof(json));
-    expect(strstr(json, "UNSUPPORTED") != NULL, "an unapplied focus step size is rejected");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":503,\"method\":\"tools/call\",\"params\":{\"name\":\"focus_drive\",\"arguments\":{\"direction\":\"far\",\"steps\":1,\"step_size\":4},\"_mcp\":{\"op_id\":\"foc2\"}}}", json, sizeof(json));
+    expect(strstr(json, "step_size\":4") == NULL && strstr(json, "\"error\"") != NULL, "a focus step size above 3 is rejected");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":504,\"method\":\"tools/call\",\"params\":{\"name\":\"focus_autofocus\",\"arguments\":{\"region\":{\"x\":1,\"y\":1,\"w\":1,\"h\":1}},\"_mcp\":{\"op_id\":\"foc3\"}}}", json, sizeof(json));
     expect(strstr(json, "focus region is not applied") != NULL, "a focus region is not silently ignored");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":505,\"method\":\"tools/call\",\"params\":{\"name\":\"focus_autofocus\",\"arguments\":{},\"_mcp\":{\"op_id\":\"foc4\"}}}", json, sizeof(json));
@@ -1568,6 +1640,92 @@ extern int fake_movie_pal;
 extern int fake_movie_confirm;
 extern int fake_movie_pending;
 extern int fake_movie_hdr;
+
+static void test_high_frame_rate(void)
+{
+    extern int fake_hfr, fake_movie_confirm, fake_movie_pending;
+    extern uint32_t fake_movie_block[];
+    char json[8192];
+    fake_hfr = 0; fake_movie_pending = 0; fake_movie_confirm = 1;
+    plat_mode_set("photo"); plat_lv_disable();
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":6200,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"high_frame_rate\",\"value\":\"on\"},\"_mcp\":{\"op_id\":\"hf0\"}}}", json, sizeof(json));
+    expect(strstr(json, "UNSUPPORTED") != NULL && !fake_hfr, "high frame rate is refused outside movie Live View");
+    plat_mode_set("video"); plat_lv_enable();
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":6201,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"high_frame_rate\",\"value\":\"1\"},\"_mcp\":{\"op_id\":\"hf1\"}}}", json, sizeof(json));
+    expect(strstr(json, "UNSUPPORTED") != NULL && !fake_hfr, "high frame rate takes only on or off");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":6202,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"high_frame_rate\",\"value\":\"on\"},\"_mcp\":{\"op_id\":\"hf2\"}}}", json, sizeof(json));
+    expect(strstr(json, "\"observed\":\"on\"") != NULL && strstr(json, "confirmed") != NULL && fake_movie_block[2] == 10000, "high frame rate on is confirmed by the delivered format");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":6203,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"high_frame_rate\",\"value\":\"off\"},\"_mcp\":{\"op_id\":\"hf3\"}}}", json, sizeof(json));
+    expect(strstr(json, "\"observed\":\"off\"") != NULL && fake_movie_block[1] == 3 && fake_movie_block[2] == 2500, "high frame rate off leaves the 100 fps format");
+    fake_movie_confirm = 0;
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":6204,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"high_frame_rate\",\"value\":\"on\"},\"_mcp\":{\"op_id\":\"hf4\"}}}", json, sizeof(json));
+    expect(strstr(json, "OUTCOME_UNKNOWN") != NULL, "an undelivered high frame rate change is reported as unknown");
+    fake_hfr = 0; fake_movie_pending = 0; fake_movie_confirm = 1;
+    plat_lv_disable(); plat_mode_set("photo");
+}
+
+static void test_image_quality(void)
+{
+    extern int fake_quality_jpeg;
+    static const struct { const char *value; int lv; const char *want; int jpeg; const char *what; } c[] = {
+        { "raw+large-fine", 1, "\"error\"", 0, "photo quality is refused in Live View" },
+        { "large-fine", 0, "UNSUPPORTED", 0, "photo quality takes only the two values that can be put back" },
+        { "raw+large-fine", 0, "\"observed\":\"raw+large-fine\"", 1, "photo quality RAW+JPEG is confirmed" },
+        { "raw", 0, "\"observed\":\"raw\"", 0, "photo quality RAW is confirmed" },
+    };
+    char json[8192], req[512];
+    fake_quality_jpeg = 0;
+    plat_mode_set("photo");
+    for (unsigned i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+        if (c[i].lv) plat_lv_enable(); else plat_lv_disable();
+        snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":%u,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"image_quality\",\"value\":\"%s\"},\"_mcp\":{\"op_id\":\"iq%u\"}}}", 6260 + i, c[i].value, i);
+        rpc(req, json, sizeof(json));
+        expect(strstr(json, c[i].want) != NULL && fake_quality_jpeg == c[i].jpeg, c[i].what);
+    }
+    plat_lv_disable();
+}
+
+static void test_file_destination(void)
+{
+    extern int fake_card_cf, fake_no_cf;
+    static const struct { const char *value; int lv, no_cf; const char *want; int cf; const char *what; } c[] = {
+        {"cf", 0, 1, "UNSUPPORTED", 0, "no CF card in"},
+        {"CF", 0, 0, "UNSUPPORTED", 0, "card takes only cf or sd"},
+        {"1", 0, 0, "UNSUPPORTED", 0, "card takes no numbers"},
+        {"cf", 1, 0, "BUSY", 0, "card stays while Live View runs"},
+        {"cf", 0, 0, "\"observed\":\"cf\"", 1, "card changes to CF"},
+        {"cf", 1, 0, "\"observed\":\"cf\"", 1, "same card is fine in Live View"},
+        {"sd", 0, 0, "\"observed\":\"sd\"", 0, "card changes back to SD"},
+    };
+    char json[8192], req[512];
+    plat_mode_set("photo");
+    for (unsigned i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+        if (c[i].lv) plat_lv_enable(); else plat_lv_disable();
+        fake_no_cf = c[i].no_cf;
+        snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":%u,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"file_destination\",\"value\":\"%s\"},\"_mcp\":{\"op_id\":\"fd%u\"}}}", 6300 + i, c[i].value, i);
+        rpc(req, json, sizeof(json));
+        expect(strstr(json, c[i].want) != NULL && fake_card_cf == c[i].cf, c[i].what);
+    }
+    plat_lv_disable();
+}
+
+static void test_movie_servo_af(void)
+{
+    extern int fake_servo;
+    char json[8192];
+    fake_servo = 1;
+    plat_mode_set("photo"); plat_lv_disable();
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":6250,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"movie_servo_af\",\"value\":\"off\"},\"_mcp\":{\"op_id\":\"sv0\"}}}", json, sizeof(json));
+    expect(strstr(json, "UNSUPPORTED") != NULL && fake_servo, "movie servo AF is refused outside movie Live View");
+    plat_mode_set("video"); plat_lv_enable();
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":6251,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"movie_servo_af\",\"value\":\"0\"},\"_mcp\":{\"op_id\":\"sv1\"}}}", json, sizeof(json));
+    expect(strstr(json, "UNSUPPORTED") != NULL && fake_servo, "movie servo AF takes only on or off");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":6252,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"movie_servo_af\",\"value\":\"off\"},\"_mcp\":{\"op_id\":\"sv2\"}}}", json, sizeof(json));
+    expect(strstr(json, "\"observed\":\"off\"") != NULL && !fake_servo, "movie servo AF off is confirmed");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":6253,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"movie_servo_af\",\"value\":\"on\"},\"_mcp\":{\"op_id\":\"sv3\"}}}", json, sizeof(json));
+    expect(strstr(json, "\"observed\":\"on\"") != NULL && fake_servo, "movie servo AF comes back on");
+    plat_lv_disable(); plat_mode_set("photo");
+}
 
 static void test_movie_format(void)
 {
@@ -4000,11 +4158,15 @@ static void test_video_recorders(void)
 {
     static const char canon[] = "{\"backend\":\"canon\"}", raw[] = "{\"backend\":\"ml_raw\"}", rec[] = "{\"recording_id\":\"rec-1\"}";
     char json[2048], name[16];
-    expect(movie_backend_block(MOVIE_REC_CANON, 0, 0, 0) == 0 && movie_backend_block(MOVIE_REC_CANON, 1, 1, 0) != 0,
+    expect(movie_backend_block(MOVIE_REC_CANON, 1, 0, 1, 0) == 0 && movie_backend_block(MOVIE_REC_CANON, 1, 0, 1, 1) == 0,
+           "4K 25p records Canon's movie with ML RAW beside it");
+    expect(movie_backend_block(MOVIE_REC_CANON, 1, 0, 0, 0) != 0 && movie_backend_block(MOVIE_REC_RAW, 1, 0, 1, 0) != 0,
+           "other sizes stay blocked and 4K has no RAW-only backend");
+    expect(movie_backend_block(MOVIE_REC_CANON, 0, 0, 0, 0) == 0 && movie_backend_block(MOVIE_REC_CANON, 1, 1, 0, 0) != 0,
            "Canon needs the ML RAW switch off");
-    expect(movie_backend_block(MOVIE_REC_RAW, 1, 1, 0) == 0 && movie_backend_block(MOVIE_REC_RAW, 0, 1, 0) != 0,
+    expect(movie_backend_block(MOVIE_REC_RAW, 1, 1, 0, 0) == 0 && movie_backend_block(MOVIE_REC_RAW, 0, 1, 0, 0) != 0,
            "ML RAW needs its switch on");
-    expect(movie_backend_block(MOVIE_REC_RAW, 1, 0, 0) != 0 && movie_backend_block(MOVIE_REC_RAW, 1, 1, 1) != 0,
+    expect(movie_backend_block(MOVIE_REC_RAW, 1, 0, 0, 0) != 0 && movie_backend_block(MOVIE_REC_RAW, 1, 1, 0, 1) != 0,
            "ML RAW needs 1080p25 and the shooting card");
     expect(movie_raw_stop_action(1, 5000, 0, 0, 0) == MOVIE_STOP_POST, "ML RAW gets its first stop press");
     expect(movie_raw_stop_action(1, 9000, 1, 5000, 0) == MOVIE_STOP_WAIT, "no second press while ML RAW is saving");
@@ -4189,6 +4351,83 @@ out:
     if (plat_fs_exists("B:/DCIM/BIGCLIP.MOV")) plat_fs_remove("B:/DCIM/BIGCLIP.MOV");
 }
 
+static void rpc_tool(char *json, int cap, const char *name, const char *args, const char *mcp)
+{
+    char req[1536];
+    int n;
+    if (mcp)
+        n = snprintf(req, sizeof(req),
+                     "{\"jsonrpc\":\"2.0\",\"id\":70,\"method\":\"tools/call\",\"params\":{\"name\":\"%s\",\"arguments\":%s,\"_mcp\":%s}}",
+                     name, args, mcp);
+    else
+        n = snprintf(req, sizeof(req),
+                     "{\"jsonrpc\":\"2.0\",\"id\":70,\"method\":\"tools/call\",\"params\":{\"name\":\"%s\",\"arguments\":%s}}",
+                     name, args);
+    expect(n > 0 && n < (int)sizeof(req), "tool request fits");
+    rpc(req, json, cap);
+}
+
+static void test_shoot_pool(void)
+{
+    char json[8192];
+    char needle[80];
+    int tick;
+
+    /* The dispatcher allows 40 calls per 1000 ms of plat_now_ms. */
+    for (tick = 0; tick < 1001; tick++) plat_now_ms();
+    plat_set_writes_unlocked(1);
+    plat_set_profile(4);
+    plat_test_set_shoot_pool(0, 12345678u, 0x3010000);
+    rpc_tool(json, sizeof(json), "ram_info", "{}", NULL);
+    expect(strstr(json, "\"budget\":") != NULL && strstr(json, "\"free_heap\":") != NULL, "ram_info keeps budget and free_heap");
+    expect(strstr(json, "\"regions\":\"allowlist-only\"") != NULL, "ram_info keeps regions");
+    expect(strstr(json, "\"shoot_pool_free\":12345678") != NULL, "shoot pool normal free bytes");
+    expect(strstr(json, "\"shoot_pool_reason\":null") != NULL, "shoot pool normal reason is null");
+    snprintf(needle, sizeof(needle), "\"picture_quality\":%d", 0x3010000);
+    expect(strstr(json, needle) != NULL, "picture_quality is the raw value");
+
+    plat_test_set_shoot_pool(0, 0, 0x3010000);
+    rpc_tool(json, sizeof(json), "ram_info", "{}", NULL);
+    expect(strstr(json, "\"shoot_pool_free\":0") != NULL && strstr(json, "\"shoot_pool_reason\":null") != NULL,
+           "a real empty pool is 0 with a null reason");
+
+    plat_set_profile(0);
+    plat_set_writes_unlocked(0);
+    rpc_tool(json, sizeof(json), "ram_info", "{}", NULL);
+    expect(strstr(json, "\"shoot_pool_free\":0") != NULL, "a locked read-only client can read the pool");
+    plat_set_writes_unlocked(1);
+    plat_set_profile(4);
+
+    plat_test_set_shoot_pool(1, 0, 0x4060000);
+    rpc_tool(json, sizeof(json), "ram_info", "{}", NULL);
+    expect(strstr(json, "\"shoot_pool_free\":null") != NULL, "busy pool is null");
+    expect(strstr(json, "\"shoot_pool_free\":0") == NULL, "busy pool is not reported as 0");
+    expect(strstr(json, "\"shoot_pool_reason\":\"busy\"") != NULL, "busy pool reason");
+    snprintf(needle, sizeof(needle), "\"picture_quality\":%d", 0x4060000);
+    expect(strstr(json, needle) != NULL, "picture_quality is still a number when the pool is busy");
+
+    plat_test_set_shoot_pool(2, 99u, 7);
+    rpc_tool(json, sizeof(json), "ram_info", "{}", NULL);
+    expect(strstr(json, "\"shoot_pool_free\":null") != NULL && strstr(json, "\"shoot_pool_free\":0") == NULL,
+           "invalid pool is null");
+    expect(strstr(json, "\"shoot_pool_reason\":\"invalid\"") != NULL, "invalid pool reason");
+    expect(strstr(json, "\"picture_quality\":7,") != NULL, "picture_quality is still a number when the pool is invalid");
+
+    plat_test_set_shoot_pool(3, 1u, 0x3010000);
+    rpc_tool(json, sizeof(json), "ram_info", "{}", NULL);
+    expect(strstr(json, "\"shoot_pool_free\":null") != NULL && strstr(json, "\"shoot_pool_reason\":\"unsupported model\"") != NULL,
+           "unsupported model hides the pool");
+    rpc_tool(json, sizeof(json), "ram_regions", "{}", NULL);
+    expect(strstr(json, "\"regions\":[]") != NULL, "no region is listed");
+    rpc_tool(json, sizeof(json), "ram_region_read", "{\"region_id\":\"reg-1-1\",\"offset\":0,\"length\":4}", NULL);
+    expect(strstr(json, "UNSUPPORTED") != NULL, "region read stays unsupported");
+
+    plat_set_writes_unlocked(1);
+    plat_set_profile(4);
+    plat_test_set_shoot_pool(0, 48u * 1024u * 1024u, 0x3010000);
+    for (tick = 0; tick < 1001; tick++) plat_now_ms();
+}
+
 int main(void)
 {
     test_grant_provisioning();
@@ -4202,6 +4441,7 @@ int main(void)
     test_event_seq_cursor();
     test_fs_and_policy();
     test_ram();
+    test_shoot_pool();
     test_unavailable();
     test_review_fixes();
     test_observed();
@@ -4240,6 +4480,10 @@ int main(void)
     test_bulk_buffer();
     test_bulk_queued();
     test_movie_format();
+    test_high_frame_rate();
+    test_file_destination();
+    test_movie_servo_af();
+    test_image_quality();
     test_patch_ranges();
     test_module_guard();
     test_review12_adversarial();
@@ -4254,6 +4498,7 @@ int main(void)
     test_svcrev_batch_rollback_order();
     test_svcrev_batch_full_report();
     test_svcrev_ml_batch_full_report();
+    test_menu_and_afma();
     test_svcrev_video_late_start();
     test_movie_button_policy();
     test_svcrev_bracket_offset_range();

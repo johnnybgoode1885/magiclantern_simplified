@@ -1099,7 +1099,7 @@
     },
     {
       "name": "camera_mode_set",
-      "description": "Request photo/video mode; verify actual mode and report physical selector conflicts. Returns a job.",
+      "description": "Switch between photo and movie mode. Done once the camera reports the new mode. Returns a job.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1448,8 +1448,127 @@
       }
     },
     {
+      "name": "focus_afma_get",
+      "description": "Read the saved AF microadjustment and the Dot-Tune scan state.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "focus_afma_set",
+      "description": "Write the saved AF microadjustment. mode: 0 off, 1 all lenses, 2 this lens.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2
+          },
+          "wide": {
+            "type": "integer",
+            "minimum": -20,
+            "maximum": 20
+          },
+          "tele": {
+            "type": "integer",
+            "minimum": -20,
+            "maximum": 20
+          },
+          "all": {
+            "type": "integer",
+            "minimum": -20,
+            "maximum": 20
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "mode",
+          "wide",
+          "tele",
+          "all"
+        ]
+      },
+      "risk": "D",
+      "profile": 2,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "focus_dottune",
+      "description": "Start or cancel a Dot-Tune scan. A finished scan saves its result as the AF microadjustment.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "start",
+              "cancel"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "action"
+        ]
+      },
+      "risk": "D",
+      "profile": 2,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "focus_halfpress",
+      "description": "Hold the shutter button halfway and report whether the camera saw it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "hold_ms": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 5000
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "hold_ms"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "focus_drive",
-      "description": "Drive manual focus by relative steps. Absolute distance is not assumed.",
+      "description": "Move the focus motor by relative steps, size 1 to 3. Needs Live View and the lens on AF. Reports the steps sent, the steps the camera confirmed, and the lens distance.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1467,8 +1586,8 @@
           },
           "step_size": {
             "type": "integer",
-            "minimum": 0,
-            "maximum": 4294967295
+            "minimum": 1,
+            "maximum": 3
           }
         },
         "additionalProperties": false,
@@ -3018,6 +3137,106 @@
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ml_menu_get",
+      "description": "Read one ML menu entry by its menu and entry names: number and displayed text.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "menu": {
+            "type": "string",
+            "maxLength": 34
+          },
+          "entry": {
+            "type": "string",
+            "maxLength": 34
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "menu",
+          "entry"
+        ]
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ml_menu_set",
+      "description": "Set one listed ML menu entry to a number. Only entries on the camera's list are accepted.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "menu": {
+            "type": "string",
+            "maxLength": 34
+          },
+          "entry": {
+            "type": "string",
+            "maxLength": 34
+          },
+          "value": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "menu",
+          "entry",
+          "value"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ml_menu_run",
+      "description": "Run one listed ML action: make a creative picture from the newest RAW clip, stop making it, save the armed pre-capture, merge the newest HDR+ burst, or cancel that merge.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "creative_make",
+              "creative_stop",
+              "precapture_save",
+              "hdr_merge",
+              "hdr_cancel"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "action"
+        ]
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": false
       }

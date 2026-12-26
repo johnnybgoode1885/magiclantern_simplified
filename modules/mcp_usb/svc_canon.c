@@ -184,9 +184,10 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
             else if (strcmp(key, "clock") == 0) mcp_puts(r, "\"local-rtc\"");
             else if (strcmp(key, "wb_shift_gm") == 0 || strcmp(key, "wb_shift_ba") == 0) mcp_puts(r, "\"step\"");
             else if (strcmp(key, "movie_format") == 0) mcp_puts(r, "\"format\"");
+            else if (strcmp(key, "high_frame_rate") == 0 || strcmp(key, "movie_servo_af") == 0) mcp_puts(r, "\"state\"");
             else mcp_puts(r, "null");
             mcp_puts(r, ",\"persistence\":");
-            mcp_puts(r, strcmp(key, "movie_format") == 0 ? "\"canon-property\"" : "\"runtime\"");
+            mcp_puts(r, strcmp(key, "movie_format") == 0 || strcmp(key, "high_frame_rate") == 0 || strcmp(key, "movie_servo_af") == 0 || strcmp(key, "image_quality") == 0 || strcmp(key, "file_destination") == 0 ? "\"canon-property\"" : "\"runtime\"");
             mcp_puts(r, ",\"availability\":\"experimental\",\"backend\":\"ml\"}");
             emitted++;
         }
@@ -473,14 +474,20 @@ batch_done:
     if (strcmp(name, "camera_mode_set") == 0) {
         char mode[16], job[MCP_ID_MAX], pv[16], ex[16], sel[24];
         if (json_get_str(args, "mode", mode, sizeof(mode), 1, err) < 0) return -1;
-        if (plat_mode_set(mode) < 0) {
-            plat_mode_get(pv, sizeof(pv), ex, sizeof(ex), sel, sizeof(sel));
-            if (!plat_is_fake()) {
-                mcp_err_set(err, "PHYSICAL_ACTION_REQUIRED", "photo/video selector must be changed locally", 0, "not_applied");
+        {
+            int rc = plat_mode_set(mode);
+            if (rc == MCP_SETTING_UNKNOWN) {
+                mcp_err_set(err, "OUTCOME_UNKNOWN", "camera did not confirm the mode change", 0, "unknown");
                 return -1;
             }
-            mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "mode change rejected", 0, "not_applied");
-            return -1;
+            if (rc == MCP_SETTING_BUSY) {
+                mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "close menus, stop recording and release the shutter button first", 1, "not_applied");
+                return -1;
+            }
+            if (rc < 0) {
+                mcp_err_set(err, "UNSUPPORTED", "mode change is not available on this firmware", 0, "not_applied");
+                return -1;
+            }
         }
         plat_mode_get(pv, sizeof(pv), ex, sizeof(ex), sel, sizeof(sel));
         if (mcp_job_create("succeeded", pv, job) < 0) job[0] = 0;

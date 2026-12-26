@@ -87,7 +87,11 @@ tools/call photo_capture {"destination":"card","autofocus":false}
 # autofocus defaults to false; autofocus true uses the unvalidated AF-lock capture path
 tools/call canon_settings_get {"keys":["movie_format"]}
 tools/call canon_settings_set {"key":"movie_format","value":"fhd-25-all-i"}   # stills with LV off, or movie mode with LV
-tools/call camera_mode_set {"mode":"video"}   # fake backend; on the body set the movie switch
+tools/call canon_settings_set {"key":"high_frame_rate","value":"on"}   # movie mode with LV; changes the movie format, turn it off again
+tools/call canon_settings_set {"key":"image_quality","value":"raw"}   # Live View off, for the card Canon records to; back with "raw+large-fine". RAW only frees about 330 MB of buffer
+tools/call canon_settings_set {"key":"file_destination","value":"cf"}   # card Canon records to, "cf" or "sd"; Live View off. Each card has its own image_quality
+tools/call canon_settings_set {"key":"movie_servo_af","value":"off"}   # movie mode with LV; lets focus_drive move the lens
+tools/call camera_mode_set {"mode":"video"}   # back with "photo"; close menus first
 tools/call video_start {"backend":"canon"}
 tools/call video_stop {"recording_id":"rec-1"}
 tools/call liveview_stream_open {"max_fps":2}

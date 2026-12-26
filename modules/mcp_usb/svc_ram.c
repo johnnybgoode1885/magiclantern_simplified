@@ -51,6 +51,20 @@ int mcp_svc_ram(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         mcp_put_u32(r, ram_used_bytes());
         mcp_puts(r, ",\"free_heap\":");
         mcp_put_i32(r, plat_free_mem());
+        {
+            uint32_t pool = 0;
+            const char *why = NULL;
+            int quality = 0;
+            plat_shoot_pool(&pool, &why, &quality);
+            mcp_puts(r, ",\"shoot_pool_free\":");
+            if (why) mcp_puts(r, "null");
+            else mcp_put_u32(r, pool);
+            mcp_puts(r, ",\"shoot_pool_reason\":");
+            if (why) mcp_put_json_str(r, why);
+            else mcp_puts(r, "null");
+            mcp_puts(r, ",\"picture_quality\":");
+            mcp_put_i32(r, quality);
+        }
         mcp_puts(r, ",\"regions\":\"allowlist-only\"}");
         mcp_write_ok_suffix(r);
         return 0;

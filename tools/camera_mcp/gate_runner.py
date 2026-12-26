@@ -413,6 +413,21 @@ def gate_h04(s: Session) -> Gate:
     if "movie_format" in writable and not movie_ready(s)[0]:
         writable.remove("movie_format")
         g.metrics["skipped"] = ["movie_format: needs movie LV or stills with LV off"]
+    if "high_frame_rate" in writable:
+        # It replaces the movie format, so it has its own hardware test.
+        writable.remove("high_frame_rate")
+        g.metrics.setdefault("skipped", []).append("high_frame_rate: changes the movie format")
+    if "image_quality" in writable:
+        # It lays out the photo buffer again, so it has its own hardware test.
+        writable.remove("image_quality")
+        g.metrics.setdefault("skipped", []).append("image_quality: changes the photo buffer")
+    if "file_destination" in writable:
+        # Later photos and movies would go to the other card.
+        writable.remove("file_destination")
+        g.metrics.setdefault("skipped", []).append("file_destination: changes the recording card")
+    if "movie_servo_af" in writable:
+        writable.remove("movie_servo_af")
+        g.metrics.setdefault("skipped", []).append("movie_servo_af: needs movie mode")
     original = {k: canon_get(s, k) for k in writable + readonly}
     g.metrics["writable"] = writable
     # Exposure compensation needs Auto ISO in M mode, so test it before ISO moves off Auto.

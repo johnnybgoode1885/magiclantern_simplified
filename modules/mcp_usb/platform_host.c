@@ -3,7 +3,9 @@
 #include <time.h>
 
 #define MCP_FS_FILES 64
+#ifndef MCP_FS_DATA
 #define MCP_FS_DATA 1048576
+#endif
 
 typedef struct {
     int used;
@@ -52,6 +54,10 @@ static const char *module_names[4] = {"mcpusb", "rawusb", "lua", "mlv_lite"};
 static uint32_t media_gen = 1;
 static int clock_ms = 1000;
 static uint64_t fake_free_override = ~(uint64_t)0;
+/* 0 normal, 1 busy, 2 invalid, 3 unsupported model. */
+static int shoot_mode;
+static uint32_t shoot_bytes = 48u * 1024u * 1024u;
+static int shoot_quality = 0x3010000;
 
 static fake_file *find_file(const char *native)
 {
@@ -230,6 +236,30 @@ int plat_fs_present(const char *volume)
     return strcmp(volume, "sd") == 0 || strcmp(volume, "cf") == 0;
 }
 void plat_test_set_free(uint64_t bytes) { fake_free_override = bytes; }
+void plat_test_set_shoot_pool(int mode, uint32_t bytes, int quality)
+{
+    shoot_mode = mode;
+    shoot_bytes = bytes;
+    shoot_quality = quality;
+}
+void plat_shoot_pool(uint32_t *free_bytes, const char **reason, int *quality)
+{
+    if (quality) *quality = shoot_quality;
+    if (shoot_mode == 3) {
+        if (reason) *reason = "unsupported model";
+        return;
+    }
+    if (shoot_mode == 1) {
+        if (reason) *reason = "busy";
+        return;
+    }
+    if (shoot_mode == 2) {
+        if (reason) *reason = "invalid";
+        return;
+    }
+    if (free_bytes) *free_bytes = shoot_bytes;
+    if (reason) *reason = NULL;
+}
 int plat_fs_space(const char *volume, uint64_t *free_bytes, uint64_t *total_bytes, int *writable, uint32_t *generation)
 {
     (void)volume;
@@ -523,30 +553,32 @@ int fake_movie_confirm = 1;
 /* Set after an unconfirmed change; later changes are busy until a test clears it. */
 int fake_movie_pending = 0;
 int fake_movie_hdr = 0;
+int fake_hfr = 0;
 
-int plat_setting_count(void) { return 20; }
+int plat_setting_count(void) { return 21; }
 int plat_setting_desc(int i, char *key, int kcap, char *group, int gcap, char *type, int tcap, int *writable)
 {
     static const char *keys[] = {
         "iso", "aperture", "shutter", "exposure_compensation", "wb_kelvin", "drive",
         "picture_style", "picture_style_contrast", "picture_style_sharpness", "picture_style_saturation", "picture_style_color_tone",
         "wb_mode", "wb_shift_gm", "wb_shift_ba",
-        "image_quality", "movie_audio", "file_destination", "exposure_simulation", "clock", "movie_format"
+        "image_quality", "movie_audio", "file_destination", "exposure_simulation", "clock", "movie_format",
+        "high_frame_rate", "movie_servo_af"
     };
     static const char *groups[] = {
         "exposure", "exposure", "exposure", "exposure", "wb", "drive",
         "picture", "picture", "picture", "picture", "picture",
         "wb", "wb", "wb",
-        "image", "audio", "card", "exposure", "clock", "movie"
+        "image", "audio", "card", "exposure", "clock", "movie", "movie", "af"
     };
     static const char *types[] = {
         "integer", "integer", "integer", "integer", "integer", "integer",
         "string", "integer", "integer", "integer", "integer",
         "string", "integer", "integer",
-        "string", "string", "string", "integer", "string", "string"
+        "string", "string", "string", "integer", "string", "string", "string", "string"
     };
-    static const int wr[] = {1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1};
-    if (i < 0 || i >= 20) return -1;
+    static const int wr[] = {1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 1, 0, 0, 1, 1, 1};
+    if (i < 0 || i >= 22) return -1;
     strncpy(key, keys[i], (size_t)kcap - 1);
     strncpy(group, groups[i], (size_t)gcap - 1);
     strncpy(type, types[i], (size_t)tcap - 1);
@@ -554,6 +586,9 @@ int plat_setting_desc(int i, char *key, int kcap, char *group, int gcap, char *t
     *writable = wr[i];
     return 0;
 }
+int fake_servo = 1;
+int fake_card_cf, fake_no_cf;
+int fake_quality_jpeg;
 int plat_setting_get(const char *key, char *value, int vcap)
 {
     mcp_out o;
@@ -572,11 +607,13 @@ int plat_setting_get(const char *key, char *value, int vcap)
     if (strcmp(key, "wb_mode") == 0) { strncpy(value, fake_wb_mode, (size_t)vcap - 1); value[vcap - 1] = 0; return 0; }
     if (strcmp(key, "wb_shift_gm") == 0) { mcp_put_i32(&o, fake_wb_gm); return 0; }
     if (strcmp(key, "wb_shift_ba") == 0) { mcp_put_i32(&o, fake_wb_ba); return 0; }
-    if (strcmp(key, "image_quality") == 0) { strncpy(value, "raw", (size_t)vcap - 1); value[vcap - 1] = 0; return 0; }
+    if (strcmp(key, "image_quality") == 0) { strncpy(value, fake_quality_jpeg ? "raw+large-fine" : "raw", (size_t)vcap - 1); value[vcap - 1] = 0; return 0; }
     if (strcmp(key, "movie_audio") == 0) { strncpy(value, "on", (size_t)vcap - 1); value[vcap - 1] = 0; return 0; }
-    if (strcmp(key, "file_destination") == 0) { strncpy(value, "sd", (size_t)vcap - 1); value[vcap - 1] = 0; return 0; }
+    if (strcmp(key, "file_destination") == 0) { strncpy(value, fake_card_cf ? "cf" : "sd", (size_t)vcap - 1); value[vcap - 1] = 0; return 0; }
     if (strcmp(key, "exposure_simulation") == 0) { mcp_puts(&o, "0"); return 0; }
     if (strcmp(key, "movie_format") == 0) return mcp_movie_format_name(fake_movie_block, value, vcap);
+    if (strcmp(key, "high_frame_rate") == 0) { mcp_puts(&o, fake_hfr ? "on" : "off"); return 0; }
+    if (strcmp(key, "movie_servo_af") == 0) { mcp_puts(&o, fake_servo ? "on" : "off"); return 0; }
     if (strcmp(key, "clock") == 0) {
         time_t t = time(NULL);
         struct tm *now = localtime(&t);
@@ -617,6 +654,40 @@ int plat_setting_set(const char *key, const char *value)
             return MCP_SETTING_UNKNOWN;
         }
         memcpy(fake_movie_block, next, sizeof(next));
+        return 0;
+    }
+    if (strcmp(key, "high_frame_rate") == 0) {
+        static const uint32_t hd100[MCP_MOVIE_WORDS] = {0, 1, 10000, 1, 0, 1, 0, 0};
+        static const uint32_t uhd25[MCP_MOVIE_WORDS] = {0, 3, 2500, 1, 0, 4, 0, 0};
+        int want = mcp_on_off(value);
+        if (want < 0 || plat_is_recording() || strcmp(fake_mode, "video") != 0 || !fake_lv || fake_movie_hdr) return -1;
+        if (fake_movie_pending) return MCP_SETTING_BUSY;
+        if (want == fake_hfr) return 0;
+        fake_hfr = want; /* Canon's cache changes at once */
+        if (!fake_movie_confirm) { fake_movie_pending = 1; return MCP_SETTING_UNKNOWN; }
+        memcpy(fake_movie_block, want ? hd100 : uhd25, sizeof(fake_movie_block));
+        return 0;
+    }
+    if (strcmp(key, "image_quality") == 0) {
+        int want = strcmp(value, "raw") == 0 ? 0 : strcmp(value, "raw+large-fine") == 0 ? 1 : -1;
+        if (want < 0) return -1;
+        if (fake_lv || plat_is_recording()) return MCP_SETTING_BUSY;
+        fake_quality_jpeg = want;
+        return 0;
+    }
+    if (strcmp(key, "file_destination") == 0) {
+        int want = strcmp(value, "cf") == 0 ? 1 : strcmp(value, "sd") == 0 ? 0 : -1;
+        if (want < 0 || (want && fake_no_cf)) return -1;
+        if (want == fake_card_cf) return 0;
+        if (fake_lv || plat_is_recording()) return MCP_SETTING_BUSY;
+        fake_card_cf = want;
+        return 0;
+    }
+    if (strcmp(key, "movie_servo_af") == 0) {
+        int want = mcp_on_off(value);
+        if (want < 0 || strcmp(fake_mode, "video") != 0 || !fake_lv) return -1;
+        if (plat_is_recording()) return MCP_SETTING_BUSY;
+        fake_servo = want;
         return 0;
     }
     if (strcmp(key, "wb_mode") != 0 && mcp_parse_i32(value, &v) < 0) return -1;
@@ -742,7 +813,7 @@ int plat_host_saving;
 static int fake_recorder;
 int plat_video_recorder(void) { return fake_recording ? fake_recorder : MOVIE_REC_NONE; }
 int plat_video_saving(void) { return fake_recording && plat_host_saving; }
-const char *plat_video_backend_block(int want) { return movie_backend_block(want, plat_host_raw_on, 1, 0); }
+const char *plat_video_backend_block(int want) { return movie_backend_block(want, plat_host_raw_on, 1, 0, 0); }
 static int fake_started_as(void)
 {
     return plat_host_start_as ? plat_host_start_as : plat_host_raw_on ? MOVIE_REC_RAW : MOVIE_REC_CANON;
@@ -891,10 +962,14 @@ int plat_focus_af(int timeout_ms, int *confirmed, int *waited_ms, int *applied_m
     if (applied_ms) *applied_ms = 0;
     return 0;
 }
-int plat_focus_drive(int near, int steps)
+volatile int mcp_focus_done_events;
+const char *plat_focus_drive_block(void) { return "focus drive needs Live View, the lens on AF, and no recording"; }
+int plat_focus_drive(int near, int steps, int size, int *done, int *confirmed)
 {
+    if (confirmed) *confirmed = steps;
     (void)near;
-    (void)steps;
+    (void)size;
+    if (done) *done = steps;
     return 0;
 }
 int plat_powersave(int prohibit)
@@ -952,6 +1027,54 @@ int plat_ml_setting_set(const char *key, int value)
     return -1;
 }
 int plat_ml_setting_save(void) { return 0; }
+
+static int menu_deflick;
+static mcp_afma host_afma = { .known = 1, .mode = 2, .wide = 3, .tele = -4, .all = 1, .passes = 4 };
+int plat_ml_menu_get(const char *menu, const char *entry, int *value, char *text, int cap)
+{
+    if (strcmp(menu, "Shoot") || strcmp(entry, "Post Deflicker")) return -1;
+    *value = menu_deflick;
+    strncpy(text, menu_deflick ? "ON" : "OFF", (size_t)cap - 1);
+    text[cap - 1] = 0;
+    return 0;
+}
+int plat_ml_menu_set(const char *menu, const char *entry, int value)
+{
+    if (strcmp(menu, "Shoot")) return -2;
+    if (strcmp(entry, "Post Deflicker")) return -1;
+    if (value < 0 || value > 1) return -3;
+    menu_deflick = value;
+    return 0;
+}
+static int host_make;
+const char *plat_ml_menu_run(int action)
+{
+    static int host_hdr;
+    if (action == ML_RUN_PRECAPTURE) return "ML RAW is not recording";
+    if (action == ML_RUN_HDR || action == ML_RUN_HDR_CANCEL) {
+        if (host_hdr == (action == ML_RUN_HDR)) return host_hdr ? "the camera is busy or a merge is already running" : "no merge is running";
+        host_hdr = !host_hdr;
+        return 0;
+    }
+    if (host_make == (action == ML_RUN_MAKE)) return action == ML_RUN_MAKE ? "a picture is already being made" : "no picture is being made";
+    host_make = action == ML_RUN_MAKE;
+    return 0;
+}
+int plat_afma_get(mcp_afma *out) { *out = host_afma; return 0; }
+int plat_afma_set(int mode, int wide, int tele, int all)
+{
+    if (host_afma.scan == 1) return -1;
+    host_afma.mode = mode; host_afma.wide = wide; host_afma.tele = tele; host_afma.all = all;
+    return 0;
+}
+int plat_dottune(int start)
+{
+    if (start && host_afma.scan == 1) return -1;
+    if (!start && host_afma.scan != 1) return -7;
+    host_afma.scan = start ? 1 : 3;
+    return 0;
+}
+int plat_halfpress(int hold_ms, int *seen) { (void)hold_ms; *seen = 1; return host_afma.scan == 1 ? -1 : 0; }
 int plat_module_count(void) { return 4; }
 int plat_module_desc(int i, char *name, int ncap, int *enabled, int *loaded)
 {
@@ -979,8 +1102,6 @@ int plat_is_fake(void) { return 1; }
 const char *plat_backend_name(void) { return "host"; }
 const char *plat_unavailable_reason(const char *tool)
 {
-    /* Fake implements a software photo/video mode toggle; ML body does not. */
-    if (tool && strcmp(tool, "camera_mode_set") == 0) return NULL;
     return mcp_common_unavailable(tool);
 }
 

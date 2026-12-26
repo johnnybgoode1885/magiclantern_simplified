@@ -91,3 +91,14 @@ int mcp_movie_format_name(const uint32_t block[MCP_MOVIE_WORDS], char *out, int 
     }
     return out[0] ? 0 : -1;
 }
+
+int mcp_on_off(const char *value)
+{
+    if (strcmp(value, "on") == 0) return 1;
+    return strcmp(value, "off") == 0 ? 0 : -1;
+}
+
+int mcp_movie_is_hfr(const uint32_t block[MCP_MOVIE_WORDS])
+{
+    return block[2] == 10000 || block[2] == 11988;
+}
