@@ -473,6 +473,9 @@ static int refuse_if_recording(mcp_err *err)
     return 0;
 }
 
+/* a replacement failed after its staging file was moved away */
+#define MCP_STAGE_USED (-2)
+
 #ifdef MCP_HOST
 int mcp_host_failpoint;
 int mcp_host_fail_skip;
@@ -591,11 +594,39 @@ static int journal_failpoint(int point, const char *tmp, const char *jpath, int 
 #endif
 }
 
+static int hash_file(const char *native, char hex[65], uint32_t *size_out, mcp_err *err);
+
+/* Moving can be a copy. Keep the old file until the new one reads back right. */
+static int finish_replace(const char *native, const char *want_hex, const char *bak, const char *jpath, mcp_err *err)
+{
+    char got_hex[65];
+#ifdef MCP_HOST
+    if (mcp_host_corrupt_publish) {
+        mcp_host_corrupt_publish = 0;
+        plat_fs_write_all(native, (const uint8_t *)"BAD", 3);
+    }
+#endif
+    if (hash_file(native, got_hex, NULL, err) < 0 || strcmp(got_hex, want_hex) != 0) {
+        int back;
+        plat_fs_remove(native);
+        back = !plat_fs_exists(native);
+        if (back && plat_fs_exists(bak)) back = plat_fs_rename(bak, native) == 0;
+        if (back) journal_clear_path(jpath);
+        mcp_err_set(err, "CHECKSUM_MISMATCH", back ? "published file does not match the staged payload; original kept" :
+                    "published file does not match the staged payload; an original is in the staging folder", 0,
+                    back ? "not_applied" : "unknown");
+        return MCP_STAGE_USED;
+    }
+    plat_fs_remove(bak);
+    journal_clear_path(jpath);
+    return 0;
+}
+
 static int staged_replace(const char *native, const uint8_t *buf, uint32_t len, mcp_err *err)
 {
     char tmp[176];
     char bak[176];
-    char hex[65];
+    char want_hex[65];
     char jpath[40];
     uint8_t *check;
     uint32_t got = 0;
@@ -662,7 +693,12 @@ static int staged_replace(const char *native, const uint8_t *buf, uint32_t len, 
         }
         plat_free(check);
     }
-    (void)hex;
+    if (hash_file(tmp, want_hex, NULL, err) < 0) {
+        plat_fs_remove(tmp);
+        journal_clear_path(jpath);
+        mcp_err_set(err, "IO_ERROR", "staging verify failed", 0, "not_applied");
+        return -1;
+    }
     if (journal_failpoint(3, tmp, jpath, 0, err) < 0) return -1;
     if (plat_fs_exists(native)) {
         plat_fs_remove(bak);
@@ -682,16 +718,12 @@ static int staged_replace(const char *native, const uint8_t *buf, uint32_t len, 
         return -1;
     }
     if (journal_failpoint(5, tmp, jpath, 1, err) < 0) return -1;
-    plat_fs_remove(bak);
-    journal_clear_path(jpath);
-    return 0;
+    return finish_replace(native, want_hex, bak, jpath, err);
 }
-
-static int hash_file(const char *native, char hex[65], uint32_t *size_out, mcp_err *err);
 
 static int staged_replace_file(const char *native, const char *stage, mcp_err *err)
 {
-    char want_hex[65], got_hex[65];
+    char want_hex[65];
     char bak[176];
     char jpath[40];
     int n = 0;
@@ -760,26 +792,7 @@ static int staged_replace_file(const char *native, const char *stage, mcp_err *e
         return -1;
     }
     if (journal_failpoint(5, stage, jpath, 1, err) < 0) return -1;
-#ifdef MCP_HOST
-    if (mcp_host_corrupt_publish) {
-        mcp_host_corrupt_publish = 0;
-        plat_fs_write_all(native, (const uint8_t *)"BAD", 3);
-    }
-#endif
-    /* Moving can be a copy. Keep the old file until the new one reads back right. */
-    if (hash_file(native, got_hex, NULL, err) < 0 || strcmp(got_hex, want_hex) != 0) {
-        int back = 1;
-        plat_fs_remove(native);
-        if (plat_fs_exists(bak)) back = plat_fs_rename(bak, native) == 0;
-        if (back) journal_clear_path(jpath);
-        mcp_err_set(err, "CHECKSUM_MISMATCH", back ? "published file does not match the staged payload; original kept" :
-                    "published file does not match the staged payload; the original is in the staging folder", 0,
-                    back ? "not_applied" : "unknown");
-        return -1;
-    }
-    plat_fs_remove(bak);
-    journal_clear_path(jpath);
-    return 0;
+    return finish_replace(native, want_hex, bak, jpath, err);
 }
 
 static int copy_chunks(const char *src, const char *dst, uint32_t start, uint32_t len, uint32_t dst_off)
@@ -1870,8 +1883,10 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
                 plat_fs_remove(combined);
                 return -1;
             }
-        } else if (staged_replace_file(h->path, h->stage_path, err) < 0) {
-            return -1;
+        } else {
+            int put = staged_replace_file(h->path, h->stage_path, err);
+            if (put == MCP_STAGE_USED) mcp_handle_release(h);
+            if (put < 0) return -1;
         }
         (void)finalb;
         file_hex[0] = 0;
