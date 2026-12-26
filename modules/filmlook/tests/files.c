@@ -52,7 +52,8 @@ static int loaded=-1,last_recipe=-1,bypass,load_request;
 static unsigned char sony[729][3];
 static struct lut custom;
 static unsigned loads;
-static void load_cube(int i) {loads++;loaded=i;}
+static int load_fails;
+static void load_cube(int i) {loads++;loaded=load_fails?-1:i;}
 /* The LCD worker is tested in preview.c. Its firmware calls are not used here. */
 #define owner() 0
 #define stock_controls() 0
@@ -341,6 +342,11 @@ int main(int argc,char **argv) {
     amount=0;step(10);assert(untouched());amount=4;
     family=2;lut_pick=LUTS;step(10);assert(untouched() && !strcmp(status,"Loading LUT"));load_request=1;step(10);assert(loads==1 && untouched());family=0;
     step(1100);assert(files_ready);
+    /* A LUT that fails to load leaves no old look behind. */
+    step(10);assert(files->base && !untouched());
+    family=2;lut_pick=LUTS;load_fails=1;load_request=1;step(10);step(10);
+    assert(!files->base && untouched());
+    load_fails=0;family=0;step(10);assert(files->base && !untouched());
     lv=0;enabled=0;step(10);step(10);
     for(int i=0;i<LIVE_TABLES;i++) memcpy(ram+(live_table(i)&0x3fffffff)/4,before+(live_table(i)&0x3fffffff)/4,4096);
     assert(untouched() && !files && !stray);
