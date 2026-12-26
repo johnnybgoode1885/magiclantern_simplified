@@ -52,7 +52,8 @@ def valid_lj(data, pos, width, height):
     return False
 
 
-def scan(src, dst=None):
+def scan(src, dst=None, audio_only=False):
+    """audio_only: also accept a piece without video, such as the last one of a long take."""
     head = bytearray(src.read(52))
     if len(head) != 52 or head[:8] != b'MLVI4\0\0\0':
         raise ValueError('Invalid MLVI')
@@ -130,7 +131,7 @@ def scan(src, dst=None):
         if dst:
             dst.write(data)
         reason = 'eof'
-    if not frames:
+    if not frames and not (audio_only and aud and reason == 'eof'):
         raise ValueError('No complete video frames')
     if dst:
         pack_into('<HH', head, 24, 0, 1)
