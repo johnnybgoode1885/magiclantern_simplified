@@ -197,8 +197,15 @@ static int config_write_file(const char *filename, const char *msg)
 {
     int old_size = 0;
     int len = strlen(msg);
-    uint8_t *old = is_file(filename) ? read_entire_file(filename, &old_size) : 0;
+    int have_old = is_file(filename) && FIO_GetFileSize_direct(filename) != 0;
+    uint8_t *old = have_old ? read_entire_file(filename, &old_size) : 0;
     int ok = 0;
+
+    if (have_old && !old)
+    {
+        NotifyBox(3000, "Could not save %s", filename);
+        return -1;
+    }
 
     FILE *file = FIO_CreateFile(filename);
     if (file)
