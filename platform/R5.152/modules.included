@@ -1,3 +1,4 @@
 # Module names in this file will be included in the cam magiclantern.zip
-bench
+# These need core functions that this camera does not have yet, and one
+# module that cannot link stops all others: bench
 file_man
