@@ -56,7 +56,8 @@ static void acquire(void *arg) {
     state=CAPTURING;
     unsigned start=get_ms_clock();
     message="Priming";
-    while(valid() && (unsigned)get_ms_clock()-start<30000) {
+    /* a trigger just before the deadline still gets its last frame */
+    while(valid() && (ring.marked || manual || (unsigned)get_ms_clock()-start<30000)) {
         uint32_t base,stamp,cost;
         unsigned dest=ring.next;
         if(!usb_capture_into(frame[dest],previous,&base,&stamp,&cost) || !valid()) {
