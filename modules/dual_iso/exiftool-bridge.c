@@ -195,7 +195,8 @@ end:
     return ans;
 }
 
-void embed_original_raw(const char* dng_file, const char* raw_file, int delete_original)
+/* returns 1 if the DNG now contains the original */
+int embed_original_raw(const char* dng_file, const char* raw_file, int delete_original)
 {
     printf("%-16s: %s into %s\n", raw_file, delete_original ? "moving" : "copying", dng_file);
     char exif_cmd[1000];
@@ -204,19 +205,20 @@ void embed_original_raw(const char* dng_file, const char* raw_file, int delete_o
     if(r!=0)
     {
         printf("%-16s: could not embed original raw\n", dng_file);
-        return;
+        return 0;
     }
 
     if (!verify_raw_embedding(dng_file, raw_file))
     {
         printf("%-16s: verification of %s failed\n", dng_file, raw_file);
-        return;
+        return 0;
     }
 
     if (delete_original)
     {
         unlink(raw_file);
     }
+    return 1;
 }
 
 int dng_has_original_raw(const char* dng_file)
