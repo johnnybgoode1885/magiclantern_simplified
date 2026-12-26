@@ -226,8 +226,6 @@ audio_ic_set_filters(int op_mode){
     audio_ic_write(ML_FILTER_EN | val);
     if(val){
         audio_ic_write(ML_HPF2_CUTOFF | cfg_filter_hpf2config);
-    }else{
-        audio_ic_write(ML_FILTER_EN | 0x3);
     }
     if(op_mode) audio_ic_set_mute_off(80);
 }
