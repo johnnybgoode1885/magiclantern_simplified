@@ -1197,7 +1197,15 @@ void bmp_draw_scaled_ex(struct bmp_file_t * bmp, int x0, int y0, int w, int h, u
                         }
                         else if (bmp_col[1] == 2) // delta
                         {
-                            bmp_color = COLOR_RED;
+                            /* skipped pixels are transparent */
+                            bmp_color = 0;
+                            if (bmp_col[3])
+                            {
+                                /* continues on another line */
+                                bmp_x_pos_end = bmp->width;
+                                break;
+                            }
+                            bmp_x_pos_end += bmp_col[2];
                             bmp_col += 2;
                         }
                         else if (bmp_col[1] > 2) // uncompressed data
