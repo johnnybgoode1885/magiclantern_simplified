@@ -399,9 +399,14 @@ picstyle_set_current_##param(int value) \
     if (value < lo || value > hi) return; \
     int i = lens_info.picstyle; \
     if ((i < 0) || (i >= NUM_PICSTYLES)) return; \
-    picstyle_settings[i].param = value; \
     int prop_desired_size = picstyle_settings_prop_sizes[i]; \
-    if((prop_desired_size == 0) || (prop_desired_size != sizeof(*picstyle_settings))) return; \
+    if (prop_desired_size == 0 || prop_desired_size != sizeof(*picstyle_settings) || \
+        !prop_request_change_allowed(get_picstyle_prop_ID(i))) \
+    { \
+        NotifyBox(2000, "Cannot change this picture style"); \
+        return; \
+    } \
+    picstyle_settings[i].param = value; \
     prop_request_change(get_picstyle_prop_ID(i), &picstyle_settings[i], sizeof(*picstyle_settings)); \
 }
 
