@@ -194,8 +194,13 @@ static void autoexpo_task()
     last_bv = bv;
     
     exposure expo = get_exposure(bv, 0);
-    lens_set_rawaperture(APEX10_AV2RAW(expo.av));
+    int raw_av = round_aperture(APEX10_AV2RAW(expo.av));
+    if(raw_av) lens_set_rawaperture(raw_av);
     lens_set_rawiso(APEX10_SV2RAW(expo.sv));
+
+    //the camera may use a slightly different aperture; correct the shutter speed
+    if(lens_info.raw_aperture)
+        expo.tv = COERCE(expo.tv + expo.av - APEX10_RAW2AV((int)lens_info.raw_aperture), tv_min, 130);
     lens_set_rawshutter(APEX10_TV2RAW(expo.tv));
 
     cleanup:
