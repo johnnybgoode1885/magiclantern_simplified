@@ -428,7 +428,9 @@ class UsbTransport:
     def _container(self, kind: int, code: int, tid: int, payload: bytes) -> bytes:
         return struct.pack("<IHHI", 12 + len(payload), kind, code, tid) + payload
 
-    def _command(self, opcode: int, params: list[int], data_out: bytes | None = None, expect_in: bool = False, tid: int | None = None) -> tuple[int, bytes]:
+    def _command(self, opcode: int, params: list[int], data_out: bytes | None = None, expect_in: bool = False, tid: int | None = None,
+                 bulk: int = 0) -> tuple[int, bytes]:
+        """bulk is the size of a data part. Looking for events costs 20 ms, so parts do it twice a second at most."""
         if self.broken:
             raise RuntimeError("session is broken")
         if tid is None:
@@ -440,7 +442,9 @@ class UsbTransport:
                 self._write(self._container(2, opcode, tid, data_out))
             data = b""
             if expect_in:
-                self._drain_events()
+                if not bulk or time.monotonic() - getattr(self, "_drained", 0) > .5:
+                    self._drain_events()
+                    self._drained = time.monotonic()
                 hdr = self._read(12)
                 if len(hdr) < 12:
                     raise RuntimeError("short PTP data header")
@@ -455,7 +459,7 @@ class UsbTransport:
                     return code, b""
                 if kind != 2 or rtid != tid or code != opcode:
                     raise RuntimeError("unexpected PTP data phase")
-                if length < 12 or length > 70000:
+                if length < 12 or length > max(70000, bulk + 4096):
                     raise RuntimeError("PTP data length invalid")
                 data = b""
                 while len(data) + 12 < length:
@@ -556,7 +560,8 @@ class UsbTransport:
     def call(self, sub: int, p2: int, p3: int, p4: int, p5: int, payload: bytes) -> tuple[int, bytes]:
         expect_in = sub in (HELLO, FETCH, BULK_READ, POLL_EVENTS)
         data_out = payload if sub in (SUBMIT, BULK_WRITE) else None
-        return self._command(self.OPCODE, [sub, p2, p3, p4, p5], data_out=data_out, expect_in=expect_in)
+        return self._command(self.OPCODE, [sub, p2, p3, p4, p5], data_out=data_out, expect_in=expect_in,
+                             bulk=p5 if sub == BULK_READ else 0)
 
     def connect(self) -> dict:
         rc = 0x2019

@@ -11,7 +11,8 @@ TO_PC = 4
 CHANGED, CHOICES, TRANSFER, TRANSFER64 = 0xC189, 0xC18A, 0xC186, 0xC1A9
 HALF, FULL, NO_AF = 1, 2, 1
 PROGRAMS = {"P": 0, "Tv": 1, "Av": 2, "M": 3, "B": 4}
-CHUNK = 65536
+CHUNK = 1 << 20
+SMALL = 65536
 
 
 def u32(data, at):
@@ -43,10 +44,11 @@ class CanonRemote:
     def __init__(self, transport):
         self.tx = transport
         self.values, self.choices, self.files, self.seen = {}, {}, [], set()
+        self.took = []          # size and seconds of each file
 
-    def command(self, code, *params, data=None, reply=False):
+    def command(self, code, *params, data=None, reply=False, bulk=0):
         with self.tx.wire:
-            status, answer = self.tx._command(code, list(params), data_out=data, expect_in=reply)
+            status, answer = self.tx._command(code, list(params), data_out=data, expect_in=reply, bulk=bulk)
         if status != 0x2001:
             raise RuntimeError({0x2019: "The camera is busy", 0x201B: "The camera does not take this value",
                                 0x200F: "The camera refused"}.get(status, f"Canon command {code:#x} failed, {status:#x}"))
@@ -148,20 +150,31 @@ class CanonRemote:
             time.sleep(.2)
 
     def fetch(self, handle, size, name, folder):
-        first = self.command(PART, handle, 0, min(CHUNK, size), reply=True)
+        start = time.monotonic()
+        step = CHUNK
+        def part(at):
+            return self.command(PART, handle, at, min(step, size - at), reply=True, bulk=step)
+        try:
+            first = part(0)
+        except RuntimeError:
+            if self.tx.broken:
+                raise
+            step = SMALL
+            first = part(0)
         target = new_file(folder, name or time.strftime("photo-%Y%m%d-%H%M%S") + suffix(first))
         try:
             with target.open("xb") as f:
                 f.write(first)
                 while f.tell() < size:
-                    part = self.command(PART, handle, f.tell(), min(CHUNK, size - f.tell()), reply=True)
-                    if not part:
+                    data = part(f.tell())
+                    if not data:
                         raise RuntimeError(f"{target.name} is incomplete")
-                    f.write(part)
+                    f.write(data)
         except Exception:
             target.unlink(missing_ok=True)
             raise
         self.command(COMPLETE, handle)
+        self.took.append((size, time.monotonic() - start))
         return str(target)
 
 

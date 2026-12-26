@@ -534,7 +534,10 @@ class MainWindow(QMainWindow, Panels):
             if kind == "pc":
                 if s.paced("camera_state")["activity"] != "idle":
                     raise RuntimeError("Stop recording and close the camera menus first")
-                return remote.shoot_to_pc(folder, lambda: s.paced("camera_state")["photo_job"])
+                remote.took.clear()
+                files = remote.shoot_to_pc(folder, lambda: s.paced("camera_state")["photo_job"])
+                size, seconds = (sum(x) for x in zip(*remote.took))
+                return files + [f"{size / 1e6:.1f} MB in {seconds:.1f} s"]
             path = s.paced("photo_capture", destination="card", autofocus=False)["file"]
             paths = [path]
             if both:

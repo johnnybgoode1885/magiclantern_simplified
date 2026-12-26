@@ -23,6 +23,7 @@ from .ml_menu import CANON_ITEM
 from .preview import uyvy_to_qimage
 from .recorder import Take, stream, RawUsbSession, SharedPTP, RESERVE
 from .session import CameraSession
+from camera_mcp.transport import UsbTransport
 from .scopes import SoundMeter, display_scope, raw_scope, FLOOR
 from .usb_setup import UsbSetup
 from .settings import Controller, SHUTTER, APERTURE, ISO
@@ -37,11 +38,12 @@ class CanonBody:
     """Canon's PTP side of a body: properties, events and one picture."""
     def __init__(self):
         self.wire = threading.Lock()
-        self.picture = bytes(range(256)) * 600
+        self.picture = bytes(range(256)) * 9000      # more than two parts
         self.props = {canon_remote.DESTINATION: 2, canon_remote.AE_MODE: 1}
         self.events = [self.event(canon_remote.CHANGED, *p) for p in self.props.items()] + [
             self.event(canon_remote.CHOICES, canon_remote.AE_MODE, 3, 2, 1, 2)]
         self.done, self.silent, self.pressed, self.open, self.broken = [], False, [], [], 0
+        self.largest = 1 << 30
 
     def job(self):
         return 0x20 if self.open else 0
@@ -51,7 +53,7 @@ class CanonBody:
         body = struct.pack(f"<{len(words)}I", *words) + tail
         return struct.pack("<II", 8 + len(body), kind) + body
 
-    def _command(self, code, params, data_out=None, expect_in=False):
+    def _command(self, code, params, data_out=None, expect_in=False, bulk=0):
         if code == canon_remote.SET:
             _, prop, value = struct.unpack("<III", data_out)
             self.props[prop] = value
@@ -69,6 +71,8 @@ class CanonBody:
             self.shot(77)
         elif code == canon_remote.PART:
             _, at, size = params
+            if size > self.largest:
+                return 0x2019, b""
             if at and self.broken:
                 self.broken -= 1
                 return 0x2019, b""
@@ -561,6 +565,31 @@ class TestConsole(unittest.TestCase):
         with patch.object(canon_remote.CanonRemote.wait_closed, "__defaults__", (.3,)):
             self.assertRaisesRegex(RuntimeError, "off and on", remote.shoot_to_pc, self.folder, tx.job, 5)
         self.assertEqual(tx.pressed, [])
+
+    def test_small_parts_when_the_camera_refuses_big_ones(self):
+        tx = CanonBody()
+        tx.largest = canon_remote.SMALL
+        remote = canon_remote.CanonRemote(tx)
+        saved, = remote.shoot_to_pc(self.folder, tx.job, 5)
+        self.assertEqual((Path(saved).read_bytes() == tx.picture, tx.open), (True, []))
+        self.assertEqual(remote.took[0][0], len(tx.picture))
+
+    def test_parts_of_a_file_do_not_wait_for_events(self):
+        tx = UsbTransport.__new__(UsbTransport)
+        tx.tid, tx.broken, tx._rx, tx.ep_out, tx.ep_int, looks = 0, False, b"", None, None, []
+        tx._drain_events = lambda: looks.append(1)
+        size = 1 << 20
+        for bulk, tid in ((size, 1), (size, 2), (size, 3), (0, 4)):
+            answer = struct.pack("<IHHI", 12 + size if bulk else 16, 2, 7, tid) + bytes(size if bulk else 4)
+            end = struct.pack("<IHHI", 12, 3, 0x2001, tid)
+            tx._write = lambda data: None
+            tx.ep_in = SimpleNamespace(wMaxPacketSize=1024, bEndpointAddress=0x81, read=lambda n, timeout, end=end: end)
+            tx._rx = answer
+            self.assertEqual(tx._command(7, [], expect_in=True, bulk=bulk)[0], 0x2001)
+        self.assertEqual(len(looks), 2)     # the first part, and the plain command
+        tx.dev = SimpleNamespace(clear_halt=lambda address: None)
+        tx._rx = struct.pack("<IHHI", 12 + size, 2, 7, 5)
+        self.assertRaisesRegex(RuntimeError, "length invalid", tx._command, 7, [], expect_in=True)
 
     def test_battery(self):
         self.assertEqual([main_window.battery({"battery_bars": n}) for n in (2, 4, 1, 0, 3, 9)],
