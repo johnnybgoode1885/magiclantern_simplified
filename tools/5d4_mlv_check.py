@@ -47,6 +47,9 @@ def main():
             break
         if kind == "MLVI":
             info["frames_hdr"] = struct.unpack_from("<I", data, off + 36)[0]
+            fps_nom, fps_denom = struct.unpack_from("<II", data, off + 44)
+            if fps_nom and fps_denom:
+                info["frame_ms"] = 1000 * fps_denom / fps_nom
         elif kind == "RAWI":
             xres, yres = struct.unpack_from("<HH", data, off + 16)
             ri = off + 20
@@ -105,8 +108,9 @@ def main():
     ts = [f[1] for f in frames]
     d = np.diff(ts) / 1000 if len(ts) > 1 else np.array([])
     if len(d):
+        frame_ms = info.get("frame_ms", 40)
         print(f"timestamp deltas ms: min {d.min():.1f} max {d.max():.1f} "
-              f"missed-frame gaps {int(np.sum(np.round(d / 40) - 1))} non-monotonic {int(np.sum(d <= 0))}")
+              f"missed-frame gaps {int(np.sum(np.round(d / frame_ms) - 1))} non-monotonic {int(np.sum(d <= 0))}")
     w, h, p = info["width"], info["height"], info["pitch"]
     hashes = set()
     for i, (num, t, start, n) in enumerate(frames):
