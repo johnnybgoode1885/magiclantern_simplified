@@ -79,6 +79,11 @@ def repack(movie, output, encoder):
         if k != key or n != i:
             raise ValueError(f'Inconsistent split {part.name}')
         parts.append((part, info))
+    # An interrupted recording still has the first count in its header.
+    extra = [p.name for i in range(key[1] - 1, 99) if (p := movie.with_suffix(f'.M{i:02d}')).exists()]
+    if extra:
+        raise ValueError(f'{movie.name} declares {key[1]} piece(s), but there is also {", ".join(extra)}. '
+                         'The recording was interrupted: use 5d4_mlv_recover.py on each piece')
     output.mkdir()
     made = []
     try:
