@@ -604,7 +604,7 @@ static void histobar_refresh()
         int pixels_in_this_stop = 0;
         for (int j = i_prev; j < i; j++)
         {
-            int max = MAX(MAX(histogram.hist_r[i], histogram.hist_g[i]), histogram.hist_b[i]);
+            int max = MAX(MAX(histogram.hist_r[j], histogram.hist_g[j]), histogram.hist_b[j]);
             pixels_in_this_stop += max;
         }
         histobar_ev[ev] = pixels_in_this_stop;
