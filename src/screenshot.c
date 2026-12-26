@@ -134,11 +134,13 @@ static int save_bmp_file(FILE *fp, uint8_t *rgb, uint32_t width, uint32_t height
 }
 
 /* The image may not cover the entire screen. Anything outside it is black. */
-static uint32_t get_yuv_copy_pixel(uint32_t *yuv_copy, uint32_t byte_offset)
+static uint32_t get_yuv_copy_pixel(uint32_t *yuv_copy, int pitch, int height, int x, int y)
 {
-    if (byte_offset >= (uint32_t)(vram_lv.height * vram_lv.pitch))
+    int lx = BM2LV_X(x);
+    int ly = BM2LV_Y(y);
+    if (lx < 0 || ly < 0 || lx * 2 >= pitch || ly >= height)
         return 0;
-    return yuv422_get_pixel(yuv_copy, byte_offset / 2);
+    return yuv422_get_pixel(yuv_copy, ly * pitch / 2 + lx);
 }
 
 #ifdef CONFIG_DIGIC_45
@@ -148,6 +150,8 @@ int take_screenshot( char* filename, uint32_t mode )
     uint8_t *rgb = NULL;
     uint8_t *bmp_copy = NULL;
     uint32_t *yuv_copy = NULL;
+    int yuv_pitch = 0;
+    int yuv_height = 0;
     
     beep();
     info_led_on();
@@ -171,10 +175,13 @@ int take_screenshot( char* filename, uint32_t mode )
     /* do a fast temporary copy of the VRAMs to minimize motion artifacts (tearing) */
     if (save_yuv)
     {
-        yuv_copy = tmp_malloc(vram_lv.height * vram_lv.pitch);
+        /* other tasks may update this while we are working */
+        yuv_pitch = vram_lv.pitch;
+        yuv_height = vram_lv.height;
+        yuv_copy = tmp_malloc(yuv_height * yuv_pitch);
         if (!yuv_copy)
             goto err;
-        memcpy(yuv_copy, lvram, vram_lv.height * vram_lv.pitch);
+        memcpy(yuv_copy, lvram, yuv_height * yuv_pitch);
     }
 
     bmp_copy = tmp_malloc(720 * 480);
@@ -227,7 +234,7 @@ int take_screenshot( char* filename, uint32_t mode )
             {
                 if (save_yuv)
                 {
-                    uyvy = get_yuv_copy_pixel(yuv_copy, BM2LV(x,y));
+                    uyvy = get_yuv_copy_pixel(yuv_copy, yuv_pitch, yuv_height, x, y);
                 }
                 Y = UYVY_GET_AVG_Y(uyvy);
                 U = UYVY_GET_U(uyvy);
@@ -237,7 +244,7 @@ int take_screenshot( char* filename, uint32_t mode )
             {
                 if (save_yuv)
                 {
-                    uyvy = get_yuv_copy_pixel(yuv_copy, BM2LV(x,y));
+                    uyvy = get_yuv_copy_pixel(yuv_copy, yuv_pitch, yuv_height, x, y);
                 }
                 uint8_t Y2 = UYVY_GET_AVG_Y(uyvy);
                 int8_t U2 = UYVY_GET_U(uyvy);
@@ -321,6 +328,8 @@ int take_screenshot( char* filename, uint32_t mode )
     uint8_t *rgb = NULL;
     uint8_t *bmp_copy = NULL;
     uint32_t *yuv_copy = NULL;
+    int yuv_pitch = 0;
+    int yuv_height = 0;
 
     beep();
     info_led_on();
@@ -351,10 +360,13 @@ int take_screenshot( char* filename, uint32_t mode )
     /* do a fast temporary copy of the VRAMs to minimize motion artifacts (tearing) */
     if (save_yuv)
     {
-        yuv_copy = tmp_malloc(vram_lv.height * vram_lv.pitch);
+        /* other tasks may update this while we are working */
+        yuv_pitch = vram_lv.pitch;
+        yuv_height = vram_lv.height;
+        yuv_copy = tmp_malloc(yuv_height * yuv_pitch);
         if (!yuv_copy)
             goto err;
-        memcpy(yuv_copy, lvram, vram_lv.height * vram_lv.pitch);
+        memcpy(yuv_copy, lvram, yuv_height * yuv_pitch);
     }
 
     bmp_copy = tmp_malloc(720 * 480);
@@ -403,7 +415,7 @@ int take_screenshot( char* filename, uint32_t mode )
             {
                 if (save_yuv)
                 {
-                    uyvy = get_yuv_copy_pixel(yuv_copy, BM2LV(x,y));
+                    uyvy = get_yuv_copy_pixel(yuv_copy, yuv_pitch, yuv_height, x, y);
                 }
                 Y = UYVY_GET_AVG_Y(uyvy);
                 U = UYVY_GET_U(uyvy);
