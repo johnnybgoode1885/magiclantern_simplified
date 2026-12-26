@@ -2251,6 +2251,7 @@ void get_spot_yuv_ex(int size_dxb, int dx, int dy, int* Y, int* U, int* V, int d
     
     unsigned sy = 0;
     int32_t su = 0, sv = 0; // Y is unsigned, U and V are signed
+    int nu = 0, nv = 0;     // a row may have one more U than V, or the other way
     // Sum the values around the center
     for( y = ycl - dxl ; y <= ycl + dxl ; y++ )
     {
@@ -2258,15 +2259,14 @@ void get_spot_yuv_ex(int size_dxb, int dx, int dy, int* Y, int* U, int* V, int d
         {
             uint16_t p = vr[ x + y * width ];
             sy += (p >> 8) & 0xFF;
-            if (x % 2) sv += (int8_t)(p & 0x00FF); else su += (int8_t)(p & 0x00FF);
+            if (x % 2) { sv += UYVY_CHROMA(p); nv++; } else { su += UYVY_CHROMA(p); nu++; }
         }
     }
 
     const int dx1_two_plus1 = (2 * dxl + 1);
-    const int val = (dxl + 1) * dx1_two_plus1;
     sy /= dx1_two_plus1 * dx1_two_plus1;
-    su /= val;
-    sv /= val;
+    su /= MAX(nu, 1);
+    sv /= MAX(nv, 1);
 
     *Y = sy;
     *U = su;
@@ -2489,6 +2489,7 @@ static void spotmeter_step()
     
     unsigned sy = 0;
     int32_t su = 0, sv = 0; // Y is unsigned, U and V are signed
+    int nu = 0, nv = 0;     // a row may have one more U than V, or the other way
     // Sum the values around the center
     for( y = ycl - dxl ; y <= ycl + dxl ; y++ )
     {
@@ -2496,15 +2497,14 @@ static void spotmeter_step()
         {
             uint16_t p = vr[ x + y * width ];
             sy += (p >> 8) & 0xFF;
-            if (x % 2) sv += (int8_t)(p & 0x00FF); else su += (int8_t)(p & 0x00FF);
+            if (x % 2) { sv += UYVY_CHROMA(p); nv++; } else { su += UYVY_CHROMA(p); nu++; }
         }
     }
 
     const int two_dx1_plus1 = (2 * dxl + 1);
-    const int val = (dxl + 1) * two_dx1_plus1;
     sy /= two_dx1_plus1 * two_dx1_plus1;
-    su /= val;
-    sv /= val;
+    su /= MAX(nu, 1);
+    sv /= MAX(nv, 1);
 
     // Scale to 100%
     const unsigned      scaled = (101 * sy) >> 8;
