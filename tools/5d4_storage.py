@@ -553,6 +553,8 @@ class CameraFS(Operations):
         self.writable = bool(getattr(backend, "writable", False))
         self.uid = os.getuid()
         self.gid = os.getgid()
+        self.mounted = int(time.time())
+        self.changed = {}
 
     def init(self, path):
         # libfuse calls init only after the kernel accepted this mount.
@@ -584,7 +586,8 @@ class CameraFS(Operations):
 
     def getattr(self, path, fh=None):
         node = self._stat_node(path)
-        now = int(time.time())
+        # The camera sends no file times. A fixed one lets copy programs see that a file is unchanged.
+        now = self.changed.get(path, self.mounted)
         mode = (0o040755 if node.isdir else 0o100644) if self.writable else (DIR if node.isdir else REG)
         return dict(st_mode=mode, st_nlink=2 if node.isdir else 1,
                     st_size=0 if node.isdir else node.size, st_uid=self.uid, st_gid=self.gid,
@@ -619,13 +622,17 @@ class CameraFS(Operations):
 
     def create(self, path, mode, fi=None):
         self._write_backend().create(self._parts(path))
+        self.changed[path] = int(time.time())
         return 0
 
     def write(self, path, data, offset, fh):
-        return self._write_backend().write(self._parts(path), data, offset)
+        done = self._write_backend().write(self._parts(path), data, offset)
+        self.changed[path] = int(time.time())
+        return done
 
     def truncate(self, path, length, fh=None):
         self._write_backend().truncate(self._parts(path), length)
+        self.changed[path] = int(time.time())
         return 0
 
     def unlink(self, path):
@@ -639,6 +646,8 @@ class CameraFS(Operations):
 
     def rename(self, old, new):
         self._write_backend().rename(self._parts(old), self._parts(new))
+        if old in self.changed:
+            self.changed[new] = self.changed.pop(old)
 
     def fsync(self, path, datasync, fh):
         # The camera closes its O_SYNC file on every write. There is no
