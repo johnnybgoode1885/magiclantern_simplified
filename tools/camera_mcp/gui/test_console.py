@@ -228,6 +228,7 @@ class TestConsole(unittest.TestCase):
                     yield 4, b"", 2
                 p.events = events()
                 r = t.run(s)
+                self.assertNotIn("warning", r)
                 self.assertEqual((r["width"], r["height"], r["frames"], r["audio_samples"],
                                   r["audio_end_minus_video_us"]), (2232,1261,25,48000,0))
                 self.assertEqual((t.decoded[0].width(), t.decoded[0].height()), (1116,630))
@@ -239,6 +240,11 @@ class TestConsole(unittest.TestCase):
             finally:
                 proc.stdin.close()
             self.assertEqual(proc.wait(), 0)
+
+    def test_usb_only_reports_a_take_ended_by_the_camera(self):
+        from .simulated import MirrorSource
+        t = Take(self.folder, usb_only=True)
+        self.assertIn("camera ended", t.mirror_take(MirrorSource(t.stop))["warning"])
 
     def test_usb_only_rejects_fallback(self):
         from .simulated import MirrorSource, fixture as samples
