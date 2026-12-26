@@ -3368,6 +3368,15 @@ int write_frames(FILE **pf, void *ptr, int group_size, int num_frames, int card_
 
 extern canon_dialog_fn ErrCardForLVApp_handler;
 
+/* two cards: set until the task for the second card has finished */
+static volatile int second_card_running = 0;
+
+static void wait_second_card()
+{
+    while (second_card_running)
+        msleep(10);
+}
+
 /* note: called from raw_video_rec_task */
 /* vsync does not run at this time, so we can take its role momentarily */
 static REQUIRES(LiveViewTask)
@@ -3560,6 +3569,11 @@ void raw_video_rec_task(uint32_t card_index)
         {
             msleep(10);
         }
+        if (!RAW_IS_RECORDING)
+        {
+            /* The main task could not start. There is no clip to add a file to. */
+            goto cleanup;
+        }
         get_next_chunk_file_name(raw_movie_filename, ++mlv_chunk, chunk_filename[card_index], card_index);
         f = FIO_CreateFile(chunk_filename[card_index]);
         if (!f)
@@ -3648,8 +3662,6 @@ void raw_video_rec_task(uint32_t card_index)
             int slot_index = writing_queue[i];
             if (slot_index < 0)
             {
-                if (card_spanning)
-                    give_semaphore(write_queue_sem);
                 continue;
             }
 
@@ -3921,6 +3933,9 @@ abort_and_check_early_stop:
 
     if (card_index == 0)
     {
+        /* the second card may still be writing its last group */
+        wait_second_card();
+
         /* write remaining frames */
         /* H.264: we will be recording black frames during this time,
          * so there shouldn't be any starving issues - at least in theory */
@@ -4006,15 +4021,22 @@ abort_and_check_early_stop:
 cleanup:
     if (f)
         finish_chunk(f, card_index);
-    if (!written_total[card_index]
-        && raw_movie_filename != NULL)
+    if (!written_total[card_index])
     {
-        FIO_RemoveFile(raw_movie_filename);
-        raw_movie_filename[0] = '\0';
+        /* nothing saved: remove our own file, never the one from the other card */
+        if (chunk_filename[card_index][0])
+            FIO_RemoveFile(chunk_filename[card_index]);
+        if (card_index == 0 && raw_movie_filename != NULL)
+            raw_movie_filename[0] = '\0';
     }
 
     if (card_index == 0) // avoid cleaning up twice on dual slot cams
     {
+        /* the second card still uses the buffers, and locks the buttons */
+        if (raw_recording_state == RAW_PREPARING)
+            raw_recording_state = RAW_FINISHING;
+        wait_second_card();
+
         take_semaphore(settings_sem, 0);
         free_buffers();
         restore_bit_depth();
@@ -4049,6 +4071,10 @@ cleanup:
         raw_recording_state = RAW_IDLE;
         mlv_rec_call_cbr(MLV_REC_EVENT_STOPPED, NULL);
     }
+    else
+    {
+        second_card_running = 0;
+    }
 }
 
 static REQUIRES(GuiMainTask)
@@ -4072,11 +4098,28 @@ void raw_start_stop()
         printf("Starting raw recording...\n");
         /* raw_rec_task will change state to RAW_PREPARING */
         gui_stop_menu();
-        task_create("raw_rec_task1", 0x19, 0x1200, raw_video_rec_task, (void*)0);
+        for (int t = 0; t < CARD_COUNT; ++t)
+        {
+            written_total[t] = 0;
+            chunk_filename[t][0] = 0;
+        }
+        /* The second task waits while this state is active. Set it before that task exists. */
+        raw_recording_state = RAW_PREPARING;
+        second_card_running = card_spanning;
+        if (IS_ERROR(task_create("raw_rec_task1", 0x19, 0x1200, raw_video_rec_task, (void*)0)))
+        {
+            NotifyBox(5000, "Could not start recording");
+            second_card_running = 0;
+            raw_recording_state = RAW_IDLE;
+            return;
+        }
 
         if (card_spanning)
         { // Create second task for SD card
-            task_create("raw_rec_task2", 0x1a, 0x1200, raw_video_rec_task, (void*)1);
+            if (IS_ERROR(task_create("raw_rec_task2", 0x1a, 0x1200, raw_video_rec_task, (void*)1)))
+            {
+                second_card_running = 0;
+            }
         }
     }
 }
