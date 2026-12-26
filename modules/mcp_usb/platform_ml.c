@@ -1538,8 +1538,8 @@ static void movie_find_clip(void)
         }
         return;
     }
-    /* Require the file counter to advance; do not bind an older clip number. */
-    if (!card || video_file_before < 0 || card->file_number <= video_file_before) return;
+    /* Require the file counter to change; do not bind an older clip number. */
+    if (!card || video_file_before < 0 || card->file_number == video_file_before) return;    /* 9999 is followed by 1 */
     for (i = 0; prefixes[i]; i++)
         if (dcim_logical_file(prefixes[i], card->file_number, exts,
                               video_last_clip, (int)sizeof(video_last_clip)) == 0)
