@@ -295,6 +295,7 @@ static void mirror_send(unsigned event, const void *source, unsigned size, unsig
 static struct usb_only_request usb_take;
 static volatile int usb_pending;
 static int usb_running, usb_success;
+static unsigned usb_reason;      /* why a USB-only take failed, see record_lj_session */
 
 static int usb_emit(unsigned event, const void *data, unsigned size, unsigned gap)
 {
@@ -2337,7 +2338,7 @@ ml_cbr_action mlv_lite_5d4_usb(const char *event, void *data)
 
 static void usb_done(int ok)
 {
-    usb_take.publish(ok ? 4 : 5, NULL, 0, 0);
+    usb_take.publish(ok ? 4 : 5, NULL, ok ? 0 : usb_reason, 0);
     unsigned irq = cli();
     ml_rec_request = ml_only = session_active = usb_running = usb_pending = 0;
     sei(irq);
@@ -2346,6 +2347,7 @@ static void usb_done(int ok)
 static void usb_record(void)
 {
     usb_success = 0;
+    usb_reason = 1u << 15;          /* nothing recorded */
     if (usb_ready() && lj_geom_ready())
     {
         usb_running = session_active = ml_only = 1;

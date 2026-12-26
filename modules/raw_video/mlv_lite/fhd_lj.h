@@ -2884,6 +2884,13 @@ static void record_lj_session(void)
     if (disk) mirror_send(!lj_huff_error && saved && out.ok && !failures && !mlv_stop_flags && (!out_audio_ch || !lj_aud_err) ? 4 : 5,
                   NULL, 0, 0);
 #endif
+    /* The PC names these bits in tools/5d4_lj_mirror.py (REASONS). */
+    if (usb_running)
+        usb_reason = (!!lj_canon_conflict) | (!!srm_pending_seen) << 1 | (!!lj_engine_dead) << 2 |
+            (!!lj_huff_error) << 3 | (!out.ok) << 4 | (!!failures) << 5 | (!!mlv_stop_flags) << 6 |
+            (clip.invalid || clip.gaps) << 7 | (!!lj_stats[3]) << 8 | (!!lj_stats[4]) << 9 |
+            (!!lj_stats[5]) << 10 | (!!lj_aud_drop) << 11 | (!!lj_aud_err) << 12 |
+            (!target || lj_aud_bytes_out != target) << 13 | (saved != lj_stats[0]) << 14 | (!saved) << 15;
     if (usb_running)
         usb_success = saved && saved == lj_stats[0] && !lj_canon_conflict && !srm_pending_seen &&
                       !lj_engine_dead && !lj_huff_error && out.ok && !failures &&
