@@ -565,6 +565,9 @@ void srm_alloc_internal()
                 /* discard this buffer - possibly unsafe */
                 printf("[SRM] not using %x\n", srm_buffers[0].buffer);
                 srm_buffers[0].buffer = 0;
+
+                /* it was the only one; leave srm_allocated unset, as above */
+                if (i == 1) return;
             }
 
             break;
