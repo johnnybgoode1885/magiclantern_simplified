@@ -96,7 +96,8 @@ class CameraSession:
     def logs(self) -> list[str]:
         return list(self._log)
 
-    def call_tool(self, name: str, arguments: dict | None = None, *, grant: bool | None = None) -> dict[str, Any]:
+    def call_tool(self, name: str, arguments: dict | None = None, *, grant: bool | None = None,
+                  renewed: bool = False) -> dict[str, Any]:
         arguments = arguments or {}
         if self.tx is None:
             raise RuntimeError("not connected")
@@ -120,14 +121,21 @@ class CameraSession:
                     key=getattr(self.tx, "grant_key", None) if self.backend != "usb" else None,
                     now=camera_now(self.hello, self.hello_mono),
                 )
-            reply = self.tx.rpc(
-                {
-                    "jsonrpc": "2.0",
-                    "id": self.op,
-                    "method": "tools/call",
-                    "params": {"name": name, "arguments": arguments, "_mcp": envelope},
-                }
-            )
+            try:
+                reply = self.tx.rpc(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": self.op,
+                        "method": "tools/call",
+                        "params": {"name": name, "arguments": arguments, "_mcp": envelope},
+                    }
+                )
+            except RuntimeError as error:
+                # The camera refused the request because the lease ran out. It ran nothing, so send it once more.
+                if renewed or str(error) != "SUBMIT failed 0x2002":
+                    raise
+                self.renew()
+                return self.call_tool(name, arguments, grant=grant, renewed=True)
             if "error" in reply:
                 self._note(f"{name} rpc-error {reply['error']}")
                 return {"ok": False, "error": reply["error"], "result": None}
