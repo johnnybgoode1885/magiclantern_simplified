@@ -524,7 +524,12 @@ static int dual_iso_enable(uint32_t start_addr, int size, int count, uint32_t* b
         for (int i = 0; i < count; i++)
         {
             // get the CMOS bits from our target ISO
-            cmos_bits = backup[COERCE(get_alternate_iso_index(), 0, count-1)] & cmos_bits_mask;
+            cmos_bits = backup[COERCE(get_alternate_iso_index(), 0, count-1)];
+
+            if (is_5d2) // the gain is only stored in the first field; move it to the second one
+                cmos_bits <<= CMOS_ISO_BITS;
+
+            cmos_bits &= cmos_bits_mask;
 
             if (is_5d2) // enable the dual ISO flag
                 cmos_bits |= 1 << (CMOS_FLAG_BITS + CMOS_ISO_BITS + CMOS_ISO_BITS);
