@@ -5065,7 +5065,7 @@ int movie_start_poll(void)
 
 static void movie_start_impl(int tracked)
 {
-#ifdef CONFIG_MOVIE
+#if defined(CONFIG_MOVIE) || defined(CONFIG_5D4)
     while (get_halfshutter_pressed()) msleep(100);
     if (!job_state_ready_to_take_pic()) return; 
 
@@ -5108,7 +5108,7 @@ void movie_start()
 
 void movie_end()
 {
-#ifdef CONFIG_MOVIE
+#if defined(CONFIG_MOVIE) || defined(CONFIG_5D4)
     if (shooting_type != 3 && !is_movie_mode())
     {
         NotifyBox(2000, "movie_end: not movie mode (%d,%d) ", shooting_type, shooting_mode);
