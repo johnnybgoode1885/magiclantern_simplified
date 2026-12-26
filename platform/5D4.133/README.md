@@ -214,14 +214,13 @@ From the repository root, with the existing ML ARM toolchain and build
 dependencies installed:
 
 ```sh
-make -C platform/5D4.133 -j8 build/autoexec.bin
-make -C modules/rawusb build/module_complete
-make -C modules/raw_video/mlv_lite build/module_complete
-make -C modules/mfconf build/module_complete
+make -C platform/5D4.133 -j8
 ```
 
-Firmware output is `platform/5D4.133/build/autoexec.bin`. Each module is
-written to its own `build/` directory. A firmware build alone does not package
+The complete package is `platform/5D4.133/build/magiclantern.zip`.
+Use the matching core, symbols and modules together. See `modules.included`
+and `modules.5d4`. The camera-specific `mlv_lite` and `silent` products
+are built under `build_5d4/`. The combined `rawusb.mo` comes from `usbplus`. A firmware build alone does not package
 all module files or establish that a camera is ready for installation. Use
 an already prepared ML card and retain its previous working build before
 testing an update. This guide does not enable camera/card boot flags.
@@ -449,9 +448,36 @@ presets can change which modules load.
   remains disabled. Lua exposes interval settings and a zero internal count.
 - Use only the packaged 5D4 edmac.mo. It displays register shadows.
   Generic DMA tests and logging use unsupported interfaces.
-- rawusb remains selectable because it accepts USB build updates and probes.
+- The combined rawusb service and mcpusb are optional. The recorder can
+  mirror LJ92 picture and audio blocks when a host arms the USB service.
+  Remove stale standalone USB handlers and raw4k2c from the test card first.
+- With mlv_lite loaded, leave ordinary RAW video and RAW overlays off to
+  select **Movie > Two-card RAW**. It uses 4K 25p input, RAW-only stills,
+  Movie Servo AF off and both cards. Output is silent 2304×1296 RAW14 at
+  25p. See the [split-file guide](../../modules/raw_video/mlv_lite/two_card/README.rst).
+  This setting starts off. Enable it only for a dedicated test.
+- **RAW video > Sound** selects Off, Mono (default) or experimental Stereo
+  for 1080p25 lossless RAW. The built-in mic is mono. Connect a stereo
+  microphone for separate left and right inputs. Choose Stereo
+  before the first mono take after power-on. The mono stream stays open
+  between takes, so switching from Mono to Stereo requires a restart.
+  Stereo requests two channels of 48 kHz, 16-bit PCM. The optional meter
+  shows L above R. A failed stereo start cancels recording. Restart if
+  shutdown cannot be confirmed. Playback still skips audio. Verify channel
+  separation, levels and sync on hardware before relying on a recording.
+- **RAW video > Slate and markers** adds scene, shot, take and a keeper flag.
+  RATE or SET can mark a running clip. The default leaves both keys alone.
+  **Take controls** reports writer losses and card speed. For LJ92, Clip rate
+  measures saved bytes over clip duration. Audio report flags missing, padded
+  or incomplete audio and dropped callbacks. Equal lengths cannot prove sync.
+- The dedicated silent module provides [HDR+ and Night Sight](../../modules/silent/burst/README.md).
+  Only Q on Shoot Night Sight requests mechanical exposures. Manual pair
+  and last-burst merging still work separately. Remove a stale silent.hid.
+- Optional longexp adds [Creative modes](../../modules/longexp/README.rst).
+  Storm adds pre-capture and lightning. Movie options include long_mov,
+  mv_sharp and hfr_clip. Use one capture mode at a time.
 - The ZIP excludes crop_rec (only OFF) and dual_iso (no CMOS tables). sd_clock lacks
-  a 5D4 backend. silent requires RAW redirection, which is a no-op here.
+  a 5D4 backend. Legacy silent capture and its codec remain excluded.
 - autoexpo reads Canon's exposure display block at 0xADA8. On a camera it
   matched Canon's Auto ISO brightness once the meter had settled. Hold the
   half-press for about a second: a shot right after a pause can be dark. ettr stays

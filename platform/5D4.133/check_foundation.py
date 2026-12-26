@@ -2,7 +2,7 @@
 import argparse
 import csv
 from collections import defaultdict
-from check_analysis import module_objects
+from check_analysis import module_objects, module_products
 from abi import signatures
 from dma_abi import check_dma
 import hashlib
@@ -325,18 +325,33 @@ def check_build(entries):
         if name in exports or not name.startswith('_'):
             require(exports.get(name) == address, f'module binding {name}')
     modules = sorted(MODULES.glob('*.mo'))
-    included = {line.strip() for line in (PORT/'modules.included').read_text().splitlines()
-                if line.strip() and not line.startswith('#')}
-    included.update(('edmac', 'rawbench'))  # Staged separately by the port Makefile
-    require({p.stem for p in modules} == included, 'unexpected/missing staged modules')
+    products = module_products()
+    require({p.stem for p in modules} == set(products), 'unexpected/missing staged modules')
+    # Modules call optional providers through weak references. Check that the
+    # package actually supplies each one, even if its .en flag is absent.
+    providers = {sym: mod for mod, names in {
+        'longexp': 'longexp_run', 'silent': 'hdrplus_run',
+        'mlv_lite': 'raw4k2c_last_clip mlv_lite_5d4_busy',
+        'hfr_clip': 'hfr_clip_run',
+        'rawusb': 'rawusb_assert_count usbplus_lj_v1',
+        'dot_tune': 'dot_tune_report dot_tune_start dot_tune_cancel dot_tune_halfpress dot_tune_set',
+    }.items() for sym in names.split()}
     imports = []
     for path in modules:
-        folder = {'edmac':'dev_tools/edmac_5d4','mlv_lite':'raw_video/mlv_lite'}.get(path.stem,path.stem)
-        build = 'build_5d4' if path.stem == 'mlv_lite' else 'build'
-        require(path.read_bytes() == (ROOT/'modules'/folder/build/path.name).read_bytes(),
+        require(path.read_bytes() == products[path.stem].read_bytes(),
                 f'stale module {path.name}')
         for line in run('arm-none-eabi-nm', '-u', path).splitlines():
-            name = line.split()[-1]
+            kind, name = line.split()
+            if kind == 'w' and name in providers:
+                consumer = {'usbplus_lj_v1': 'mlv_lite',
+                            'mlv_lite_5d4_busy': 'mfconf'}.get(name, 'mcpusb')
+                require(path.stem == consumer, f'unexpected weak import {name} in {path.name}')
+                provider = products[providers[name]]
+                defined = run('arm-none-eabi-nm', '-g', '--defined-only', provider)
+                require(any(row.endswith(' T ' + name) for row in defined.splitlines()),
+                        f'{provider.name} does not export {name}')
+                imports.append(f'{path.name}\t{name}\tweak:{provider.name}')
+                continue
             require(name in exports, f'{path.name} unresolved {name}')
             imports.append(f'{path.name}\t{name}\t{exports[name]:08x}')
     (BUILD/'module-bindings.tsv').write_text('module\timport\taddress\n' + '\n'.join(imports)+'\n')
@@ -716,6 +731,8 @@ def check_dumps(entries, research):
         (PORT/'usb_hold.c',[0xfe0a420d,0xfe3bf577,0xfe4f9a1f]),
         (ROOT/'modules/filmlook/panel.h',[0xfe2348a1]),
         (ROOT/'modules/rawusb/rawusb.c',[0xfe4a5263,0xfe4f9a1f,0xfe2caa3f,0xfe0de167,entries['_FIO_RenameFile'][1]+1]),
+        (lite/'lj_stereo.h',[0xfe277963,0xfe449a13,0xfe44a01b,0xfe449aa9,
+                             0xfe449b4b,0xfe449adf,0xfe449b11]),
         (lite/'fhd_lj.h',[0xfe55e61f,0xfe55e641,0xfe55e65b,0xfe27493d,0xfe274233])]:
         source = re.sub(r'/\*.*?\*/|//[^\n]*', '', path.read_text(),flags=re.S).lower()
         for addr in calls:

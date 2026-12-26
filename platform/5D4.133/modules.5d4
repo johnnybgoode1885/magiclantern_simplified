@@ -1,0 +1,12 @@
+dev_tools/edmac_5d4/build/edmac.mo
+rawbench/build/rawbench.mo
+cardfmt/build/cardfmt.mo
+usbplus/build/rawusb.mo
+mcp_usb/build/mcpusb.mo
+silent/build_5d4/silent.mo
+longexp/build/longexp.mo
+storm/build/storm.mo
+long_mov/build/long_mov.mo
+mv_sharp/build/mv_sharp.mo
+hfr_clip/build/hfr_clip.mo
+raw_video/mlv_lite/build_5d4/mlv_lite.mo
