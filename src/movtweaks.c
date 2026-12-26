@@ -719,6 +719,10 @@ static CONFIG_INT("iso.smooth.spd", smooth_iso_speed, 2);
 #error This requires FEATURE_EXPO_ISO_DIGIC. 
 #endif
 
+/* accumulator units for one Canon unit (1/8 EV); one unit is consumed on each frame */
+/* speed 1 = 8 frames for each EV */
+#define SMOOTH_ISO_SCALE (1 << (MAX(smooth_iso_speed, 1) - 1))
+
 void smooth_iso_step()
 {
     static int iso_acc = 0;
@@ -746,12 +750,12 @@ void smooth_iso_step()
     
     if (prev_bv != current_bv && prev_bv != (int)0xdeadbeef)
     {
-        iso_acc -= (prev_bv - current_bv) * (1 << smooth_iso_speed);
-        iso_acc = COERCE(iso_acc, -8 * 8 * (1 << smooth_iso_speed), 8 * 8 * (1 << smooth_iso_speed)); // don't correct more than 8 stops (overflow risk)
+        iso_acc -= (prev_bv - current_bv) * SMOOTH_ISO_SCALE;
+        iso_acc = COERCE(iso_acc, -8 * 8 * SMOOTH_ISO_SCALE, 8 * 8 * SMOOTH_ISO_SCALE); // don't correct more than 8 stops (overflow risk)
     }
     if (iso_acc)
     {
-        float gf = 1024.0f * powf(2, iso_acc / (8.0f * (1 << smooth_iso_speed)));
+        float gf = 1024.0f * powf(2, iso_acc / (8.0f * SMOOTH_ISO_SCALE));
 
         // it's not a good idea to use a digital ISO gain higher than +/- 0.5 EV (noise or pink highlights), 
         // so alter it via FRAME_ISO
@@ -843,7 +847,7 @@ void smooth_iso_step()
 
     int x0 = os.x0 + os.x_ex/2;
     int y0 = os.y_max - 2;
-    int w = COERCE(iso_acc * 8 / (1 << smooth_iso_speed), -os.x_ex/2, os.x_ex/2);
+    int w = COERCE(iso_acc * 8 / SMOOTH_ISO_SCALE, -os.x_ex/2, os.x_ex/2);
     static int prev_w = 0;
     if (w || w != prev_w)
     {
