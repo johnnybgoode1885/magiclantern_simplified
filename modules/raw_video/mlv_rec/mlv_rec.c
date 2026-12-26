@@ -3704,10 +3704,20 @@ static void raw_video_rec_task()
                     int32_t filenum = raw_get_next_filenum();
                     mlv_rec_get_chunk_filename(mlv_movie_filename, handle->filename, filenum, handle->writer);
                     trace_write(raw_rec_trace_ctx, "<-- WRITER#%d: prepare new file #%d: '%s'", handle->writer, filenum, handle->filename);
-                    handle->file_handle = FIO_OpenFile(handle->filename, O_RDWR | O_SYNC);
+                    
+                    /* only the files made at the start of this recording are ours */
+                    uint32_t old_size = 0;
+                    int ours = filenum < MAX_PRECREATE_FILES && (mlv_rec_created[handle->writer] & (1 << filenum));
+                    int foreign = !ours && FIO_GetFileSize(handle->filename, &old_size) == 0 && old_size != 0;
+                    handle->file_handle = ours ? FIO_OpenFile(handle->filename, O_RDWR | O_SYNC) : NULL;
 
+                    if(foreign)
+                    {
+                        NotifyBox(5000, "%s already exists", handle->filename);
+                        raw_recording_state = RAW_FINISHING;
+                    }
                     /* failed to open? */
-                    if(!handle->file_handle)
+                    else if(!handle->file_handle)
                     {
                         /* we probably ran out of precreated files, create one now which is a bit more expensive */
                         handle->file_handle = FIO_CreateFile(handle->filename);
@@ -3720,10 +3730,13 @@ static void raw_video_rec_task()
                             mlv_rec_release_dummies();
                             raw_recording_state = RAW_FINISHING;
                         }
-                        raw_prepare_chunk(handle->file_handle, &handle->file_header);
+                        else
+                        {
+                            raw_prepare_chunk(handle->file_handle, &handle->file_header);
+                        }
                     }
 
-                    trace_write(raw_rec_trace_ctx, "  (CUR 0x%08X, END 0x%08X)", FIO_SeekSkipFile(handle->file_handle, 0, SEEK_CUR), FIO_SeekSkipFile(handle->file_handle, 0, SEEK_END));
+                    if(handle->file_handle) trace_write(raw_rec_trace_ctx, "  (CUR 0x%08X, END 0x%08X)", FIO_SeekSkipFile(handle->file_handle, 0, SEEK_CUR), FIO_SeekSkipFile(handle->file_handle, 0, SEEK_END));
             
                     /* requeue job again, the writer will care for it */
                     msg_queue_post(mlv_writer_queues[handle->writer], (uint32_t) handle);
