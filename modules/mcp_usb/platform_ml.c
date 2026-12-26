@@ -1043,7 +1043,8 @@ int plat_setting_set(const char *key, const char *value)
     if (strcmp(key, "wb_kelvin") == 0) {
         if (v < 1500 || v > 15000) return -1;
         lens_set_kelvin(v);
-        return (int)lens_info.kelvin == v ? 0 : -1;
+        /* the mode may have changed even when the value did not */
+        return (int)lens_info.kelvin == v ? 0 : MCP_SETTING_UNKNOWN;
     }
     if (strcmp(key, "wb_mode") == 0) {
         int mode = wb_code(value);
@@ -1051,8 +1052,9 @@ int plat_setting_set(const char *key, const char *value)
         if (mode < 0) return -1;
         raw = (uint32_t)mode;
         if (!prop_request_change_wait(PROP_WB_MODE_LV, &raw, 4, 500)) return -1;
-        if (!prop_request_change_wait(PROP_WB_MODE_PH, &raw, 4, 500)) return -1;
-        return lens_info.wb_mode == (unsigned)mode ? 0 : -1;
+        /* Live View already has the new mode */
+        if (!prop_request_change_wait(PROP_WB_MODE_PH, &raw, 4, 500)) return MCP_SETTING_UNKNOWN;
+        return lens_info.wb_mode == (unsigned)mode ? 0 : MCP_SETTING_UNKNOWN;
     }
     if (strcmp(key, "wb_shift_gm") == 0 || strcmp(key, "wb_shift_ba") == 0) {
         unsigned prop = strcmp(key, "wb_shift_gm") == 0 ? PROP_WBS_GM : PROP_WBS_BA;
