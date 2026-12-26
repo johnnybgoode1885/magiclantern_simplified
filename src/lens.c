@@ -858,13 +858,22 @@ lens_focus(
                  * 
                  * (not sure what their buffer size is, but with 5, it crashes)
                  */
-                lv_focus_requests++;
-                
-                if (lv_focus_requests < 3)
+                for (int t = 0; lv_focus_requests >= 2 && t < 1000; t += 10)
                 {
-                    info_led_on();
-                    prop_request_change(PROP_LV_LENS_DRIVE_REMOTE, &focus_cmd, 4);
+                    msleep(10);
                 }
+
+                if (lv_focus_requests >= 2)
+                {
+                    /* no confirmation; do not report the remaining steps as done */
+                    lv_focus_requests = 0;
+                    lv_focus_error = 1;
+                    break;
+                }
+
+                lv_focus_requests++;
+                info_led_on();
+                prop_request_change(PROP_LV_LENS_DRIVE_REMOTE, &focus_cmd, 4);
 
                 /* open-loop delay, without waiting for confirmation; at least 10ms */
                 msleep(MAX(10, extra_delay));
