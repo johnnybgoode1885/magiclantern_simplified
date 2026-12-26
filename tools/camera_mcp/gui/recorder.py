@@ -175,8 +175,11 @@ class Take:
         with ThreadPoolExecutor(max_workers=2) as self.pool:
             if self.usb_only:
                 self.phase = "Starting USB-only RAW"
-                return mirror.capture(transport, self.path, self.cancel, progress=self.block,
-                                      poll=poll, usb_only=True)
+                report = mirror.capture(transport, self.path, self.cancel, progress=self.block,
+                                        poll=poll, usb_only=True)
+                if not finish and not self.simulate:
+                    report["warning"] = "The camera ended this take, not the panel"
+                return report
             event = self.cancel if self.card or self.simulate else self.stop
             report = mirror.capture(transport, self.path, event, progress=self.block, poll=poll)
             if start:
