@@ -110,8 +110,9 @@ const struct mcp_tool_desc mcp_tools[] = {
     {"ml_settings_load", "Reload ML settings only if a safe live reload exists.", "\001\"scope\":\00215},\"module_id\":\00215}}\003}", 2, 2, 0, 0, 1, 0},
     {"ml_settings_export", "Export sanitized typed ML configuration.", "\001\"scope\":\00215},\"module_id\":\00215}}\003}", 0, 0, 0, 1, 0, 1},
     {"ml_settings_import", "Validate or apply an ML configuration artifact. dry_run defaults to true.", "\001\"artifact_id\":\00264},\"dry_run\":{\007boolean\"},\"persist\":{\007boolean\"}}\003\005artifact_id\"]}", 2, 2, 0, 0, 1, 0},
-    {"ml_menu_get", "Read one ML menu entry by its menu and entry names: number and displayed text.", "\001\"menu\":\00234},\"entry\":\00234}}\003\005menu\",\"entry\"]}", 0, 0, 0, 1, 0, 1},
-    {"ml_menu_set", "Set one listed ML menu entry to a number. Only entries on the camera's list are accepted.", "\001\"menu\":\00234},\"entry\":\00234},\"value\":\004-2147483648\0102147483647}}\003\005menu\",\"entry\",\"value\"]}", 1, 1, 0, 0, 0, 0},
+    {"ml_menu_list", "List ML menu entries as they are now, submenus included: number, shown text, range or choices, and whether ml_menu_set may change it. text is null where reading it could draw on the screen.", "\001\"menu\":\00234},\"cursor\":\00231},\"limit\":\0041\01032}}\003}", 0, 0, 0, 1, 0, 1},
+    {"ml_menu_get", "Read one ML menu entry by its menu and entry names, as in ml_menu_list.", "\001\"menu\":\00234},\"entry\":\00234}}\003\005menu\",\"entry\"]}", 0, 0, 0, 1, 0, 1},
+    {"ml_menu_set", "Set one ML menu entry to a number. ml_menu_list says which entries are settable.", "\001\"menu\":\00234},\"entry\":\00234},\"value\":\004-2147483648\0102147483647}}\003\005menu\",\"entry\",\"value\"]}", 1, 1, 0, 0, 0, 0},
     {"ml_menu_run", "Run one listed ML action: make a creative picture from the newest RAW clip, stop making it, save the armed pre-capture, merge the newest HDR+ burst, or cancel that merge.", "\001\"action\":{\007string\",\011creative_make\",\"creative_stop\",\"precapture_save\",\"hdr_merge\",\"hdr_cancel\"]}}\003\005action\"]}", 1, 1, 0, 0, 0, 0},
     {"ml_core_info", "Return running build, card build if readable, ABI, config schema and update status.", "\001}\003}", 0, 0, 0, 1, 0, 1},
     {"ml_modules_list", "List installed or loaded modules, ABI, dependencies and errors.", "\001\"cursor\":\00231},\"limit\":\0041\01032}}\003}", 0, 0, 0, 1, 0, 1},
@@ -145,4 +146,4 @@ const struct mcp_tool_desc mcp_tools[] = {
     {"artifact_upload", "Upload a host artifact into a camera staging upload.", "\001\"artifact_id\":\00264},\"upload_id\":\00239}}\003\005artifact_id\",\"upload_id\"]}", 1, 1, 1, 0, 0, 0},
     {"artifact_release", "Release a cached artifact. Deletes only service-owned temporary objects.", "\001\"artifact_id\":\00264}}\003\005artifact_id\"]}", 1, 1, 1, 0, 0, 0},
 };
-const int mcp_tool_count = 128;
+const int mcp_tool_count = 129;

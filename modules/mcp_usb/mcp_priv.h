@@ -443,9 +443,26 @@ int plat_ml_setting_desc(int i, char *key, int kcap, int *value, int *defv);
 int plat_ml_setting_get(const char *key, int *value);
 int plat_ml_setting_set(const char *key, int value);
 int plat_ml_setting_save(void);
-/* 0 = ok, -1 = no such entry, -2 = not on the list for setting, -3 = refused */
-int plat_ml_menu_get(const char *menu, const char *entry, int *value, char *text, int cap);
-int plat_ml_menu_set(const char *menu, const char *entry, int value);
+/* One ML menu entry as it is now. Zero it for the first entry; at_* keep the place. */
+typedef struct {
+    const void *at_menu, *at_entry;
+    const char *menu, *name;
+    const char *const *choices;     /* choices[0] is min */
+    int value, min, max;
+    uint8_t number;     /* priv points to an int */
+    uint8_t handler;    /* has a select function */
+    uint8_t starts;     /* that function starts a task or opens a submenu */
+    uint8_t action;     /* shown as an action or submenu */
+    uint8_t hidden, draws;          /* draws: a function of its module makes the text */
+    uint8_t own, modules, raw;      /* in the MCP menu, the module manager, the RAW video menu */
+    uint8_t mark;       /* SCRIPT_SET_ from menu.h: 0 auto, 1 yes, 2 no */
+} mcp_menu_item;
+int mcp_menu_own(const void *priv);         /* one of the MCP menu's own variables */
+int plat_ml_menu_next(mcp_menu_item *it);   /* 0 at the end */
+int plat_ml_menu_text(const char *menu, const char *entry, char *text, int cap);
+int plat_ml_menu_write(const char *menu, const char *entry, int value);     /* 1 = ML took it */
+int plat_ml_menu_recording(void);
+const char *mcp_menu_why(const mcp_menu_item *it, int same_name);   /* 0 = a host may set it */
 enum { ML_RUN_MAKE, ML_RUN_STOP, ML_RUN_PRECAPTURE, ML_RUN_HDR, ML_RUN_HDR_CANCEL };
 const char *plat_ml_menu_run(int action);   /* 0 = done, else why it was refused */
 /* Dot-Tune module; below 0 = reason, see plat_afma_reason */

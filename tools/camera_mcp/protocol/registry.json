@@ -3142,8 +3142,40 @@
       }
     },
     {
+      "name": "ml_menu_list",
+      "description": "List ML menu entries as they are now, submenus included: number, shown text, range or choices, and whether ml_menu_set may change it. text is null where reading it could draw on the screen.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "menu": {
+            "type": "string",
+            "maxLength": 34
+          },
+          "cursor": {
+            "type": "string",
+            "maxLength": 31
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "ml_menu_get",
-      "description": "Read one ML menu entry by its menu and entry names: number and displayed text.",
+      "description": "Read one ML menu entry by its menu and entry names, as in ml_menu_list.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -3174,7 +3206,7 @@
     },
     {
       "name": "ml_menu_set",
-      "description": "Set one listed ML menu entry to a number. Only entries on the camera's list are accepted.",
+      "description": "Set one ML menu entry to a number. ml_menu_list says which entries are settable.",
       "inputSchema": {
         "type": "object",
         "properties": {

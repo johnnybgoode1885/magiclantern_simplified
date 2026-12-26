@@ -1084,24 +1084,64 @@ int plat_ml_setting_set(const char *key, int value)
 }
 int plat_ml_setting_save(void) { return 0; }
 
-static int menu_deflick;
 static mcp_afma host_afma = { .known = 1, .mode = 2, .wide = 3, .tele = -4, .all = 1, .passes = 4 };
-int plat_ml_menu_get(const char *menu, const char *entry, int *value, char *text, int cap)
+static const char *const menu_onoff[] = {"OFF", "ON"};
+static const char *const menu_cards[] = {"OFF", "CF", "SD"};
+/* A small tree with one entry of each kind; tests may change it. */
+mcp_menu_item host_menu[] = {
+    {.menu = "Shoot", .name = "Post Deflicker", .number = 1, .max = 1, .choices = menu_onoff},
+    {.menu = "Overlay", .name = "Peak threshold", .number = 1, .value = 10, .min = 1, .max = 255},
+    {.menu = "Prefs", .name = "Card settings", .handler = 1, .starts = 1, .action = 1},
+    {.menu = "Card settings", .name = "Preferred card", .number = 1, .max = 2, .choices = menu_cards},
+    {.menu = "Prefs", .name = "Format card", .handler = 1, .starts = 1, .action = 1, .number = 1, .max = 1},
+    {.menu = "Expo", .name = "ISO", .handler = 1, .number = 1, .max = 100, .draws = 1},
+    {.menu = "Expo", .name = "Marked", .handler = 1, .number = 1, .max = 9, .mark = 1},
+    {.menu = "Expo", .name = "Closed", .number = 1, .max = 9, .mark = 2},
+    {.menu = "Expo", .name = "Twice", .number = 1, .max = 9},
+    {.menu = "Expo", .name = "Twice", .number = 1, .max = 9},
+    {.menu = "Expo", .name = "Hidden", .number = 1, .max = 9, .hidden = 1},
+    {.menu = "Movie", .name = "RAW video", .number = 1, .max = 1, .choices = menu_onoff, .raw = 1},
+    {.menu = "RAW video", .name = "Frame rate", .number = 1, .handler = 1, .max = 1, .raw = 1},
+    {.menu = "Debug", .name = "Task list", .action = 1, .draws = 1},
+    {.menu = "Modules debug", .name = "Disable all modules", .number = 1, .max = 1, .modules = 1},
+    {.menu = "MCP", .name = "MCP USB writes", .number = 1, .value = 3, .max = 4, .own = 1},
+    {.menu = "MCP", .name = "MCP confirm each", .number = 1, .value = 1, .max = 1, .own = 1, .mark = 1},
+};
+const int host_menu_n = sizeof(host_menu) / sizeof(host_menu[0]);
+int host_menu_drawn;    /* text functions called */
+int plat_ml_menu_next(mcp_menu_item *it)
 {
-    if (strcmp(menu, "Shoot") || strcmp(entry, "Post Deflicker")) return -1;
-    *value = menu_deflick;
-    strncpy(text, menu_deflick ? "ON" : "OFF", (size_t)cap - 1);
-    text[cap - 1] = 0;
+    const mcp_menu_item *e = it->at_entry ? (const mcp_menu_item *)it->at_entry + 1 : host_menu;
+    if (e == host_menu + host_menu_n) return 0;
+    *it = *e;
+    it->at_entry = e;
+    return 1;
+}
+static mcp_menu_item *host_menu_at(const char *menu, const char *entry)
+{
+    int i;
+    for (i = 0; i < host_menu_n; i++)
+        if (!strcmp(host_menu[i].menu, menu) && !strcmp(host_menu[i].name, entry)) return &host_menu[i];
     return 0;
 }
-int plat_ml_menu_set(const char *menu, const char *entry, int value)
+int plat_ml_menu_text(const char *menu, const char *entry, char *text, int cap)
 {
-    if (strcmp(menu, "Shoot")) return -2;
-    if (strcmp(entry, "Post Deflicker")) return -1;
-    if (value < 0 || value > 1) return -3;
-    menu_deflick = value;
+    mcp_menu_item *e = host_menu_at(menu, entry);
+    if (!e) return -1;
+    host_menu_drawn += e->draws;
+    if (e->choices) snprintf(text, (size_t)cap, "%s", e->choices[e->value - e->min]);
+    else if (e->number) snprintf(text, (size_t)cap, "%d", e->value);
+    else text[0] = 0;
     return 0;
 }
+int plat_ml_menu_write(const char *menu, const char *entry, int value)
+{
+    mcp_menu_item *e = host_menu_at(menu, entry);
+    if (!e || value < e->min || value > e->max) return 0;
+    e->value = value;
+    return 1;
+}
+int plat_ml_menu_recording(void) { return plat_is_recording(); }
 static int host_make;
 const char *plat_ml_menu_run(int action)
 {

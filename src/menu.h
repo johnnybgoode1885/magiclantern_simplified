@@ -170,6 +170,7 @@ struct menu_entry
         unsigned edit_mode  : 8;    /* [opt] EM_ constants (fine-tune edit behavior) */
         unsigned unit       : 4;    /* [opt] UNIT_ constants (fine-tune display and toggle behavior) */
         unsigned icon_type  : 4;    /* [auto-set,override] IT_ constants (to be specified only when automatic detection fails) */
+        unsigned script_set : 2;    /* [opt] SCRIPT_SET_ constants: may a host change this entry over USB? */
         
         const char * help;          /* [opt] first help line; can be customized for each choice using \n as separator */
         const char * help2;         /* [opt] second help line (one-size-fits-all or per-choice, same as above) */
@@ -204,6 +205,10 @@ struct menu_entry
 // how many choices we have (index runs from 0 to N-1)
 #define NUM_CHOICES(entry) ((entry)->max - (entry)->min + 1)
 #define CHOICES(...) (const char *[]) { __VA_ARGS__ }
+
+#define SCRIPT_SET_AUTO 0   /* yes for a number without a select function, else no */
+#define SCRIPT_SET_YES 1    /* select only changes this value */
+#define SCRIPT_SET_NO 2
 
 #define EM_AUTO 0
 #define EM_SHOW_LIVEVIEW 1

@@ -569,6 +569,92 @@ static void test_faults(void)
     for (i = 0; i < 3; i++) plat_fs_remove(files[i]);
 }
 
+extern mcp_menu_item host_menu[];
+extern const int host_menu_n;
+extern int host_menu_drawn;
+
+static void test_menu_list_and_rules(void)
+{
+    static const struct { const char *menu, *entry, *want; int value; } sets[] = {
+        {"Overlay", "Peak threshold", "\"value\":20", 20},
+        {"Expo", "Marked", "\"value\":4", 4},
+        {"RAW video", "Frame rate", "\"value\":1", 1},
+        {"Overlay", "Peak threshold", "outside the range", 256},
+        {"Overlay", "Peak threshold", "outside the range", 0},
+        {"Prefs", "Format card", "starts an action", 1},
+        {"Card settings", "Preferred card", "stored Canon setting", 1},
+        {"Expo", "ISO", "its own function", 1},
+        {"Expo", "Closed", "does not allow", 1},
+        {"Expo", "Twice", "same names", 1},
+        {"Expo", "Hidden", "hidden", 1},
+        {"Debug", "Task list", "shows information", 1},
+        {"Modules debug", "Disable all modules", "modules have their own tools", 1},
+        {"MCP", "MCP USB writes", "only on the camera", 4},
+        {"MCP", "MCP confirm each", "only on the camera", 0},   /* marked, and still refused */
+        {"mcp", "MCP USB writes", "NOT_FOUND", 4},
+        {"MCP", "mcp usb writes", "NOT_FOUND", 4},
+        {"MCP ", "MCP USB writes", "NOT_FOUND", 4},
+        {" MCP", "MCP USB writes", "NOT_FOUND", 4},
+        {"MCP", "MCP USB writes ", "NOT_FOUND", 4},
+        {"Prefs/MCP", "MCP USB writes", "NOT_FOUND", 4},
+        {"MCP", "MCP/MCP USB writes", "NOT_FOUND", 4},
+        {"", "MCP USB writes", "", 4},
+    };
+    static char json[2 * MCP_JSON_MAX], req[512];
+    mcp_menu_item keep[32];
+    int seen[32] = {0}, i, at = 0, pages = 0, found = 0;
+    memcpy(keep, host_menu, (size_t)host_menu_n * sizeof(keep[0]));
+    for (i = 0; i < (int)(sizeof(sets) / sizeof(sets[0])); i++) {
+        snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":901,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_menu_set\",\"arguments\":"
+                 "{\"menu\":\"%s\",\"entry\":\"%s\",\"value\":%d},\"_mcp\":{\"op_id\":\"ms%d\"}}}", sets[i].menu, sets[i].entry, sets[i].value, i);
+        rpc(req, json, sizeof(json));
+        if (sets[i].want[0]) expect(strstr(json, sets[i].want) != NULL, sets[i].entry);
+        else expect(strstr(json, "\"ok\":true") == NULL, "an empty menu name is refused");
+    }
+    for (i = 0; i < host_menu_n; i++)
+        if (host_menu[i].own) expect(host_menu[i].value == keep[i].value, "no name reaches the MCP menu");
+    /* Every entry comes once over pages of any size, and nothing draws. */
+    host_menu_drawn = 0;
+    for (;;) {
+        char *p, *q;
+        snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":902,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_menu_list\",\"arguments\":"
+                 "{\"cursor\":\"%d\",\"limit\":5}}}", at);
+        rpc(req, json, sizeof(json));
+        p = strstr(json, "\"structuredContent\":");
+        expect(p != NULL && ++pages < 9, "a page of the menu");
+        if (!p || pages >= 9) break;
+        for (i = 0, q = p; (q = strstr(q, "\"settable\":")); q++) i++;
+        found += i;
+        for (i = 0; i < host_menu_n; i++) {
+            char want[64];
+            snprintf(want, sizeof(want), "\"entry\":\"%s\",\"value\"", host_menu[i].name);
+            if (strstr(p, want)) seen[i]++;
+        }
+        q = strstr(p, "\"next_cursor\":\"");
+        if (!q) break;
+        expect(atoi(q + 15) > at, "the cursor moves on");
+        at = atoi(q + 15);
+    }
+    expect(found == host_menu_n && pages == 4, "each entry is listed once");
+    for (i = 0; i < host_menu_n; i++) expect(seen[i] >= 1, host_menu[i].name);
+    expect(host_menu_drawn == 1, "only the text of a numeric entry was asked from its module");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":903,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_menu_list\",\"arguments\":{\"menu\":\"Card settings\"}}}", json, sizeof(json));
+    expect(strstr(json, "\"choices\":[\"OFF\",\"CF\",\"SD\"]") && strstr(json, "\"total\":1") && strstr(json, "\"text\":\"OFF\"") &&
+           strstr(json, "\"why\":\"changes a stored"), "one submenu with its choices");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":904,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_menu_list\",\"arguments\":{\"menu\":\"Nope\"}}}", json, sizeof(json));
+    expect(strstr(json, "NOT_FOUND") != NULL, "an unknown menu is reported");
+    /* Long choice lists end a page early instead of overflowing the reply. */
+    {
+        static const char *many[32];
+        for (i = 0; i < 32; i++) many[i] = "\"a rather long choice of 34 letters";
+        for (i = 0; i < host_menu_n; i++) { host_menu[i].number = 1; host_menu[i].min = 0; host_menu[i].max = 31; host_menu[i].value = 0; host_menu[i].choices = many; }
+        rpc("{\"jsonrpc\":\"2.0\",\"id\":905,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_menu_list\",\"arguments\":{\"limit\":32}}}", json, MCP_JSON_MAX);
+        expect(strstr(json, "\"ok\":true") && strstr(json, "\"next_cursor\":\"") && strlen(json) < MCP_JSON_MAX - 64, "long choices make a shorter page");
+    }
+    memcpy(host_menu, keep, (size_t)host_menu_n * sizeof(keep[0]));
+    for (i = 0; i < 1001; i++) plat_now_ms();    /* a fresh rate window for the next test */
+}
+
 static void test_menu_and_afma(void)
 {
     char json[2048], req[768], grant[128];
@@ -3326,6 +3412,34 @@ static void test_signed_packages(void)
     FINISH("ml_probe_load", "ss5");
     expect(strstr(json, "still holds a buffer or hook") && fake_probe_loads == 1, "a probe in use is kept");
     fake_rawusb = 1;
+    /* Upload, install, refusal and rollback over and over keep no memory. */
+    {
+        uint8_t out[2048];
+        uint32_t got, rc;
+        int round, held = 0;
+        char op[16];
+        plat_set_profile(3);
+        for (round = 0; round < 60; round++) {
+            for (i = 0; i < 1001; i++) plat_now_ms();     /* fresh rate window */
+            n = build_package(pkg, sizeof(pkg), "module", 2, mods, mods_new, "host-sim", mcp_boot_id);
+            expect(STAGE("module"), "a repeated package verifies");
+            snprintf(op, sizeof(op), "rc%d", round);
+            FINISH("ml_update_commit", op);
+            expect(strstr(json, "\"installed\":true") != NULL, "a repeated install works");
+            snprintf(op, sizeof(op), "rb%d", round);
+            ROLLBACK(op);
+            expect(strstr(json, "ROLLED_BACK") != NULL, "a repeated rollback works");
+            expect(!STAGE("module") && strstr(json, "already used"), "a repeated replay is refused");
+            n = build_package(pkg, sizeof(pkg), "module", 2, mods, mods_new, "host-sim", mcp_boot_id);
+            pkg[n - 33] ^= 1;
+            expect(!STAGE("module") && strstr(json, "signature mismatch"), "a repeated altered package is refused");
+            mcp_wire(MCP_SUB_HELLO, 1, 0, 0, 0, NULL, 0, out, sizeof(out), &got, &rc);
+            mcp_worker_housekeeping();
+            if (!round) held = plat_host_live_allocs();
+        }
+        expect(plat_host_live_allocs() == held, "60 rounds of installs hold no more memory than one");
+        plat_set_profile(4);
+    }
     for (i = 0, u = 0; u < sizeof(made) / sizeof(made[0]); u++) {
         plat_fs_remove(made[u]);
         i += plat_fs_exists(made[u]);
@@ -4769,6 +4883,7 @@ int main(void)
     test_svcrev_batch_rollback_order();
     test_svcrev_batch_full_report();
     test_svcrev_ml_batch_full_report();
+    test_menu_list_and_rules();
     test_menu_and_afma();
     test_faults();
     test_svcrev_video_late_start();
