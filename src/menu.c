@@ -118,7 +118,7 @@ static int menu_shown = false;
 static int menu_lv_transparent_mode; // for ISO, kelvin...
 static int config_dirty = 0;
 
-static int menu_flags_save_dirty = 0;
+int menu_flags_save_dirty = 0;
 static int menu_flags_load_dirty = 1;
 
 //~ static int menu_hidden_should_display_help = 0;
