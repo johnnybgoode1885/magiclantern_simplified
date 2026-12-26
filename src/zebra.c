@@ -1592,7 +1592,7 @@ void FAST peak_disp_filter()
     // the percentage selected in menu represents how many pixels are considered in focus
     // let's say above some FOCUSED_THR
     // so, let's scale edge value so that e=thr maps to e=FOCUSED_THR
-    for (int i = 0, i_fthr = 0; i < 255; i++, i_fthr += FOCUSED_THR)
+    for (int i = 0, i_fthr = 0; i < 256; i++, i_fthr += FOCUSED_THR)
         peak_scaling[i] = MIN(i_fthr / thr, 255);
     
     int n_over = 0;
