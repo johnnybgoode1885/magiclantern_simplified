@@ -1606,10 +1606,18 @@ static void HijackCurrentDialogBox(int string_id, char* msg)
     dialog_redraw(dialog);
 }
 
+static int keep_ml_unavailable = 0;     /* no copy in RAM, so ML can't be restored */
+
 int handle_keep_ml_after_format_toggle(struct event * event)
 {
     if (event->param == FORMAT_BTN && MENU_MODE && MEM(DIALOG_MnCardFormatBegin))
     {
+        if (keep_ml_unavailable)
+        {
+            beep();
+            return 0;
+        }
+
         keep_ml_after_format = !keep_ml_after_format;
         fake_simple_button(MLEV_HIJACK_FORMAT_DIALOG_BOX);
         return 0;
@@ -1948,12 +1956,36 @@ static void HijackFormatDialogBox_main()
 
     gui_uilock(UILOCK_EVERYTHING);
     
-    while (!TmpMem_Init())  /* may fail because of not enough memory */
-        msleep(100);
+    keep_ml_unavailable = 0;
+    tmp_files_skipped = 0;
+    
+    /* may fail because of not enough memory */
+    int have_memory = 0;
+    for (int i = 0; i < 3 && !have_memory; i++)
+    {
+        have_memory = TmpMem_Init();
+        if (!have_memory) msleep(100);
+    }
 
     // before user attempts to do something, copy ML files to RAM
-    CopyMLFilesToRAM_BeforeFormat();
+    if (have_memory)
+        CopyMLFilesToRAM_BeforeFormat();
     gui_uilock(UILOCK_NONE);
+
+    if (!have_memory || !tmp_file_index || !streq(tmp_files[0].name, "AUTOEXEC.BIN"))
+    {
+        /* don't promise to keep something we can't restore */
+        int keep = keep_ml_after_format;
+        keep_ml_unavailable = 1;
+        keep_ml_after_format = 0;
+        fake_simple_button(MLEV_HIJACK_FORMAT_DIALOG_BOX);
+        while (MEM(DIALOG_MnCardFormatBegin))
+            msleep(200);
+        keep_ml_after_format = keep;
+        keep_ml_unavailable = 0;
+        if (have_memory) TmpMem_Done();
+        return;
+    }
 
     // all files copied, we can change the message in the format box and let the user know what's going on
     fake_simple_button(MLEV_HIJACK_FORMAT_DIALOG_BOX);
