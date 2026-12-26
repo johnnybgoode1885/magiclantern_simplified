@@ -348,15 +348,6 @@ static uint8_t *io_buf(uint8_t *local, uint32_t local_cap, uint32_t *cap)
     return local;
 }
 
-/* Files above 1 MiB: fewer reopens, same fallback. */
-static uint8_t *io_buf_sized(uint32_t size, uint8_t *local, uint32_t local_cap, uint32_t *cap)
-{
-    uint8_t *p = size > MCP_FILE_STAGE_MAX ? plat_alloc(262144u) : NULL;
-    if (!p) return io_buf(local, local_cap, cap);
-    *cap = 262144u;
-    return p;
-}
-
 static void io_buf_free(uint8_t *p, const uint8_t *local)
 {
     if (p && p != local) plat_free(p);
@@ -559,12 +550,17 @@ static void stage_name(const char *native, const char *tag, char *out, int cap)
 
 static void stage_unique(const char *native, char prefix, char *out, int cap)
 {
-    char tag[16];
-    mcp_out o;
-    mcp_out_init(&o, tag, sizeof(tag));
-    mcp_putc(&o, prefix);
-    mcp_put_u32(&o, mcp_alloc_id());
-    stage_name(native, tag, out, cap);
+    int tries;
+    /* Ids restart with the camera: do not take a name left by an interrupted change. */
+    for (tries = 0; tries < 100; tries++) {
+        char tag[16];
+        mcp_out o;
+        mcp_out_init(&o, tag, sizeof(tag));
+        mcp_putc(&o, prefix);
+        mcp_put_u32(&o, mcp_alloc_id());
+        stage_name(native, tag, out, cap);
+        if (!plat_fs_exists(out)) return;
+    }
 }
 
 static int journal_failpoint(int point, const char *tmp, const char *jpath, int moved, mcp_err *err)
@@ -687,17 +683,17 @@ static int staged_replace(const char *native, const uint8_t *buf, uint32_t len, 
     return 0;
 }
 
+static int hash_file(const char *native, char hex[65], uint32_t *size_out, mcp_err *err);
+
 static int staged_replace_file(const char *native, const char *stage, mcp_err *err)
 {
+    char want_hex[65], got_hex[65];
     char bak[176];
     char jpath[40];
     int n = 0;
-    uint32_t size = 0, mtime = 0, attr = 0, got = 0, off = 0;
+    uint32_t size = 0, mtime = 0, attr = 0;
     jpath[0] = 0;
     int is_dir = 0;
-    uint8_t local[256];
-    uint8_t *buf;
-    uint32_t cap = 0;
     {
         char dir[16];
         dir[0] = native[0];
@@ -735,19 +731,11 @@ static int staged_replace_file(const char *native, const char *stage, mcp_err *e
         }
     }
     if (journal_failpoint(2, NULL, jpath, 0, err) < 0) return -1;
-    buf = io_buf_sized(size, local, sizeof(local), &cap);
-    while (off < size) {
-        uint32_t chunk = size - off;
-        if (chunk > cap) chunk = cap;
-        if (plat_fs_read(stage, off, buf, chunk, &got) < 0 || got != chunk) {
-            io_buf_free(buf, local);
-            journal_clear_path(jpath);
-            mcp_err_set(err, "IO_ERROR", "staging verify failed", 0, "not_applied");
-            return -1;
-        }
-        off += chunk;
+    if (hash_file(stage, want_hex, NULL, err) < 0) {
+        journal_clear_path(jpath);
+        mcp_err_set(err, "IO_ERROR", "staging verify failed", 0, "not_applied");
+        return -1;
     }
-    io_buf_free(buf, local);
     if (journal_failpoint(3, stage, jpath, 0, err) < 0) return -1;
     if (plat_fs_exists(native)) {
         plat_fs_remove(bak);
@@ -765,6 +753,23 @@ static int staged_replace_file(const char *native, const char *stage, mcp_err *e
         return -1;
     }
     if (journal_failpoint(5, stage, jpath, 1, err) < 0) return -1;
+#ifdef MCP_HOST
+    if (mcp_host_corrupt_publish) {
+        mcp_host_corrupt_publish = 0;
+        plat_fs_write_all(native, (const uint8_t *)"BAD", 3);
+    }
+#endif
+    /* Moving can be a copy. Keep the old file until the new one reads back right. */
+    if (hash_file(native, got_hex, NULL, err) < 0 || strcmp(got_hex, want_hex) != 0) {
+        int back = 1;
+        plat_fs_remove(native);
+        if (plat_fs_exists(bak)) back = plat_fs_rename(bak, native) == 0;
+        if (back) journal_clear_path(jpath);
+        mcp_err_set(err, "CHECKSUM_MISMATCH", back ? "published file does not match the staged payload; original kept" :
+                    "published file does not match the staged payload; the original is in the staging folder", 0,
+                    back ? "not_applied" : "unknown");
+        return -1;
+    }
     plat_fs_remove(bak);
     journal_clear_path(jpath);
     return 0;
@@ -1866,12 +1871,6 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
         saved_mode[0] = 0;
         strncpy(saved_mode, h->mode, sizeof(saved_mode) - 1);
         saved_mode[sizeof(saved_mode) - 1] = 0;
-#ifdef MCP_HOST
-        if (mcp_host_corrupt_publish) {
-            mcp_host_corrupt_publish = 0;
-            plat_fs_write_all(h->path, (const uint8_t *)"BAD", 3);
-        }
-#endif
         if (hash_file(h->path, file_hex, &final_size, err) < 0) {
             mcp_handle_release(h);
             return -1;
