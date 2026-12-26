@@ -653,6 +653,7 @@ void mcp_update_load(void)
 {
     char drive = journal_drive();
     char path[32], path2[32];
+    mcp_update_stale = 0;
     upd_journal_bad = 0;
     if (!drive) return;
     journal_paths(drive, path, (int)sizeof(path), path2, (int)sizeof(path2));

@@ -48,6 +48,15 @@ with tempfile.TemporaryDirectory() as tmp:
     check(node(root, 32, "dynamic"), "non-static")
     check(start + f'node: {{ title: "{child}" shape : triangle }}', "unknown size")
     check(valid + "edge: invalid", "malformed")
+    # The journal read that overflowed the task on 2026-12-26.
+    graph = Path(tmp) / "mcp_usb.ci"
+    graph.with_suffix(".o").touch()
+    graph.with_suffix(".su").write_text("fixture\n")
+    root, load = "mcp_usb.c:mcp_handler", "journal_load_one"
+    check(node(root, 128) + edge(root, load) + node(load, 200))
+    check(node(root, 128) + edge(root, load) + node(load, 2208), "budget exceeded")
+    check(node(root, 128) + edge(root, load) + node(load, 200) + edge(load, "FIO_OpenFile"), "file access")
+    check(node(load, 200), "missing PTP handler")
     graph.with_suffix(".su").write_text("")
-    check(valid, "empty or stale")
+    check(node(root, 128), "empty or stale")
 print("PTP stack gate boundary and failure checks passed")

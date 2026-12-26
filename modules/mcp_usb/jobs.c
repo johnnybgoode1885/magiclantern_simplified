@@ -51,6 +51,7 @@ int mcp_stream_active;
 char mcp_stream_id[MCP_ID_MAX];
 uint32_t mcp_stream_seq;
 int mcp_update_used;
+int mcp_update_stale;   /* a new connection wants the journal read again */
 char mcp_update_id[MCP_ID_MAX];
 char mcp_update_state[32];
 char mcp_update_plan[65];
@@ -200,6 +201,7 @@ void mcp_apply_powersave_permit(void)
     if (!mcp_keepawake_id[0]) plat_powersave(0);
 }
 
+/* Also runs in the PTP task: card and property work waits for the worker's next pass. */
 void mcp_release_owned(void)
 {
     int i;
@@ -208,7 +210,7 @@ void mcp_release_owned(void)
     int keep_recording = mcp_video_start_pending || (mcp_recording_owned && plat_is_recording());
     int keep_pending = mcp_video_pending_clip[0] || mcp_video_stop_unknown;
     for (i = 0; i < MCP_HANDLES; i++) {
-        if (mcp_handles[i].used) mcp_handle_release(&mcp_handles[i]);
+        if (mcp_handles[i].used) mcp_handle_drop(&mcp_handles[i]);
     }
     for (i = 0; i < MCP_RAM_OBJS; i++) {
         if (mcp_rams[i].used && mcp_rams[i].data) {
@@ -230,11 +232,7 @@ void mcp_release_owned(void)
     }
     mcp_watch_active = 0;
     mcp_stream_active = 0;
-    if (mcp_keepawake_id[0]) {
-        /* PTP-task callers leave the property request to the worker. */
-        if (mcp_stage_defer) mcp_powersave_permit_pending = 1;
-        else plat_powersave(0);
-    }
+    if (mcp_keepawake_id[0]) mcp_powersave_permit_pending = 1;
     mcp_keepawake_until = 0;
     mcp_keepawake_id[0] = 0;
 }

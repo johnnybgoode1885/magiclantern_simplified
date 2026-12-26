@@ -2923,6 +2923,52 @@ static void test_update_digest(void)
     (void)p;
 }
 
+/* A connection must not read the card: the PTP task has 4 KB of stack. The worker reads the
+ * journal before it takes the first request, so no tool sees the time in between. */
+static void test_hello_leaves_journal_to_worker(void)
+{
+    static const struct { const char *text, *state; } cases[] = {
+        {"MCPUPD1\nROLLED_BACK\nupd-9\nhost-sim\ncore\nboot-sim-1\n1\nAUTOEXEC.BIN|0|B:/AUTOEXEC.BAK|-\n", "ROLLED_BACK"},
+        {"MCPUPD1\nCOMMITTING\nupd-9\nhost-sim\ncore\nboot-sim-1\n1\nAUTOEXEC.BIN|0|B:/AUTOEXEC.BAK|-\n", "COMMITTING"},
+        {"MCPUPD1\nROLLED_B", "RECOVERY_REQUIRED"},
+        {"", "RECOVERY_REQUIRED"},
+        {NULL, "idle"},
+    };
+    const char *info = "{\"jsonrpc\":\"2.0\",\"id\":77,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_core_info\",\"arguments\":{}}}";
+    uint8_t out[2048];
+    char want[48];
+    uint32_t n, rc;
+    unsigned i;
+    int twice;
+    plat_fs_mkdir("B:/MCPUPD");
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *t = cases[i].text;
+        if (t) {
+            plat_fs_write_all("B:/MCPUPD/STATE", (const uint8_t *)t, (uint32_t)strlen(t));
+            plat_fs_write_all("B:/MCPUPD/STATE2", (const uint8_t *)t, (uint32_t)strlen(t));
+        } else {
+            plat_fs_remove("B:/MCPUPD/STATE");
+            plat_fs_remove("B:/MCPUPD/STATE2");
+        }
+        snprintf(want, sizeof(want), "\"update_status\":\"%s\"", cases[i].state);
+        for (twice = 0; twice < 2; twice++) {
+            expect(mcp_wire(MCP_SUB_HELLO, 1, 0, 0, 0, NULL, 0, out, sizeof(out), &n, &rc) == 0, "connect with a journal on the card");
+            expect(mcp_update_stale == 1 && mcp_update_used == 0, "the connection itself does not read the journal");
+            expect(mcp_wire(MCP_SUB_SUBMIT, 1, (uint32_t)strlen(info), 0, 0, (const uint8_t *)info, (uint32_t)strlen(info),
+                            out, sizeof(out), &n, &rc) == 0, "a request may arrive before the worker ran");
+            mcp_worker_poll();
+            expect(mcp_wire(MCP_SUB_FETCH, 1, 0, 0, 0, NULL, 0, out, sizeof(out) - 1, &n, &rc) == 0, "its reply is there");
+            out[n] = 0;
+            { uint32_t k; for (k = 0; k < n; k++) if (!out[k]) out[k] = ' '; }   /* binary header before the text */
+            expect(strstr((char *)out, want) != NULL, want);
+            expect(mcp_update_stale == 0, "the worker read the journal once");
+        }
+    }
+    plat_fs_remove("B:/MCPUPD");
+    mcp_update_used = 0;
+    mcp_update_state[0] = 0;
+}
+
 static void test_update_journal_recovery(void)
 {
     const char *prepared =
@@ -3726,9 +3772,7 @@ static void test_review15_followup(void)
     expect(h != NULL, "defer test allocates a handle");
     if (h) {
         strncpy(h->stage_path, "B:/MCPSTG/DEF1", sizeof(h->stage_path) - 1);
-        mcp_stage_defer = 1;
-        mcp_handle_release(h);
-        mcp_stage_defer = 0;
+        mcp_handle_drop(h);
         expect(plat_fs_exists("B:/MCPSTG/DEF1"), "HELLO-style release defers the staging delete");
         mcp_stage_gc();
         expect(!plat_fs_exists("B:/MCPSTG/DEF1"), "worker housekeeping removes deferred staging");
@@ -3855,7 +3899,6 @@ static void test_review17_followup(void)
         mcp_handle_release(h);
     }
     mcp_stage_gc();
-    mcp_stage_defer = 1;
     for (i = 0; i < 16; i++) {
         snprintf(path, sizeof(path), "B:/MCPSTG/Q%02d", i);
         plat_fs_write_all(path, (const uint8_t *)"Q", 1);
@@ -3863,17 +3906,16 @@ static void test_review17_followup(void)
         expect(h != NULL, "defer overflow allocates a handle");
         if (!h) break;
         strncpy(h->stage_path, path, sizeof(h->stage_path) - 1);
-        mcp_handle_release(h);
+        mcp_handle_drop(h);
         expect(plat_fs_exists(path), "deferred release does not delete on the PTP path");
     }
     plat_fs_write_all("B:/MCPSTG/QXX", (const uint8_t *)"Z", 1);
     h = mcp_handle_alloc(2);
     if (h) {
         strncpy(h->stage_path, "B:/MCPSTG/QXX", sizeof(h->stage_path) - 1);
-        mcp_handle_release(h);
+        mcp_handle_drop(h);
         expect(plat_fs_exists("B:/MCPSTG/QXX"), "a full defer queue does not delete on the PTP path");
     }
-    mcp_stage_defer = 0;
     mcp_stage_gc();
     expect(!plat_fs_exists("B:/MCPSTG/Q00"), "worker gc removes queued staging files");
     if (plat_fs_exists("B:/MCPSTG/QXX")) plat_fs_remove("B:/MCPSTG/QXX");
@@ -4689,6 +4731,7 @@ int main(void)
     test_lease_end_reply();
     test_sensor_watch();
     test_update_digest();
+    test_hello_leaves_journal_to_worker();
     test_update_journal_recovery();
     test_signed_packages();
     test_batch_rollback();

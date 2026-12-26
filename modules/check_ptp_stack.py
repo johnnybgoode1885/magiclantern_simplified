@@ -1,16 +1,24 @@
 """Gate the known ML portion of optimized 5D4 vendor PTP stacks.
 
 GCC .ci files preserve static symbol identity and include post-inlining
-stack sizes. External calls and unresolved indirect targets have no cost
-estimate here. These limits are regression budgets, not DryOS guarantees.
+stack sizes. Calls that leave the module have one fixed cost, OUTSIDE.
+These limits are regression budgets, not DryOS guarantees.
 """
 from collections import defaultdict
 from pathlib import Path
 import re
 import sys
 
+TASK = 4096         # Canon's PTP session task
+LIMIT = 2560        # highest estimate allowed; the rest is for interrupts and surprises
+# Canon above our handler 150, Canon reading a file 1400 (both from the stack saved
+# after the overflow of 2026-12-26), ML core functions around a file call 330 (its call graph).
+OUTSIDE = 150 + 1400 + 330
 ENTRY_LIMIT = 192
-PATH_LIMIT = 512
+PATH_LIMIT = LIMIT - OUTSIDE
+HANDLERS = {'rawusb': {'rawusb_status', 'rawusb_dispatch'}, 'usbstor': {'usbstor_handle'}, 'mcp_usb': {'mcp_handler'}}
+NO_FILES = {'mcp_handler'}      # its worker does all card work
+FILE_CALL = re.compile(r'(FIO_|_FIO_|plat_fs_|get_file_size|read_entire_file|is_dir$|is_file$)')
 
 
 def symbol(name):
@@ -63,28 +71,47 @@ def paths(sizes, edges, roots):
     return {name:visit(name,set()) for name in roots}
 
 
+def reached(edges, root):
+    seen, todo = {root: [root]}, [root]
+    while todo:
+        name = todo.pop()
+        for n in edges[name]:
+            if n not in seen:
+                seen[n] = seen[name] + [n]
+                todo.append(n)
+    return seen
+
+
 def check(files):
     graphs=[]
     for path in files:
         obj=path.with_suffix('.o')
         for report in (path,path.with_suffix('.su')):
-            if not report.stat().st_size or report.stat().st_mtime_ns < obj.stat().st_mtime_ns - 60_000_000_000:
+            # A file with only tables has an empty size report.
+            empty=not report.stat().st_size and (report==path or ' bytes (' in path.read_text())
+            if empty or report.stat().st_mtime_ns < obj.stat().st_mtime_ns - 60_000_000_000:
                 raise ValueError('empty or stale stack report: '+str(report))
         graphs.append(path.read_text())
     sizes,edges=read_graph('\n'.join(graphs))
     roots=[]
     for path in files:
-        names={'rawusb_status','rawusb_dispatch'} if path.stem=='rawusb' else {'usbstor_handle'}
+        names=HANDLERS.get(path.stem)
+        if not names: continue
         found=[n for n in sizes if symbol(n) in names]
         if not found:
             raise ValueError('missing PTP handler for '+path.name)
         roots.extend(found)
+    if not roots:
+        raise ValueError('no known PTP handler')
     roots.extend(n for n in sizes if symbol(n)=='keep_local_ptp_ui')
     for root,(total,chain) in paths(sizes,edges,roots).items():
-        print(f'PTP {symbol(root)} entry {sizes[root]} B, known path {total} B',
+        print(f'PTP {symbol(root)} entry {sizes[root]} B, known path {total} B, at most about {total+OUTSIDE} of {TASK}',
               ' -> '.join(map(symbol,chain)))
         if sizes[root]>ENTRY_LIMIT or total>PATH_LIMIT:
             raise ValueError(f'PTP stack budget exceeded ({ENTRY_LIMIT} entry, {PATH_LIMIT} path)')
+        for name,chain in reached(edges,root).items() if symbol(root) in NO_FILES else ():
+            if FILE_CALL.match(symbol(name)):
+                raise ValueError('file access in the PTP task: '+' -> '.join(map(symbol,chain)))
 
 
 if __name__ == '__main__':
