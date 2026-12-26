@@ -956,6 +956,22 @@ static int is_input_chunk(const char *filename, const char *base_filename, int e
     return found;
 }
 
+/* Set the compression flags to what the written frames really contain. */
+static void set_output_compression(mlv_file_hdr_t *hdr, int compress_output, int decompress_input)
+{
+    /* compressing is the last step, so it also counts after decompressing */
+    if(compress_output)
+    {
+        hdr->videoClass |= MLV_VIDEO_CLASS_FLAG_LJ92;
+        hdr->videoClass &= ~MLV_VIDEO_CLASS_FLAG_LZMA;
+    }
+    else if(decompress_input)
+    {
+        hdr->videoClass &= ~MLV_VIDEO_CLASS_FLAG_LJ92;
+        hdr->videoClass &= ~MLV_VIDEO_CLASS_FLAG_LZMA;
+    }
+}
+
 FILE **load_all_chunks(char *base_filename, int *entries)
 {
     int seq_number = 0;
@@ -1948,6 +1964,16 @@ int main (int argc, char *argv[])
             dng_output = 0;
 
             print_msg(MSG_INFO, "   - Rewrite MLV\n");
+            if(average_mode && compress_output)
+            {
+                print_msg(MSG_INFO, "   - WARNING: the averaged frame is always written uncompressed\n");
+                compress_output = 0;
+            }
+            if(bit_depth || bit_zap || delta_encode_mode)
+            {
+                /* these change pixel values, so compressed input has to be decompressed */
+                decompress_input = 1;
+            }
             if(bit_zap)
             {
                 print_msg(MSG_INFO, "   - Only store %d bits of information per pixel\n", bit_zap);
@@ -2750,18 +2776,14 @@ read_headers:
                         file_hdr.videoFrameCount = 1;
                     }
 
+                    /* the stored differences between frames can only be undone on decompressed frames */
+                    if(main_header.videoClass & MLV_VIDEO_CLASS_FLAG_DELTA)
+                    {
+                        decompress_input = 1;
+                    }
+
                     /* set the output compression flag */
-                    if(compress_output)
-                    {
-                        file_hdr.videoClass |= MLV_VIDEO_CLASS_FLAG_LJ92;
-                        file_hdr.videoClass &= ~MLV_VIDEO_CLASS_FLAG_LZMA;
-                    }
-                    
-                    if(decompress_input)
-                    {
-                        file_hdr.videoClass &= ~MLV_VIDEO_CLASS_FLAG_LJ92;
-                        file_hdr.videoClass &= ~MLV_VIDEO_CLASS_FLAG_LZMA;
-                    }
+                    set_output_compression(&file_hdr, compress_output, decompress_input);
 
                     if(delta_encode_mode)
                     {
@@ -3657,7 +3679,8 @@ read_headers:
                                 compress_buffer = malloc(compress_buffer_size);
                                 
                                 /* repack the 16 bit words containing values with max 14 bit */
-                                int orig_pitch = video_xRes * lv_rec_footer.raw_info.bits_per_pixel / 8;
+                                /* the bit depth may have been converted above */
+                                int orig_pitch = video_xRes * current_depth / 8;
 
                                 for(int y = 0; y < video_yRes; y++)
                                 {
@@ -3666,7 +3689,7 @@ read_headers:
 
                                     for(int x = 0; x < video_xRes; x++)
                                     {
-                                        dst_line[x] = bitextract(src_line, x, lv_rec_footer.raw_info.bits_per_pixel);
+                                        dst_line[x] = bitextract(src_line, x, current_depth);
                                     }
                                 }
                             }
@@ -4475,16 +4498,7 @@ abort:
         main_header.videoFrameCount = vidf_frames_processed;
         main_header.audioFrameCount = audf_frames_processed;
 
-        if(compress_output)
-        {
-            main_header.videoClass |= MLV_VIDEO_CLASS_FLAG_LJ92;
-            main_header.videoClass &= ~MLV_VIDEO_CLASS_FLAG_LZMA;
-        }
-        if(decompress_input)
-        {
-            main_header.videoClass &= ~MLV_VIDEO_CLASS_FLAG_LJ92;
-            main_header.videoClass &= ~MLV_VIDEO_CLASS_FLAG_LZMA;
-        }
+        set_output_compression(&main_header, compress_output, decompress_input);
 
         if(delta_encode_mode)
         {
