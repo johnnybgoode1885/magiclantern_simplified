@@ -1519,6 +1519,7 @@ static uint32_t lj_sess_ms;
 static uint32_t lj_aud_base, lj_aud_param[9];
 static volatile uint32_t lj_aud_wpos, lj_aud_rpos, lj_aud_drop, lj_aud_stop_seen, lj_aud_on, lj_aud_cbs;
 static volatile uint64_t lj_aud_bytes_in;
+static volatile uint32_t lj_aud_gap;       /* lost bytes that still have to be replaced by silence */
 static volatile uint64_t lj_aud_t0;
 static volatile int lj_aud_t0_valid;
 static uint32_t lj_aud_settle_ms;
@@ -1624,14 +1625,19 @@ static inline uint8_t *lj_aud_ptr(uint32_t count)
 {
     return (uint8_t *)((lj_aud_base + 64u + count % LJ_AUD_CAP) | 0x40000000);
 }
+/* src 0: silence */
 static void lj_aud_put(uint32_t src, uint32_t n)
 {
     while (n)
     {
         uint32_t room = LJ_AUD_CAP - lj_aud_wpos % LJ_AUD_CAP, k = MIN(n, room);
-        memcpy(lj_aud_ptr(lj_aud_wpos), (void *)(src | 0x40000000), k);
+        if (src)
+        {
+            memcpy(lj_aud_ptr(lj_aud_wpos), (void *)(src | 0x40000000), k);
+            src += k;
+        }
+        else memset(lj_aud_ptr(lj_aud_wpos), 0, k);
         lj_aud_wpos += k;
-        src += k;
         n -= k;
     }
 }
@@ -1654,7 +1660,17 @@ static void lj_aud_receive(uint32_t obj)
     if (!n || !lj_aud_base)
         return;
     /* keep 64 B free behind the read position: the writer puts the AUDF header there */
-    if (lj_aud_wpos - lj_aud_rpos + n > LJ_AUD_CAP - 64) { lj_aud_drop++; return; }
+    uint32_t room = LJ_AUD_CAP - 64 - (lj_aud_wpos - lj_aud_rpos);
+    if (lj_aud_gap)
+    {
+        /* Sound was lost while the ring was full. Put silence in its place, so that
+         * the rest stays in sync. A long gap takes several callbacks. */
+        uint32_t k = MIN(MIN(lj_aud_gap, room), LJ_AUD_BPS);
+        lj_aud_put(0, k);
+        lj_aud_gap -= k;
+        room -= k;
+    }
+    if (lj_aud_gap || n > room) { lj_aud_gap += n; lj_aud_drop++; return; }
     if (sz1) lj_aud_put(ad1, sz1);
     if (sz2) lj_aud_put(ad2, sz2);
 }
@@ -1697,7 +1713,7 @@ static int lj_aud_start(void)
     lj_aud_take = 0;
     sound_meter=(struct pcm_monitor){.enabled=out_audio_ch && sound_display};
     lj_aud_wpos = lj_aud_rpos = lj_aud_drop = lj_aud_stop_seen = lj_aud_cbs = 0;
-    lj_aud_bytes_in = 0; lj_aud_t0 = 0; lj_aud_t0_valid = 0;
+    lj_aud_bytes_in = 0; lj_aud_t0 = 0; lj_aud_t0_valid = 0; lj_aud_gap = 0;
     lj_aud_skip_left = lj_aud_frames = lj_aud_started_write = lj_aud_err = lj_aud_bytes_out = 0;
     lj_aud_offset_us = 0; lj_aud_settle_ms = 0; out_audio_ch_dead = 0;
     if (!out_audio_ch) { lj_aud_err |= 0x20; return 0; }
@@ -1865,7 +1881,7 @@ static uint32_t lj_aud_limit(uint32_t first_tick)
  * Never hold up video writes waiting for a callback. */
 static int lj_aud_covered(uint32_t first_tick, uint32_t limit)
 {
-    if (!lj_aud_take || lj_aud_drop || !limit) return 1;
+    if (!lj_aud_take || lj_aud_gap || !limit) return 1;
     if (!lj_aud_t0_valid) return 0;
     uint32_t queued = lj_aud_wpos - lj_aud_rpos;
     if (lj_aud_started_write)
