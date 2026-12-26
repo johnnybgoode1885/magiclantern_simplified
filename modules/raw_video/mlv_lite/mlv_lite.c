@@ -3078,6 +3078,30 @@ static const char* get_cf_dcim_dir()
     return dcim_dir;
 }
 
+/* A name is taken if a clip or its second file (.M00) exists, on either card with card spanning.
+ * Creating a file with an existing name erases the old one. */
+static int raw_movie_name_in_use(const char *name)
+{
+    char other[FIO_MAX_PATH_LENGTH];
+    snprintf(other, sizeof(other), "%s", name);
+    int len = strlen(other);
+
+    for (int card = 0; card < (card_spanning ? 2 : 1); card++)
+    {
+        for (int piece = 0; piece < 2; piece++)
+        {
+            uint32_t size;
+            if (card_spanning)
+                other[0] = card ? 'B' : 'A';
+            snprintf(other + len - 2, 3, piece ? "00" : "LV");
+            if (FIO_GetFileSize(other, &size) == 0 && size != 0)
+                return 1;
+        }
+    }
+    return 0;
+}
+
+/* returns NULL if every name is taken */
 static char* get_next_raw_movie_file_name()
 {
     static char filename[100];
@@ -3105,12 +3129,11 @@ static char* get_next_raw_movie_file_name()
         }
         
         /* already existing file? */
-        uint32_t size;
-        if( FIO_GetFileSize( filename, &size ) != 0 ) break;
-        if (size == 0) break;
+        if (!raw_movie_name_in_use(filename))
+            return filename;
     }
     
-    return filename;
+    return NULL;
 }
 
 static void get_next_chunk_file_name(char *base_name, int chunk, char *filename_out, int card_index)
