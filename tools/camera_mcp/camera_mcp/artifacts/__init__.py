@@ -1,6 +1,8 @@
 """Restricted local artifact store."""
 from __future__ import annotations
 
+import fcntl
+import functools
 import hashlib
 import json
 import os
@@ -15,6 +17,23 @@ def json_load(path: Path):
 ID_RE = re.compile(r"^[0-9a-f]{16,64}$")
 
 
+def _locked(method):
+    """The server and --register-artifact use the same folder: one at a time, with the current index."""
+    @functools.wraps(method)
+    def run(self, *args, **kwargs):
+        if self._depth:
+            return method(self, *args, **kwargs)
+        with open(self.root / "index.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self._depth = 1
+            try:
+                self.reload()
+                return method(self, *args, **kwargs)
+            finally:
+                self._depth = 0
+    return run
+
+
 class ArtifactStore:
     def __init__(self, root: Path | None = None, quota: int | None = None):
         self.root = Path(root or os.environ.get("CAMERA_MCP_ARTIFACTS", Path.home() / ".cache" / "camera-mcp"))
@@ -27,6 +46,7 @@ class ArtifactStore:
                 quota = 64 * 1024 * 1024
         self.quota = max(1, quota)
         self.items: dict[str, dict] = {}
+        self._depth = 0
         self._load_index()
 
     def reload(self) -> None:
@@ -74,6 +94,7 @@ class ArtifactStore:
         if expired:
             self._save_index()
 
+    @_locked
     def _used(self) -> int:
         self._prune()
         total = 0
@@ -102,6 +123,7 @@ class ArtifactStore:
             raise KeyError(artifact_id)
         return path
 
+    @_locked
     def put(self, data: bytes, media_type: str, source: str) -> str:
         if self._used() + len(data) > self.quota:
             raise RuntimeError("artifact quota exceeded")
@@ -128,6 +150,7 @@ class ArtifactStore:
         self._save_index()
         return aid
 
+    @_locked
     def register_file(self, src: Path, media_type: str = "application/octet-stream") -> str:
         src = Path(src)
         if src.is_symlink() or not src.is_file():
@@ -140,6 +163,7 @@ class ArtifactStore:
         self._save_index()
         return aid
 
+    @_locked
     def info(self, artifact_id: str) -> dict:
         self.reload()
         aid = self._safe_id(artifact_id)
@@ -164,6 +188,7 @@ class ArtifactStore:
         data = self._path_for(info["artifact_id"]).read_bytes()
         return data[:limit]
 
+    @_locked
     def release(self, artifact_id: str) -> None:
         info = self.info(artifact_id)
         if info.get("owned") is False:
