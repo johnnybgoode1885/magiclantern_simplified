@@ -598,8 +598,9 @@ static void histobar_refresh()
     int i_prev = 0;
     for(int ev = 0 ; ev < stops ; ev++ )
     {
-        int evh = COERCE(ev - stops + 12, 0, 12);
-        int i = evh * HIST_WIDTH / 12;
+        /* upper limit of this stop; the last bin only has clipped pixels */
+        int evh = COERCE(ev + 1 - stops + 12, 0, 12);
+        int i = evh * (HIST_WIDTH-1) / 12;
         
         int pixels_in_this_stop = 0;
         for (int j = i_prev; j < i; j++)
