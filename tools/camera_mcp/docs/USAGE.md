@@ -100,6 +100,25 @@ tools/call diag_logs {}     # also names CRASHnn.LOG and ASSERTnn.LOG on the ML 
 tools/call liveview_stream_next {"stream_id":"<id>","timeout_ms":500}
 ```
 
+Install modules, a core or test code (`rawusb.mo` must be loaded, Live View off):
+
+```sh
+cd tools/camera_mcp   # the operator runs this, with CAMERA_MCP_GRANT_KEY_FILE set
+python3 -m camera_mcp.package --boot-id <boot_id> --build-id <ml_build> -o update.mlpk mcpusb.mo rawusb.mo
+./camera-mcp --register-artifact update.mlpk
+```
+
+`camera_info` gives `boot_id` and `ml_build`. Give `autoexec.bin` and `5D4_133.sym` of one build together, or `rawprobe.mo` alone. The tool prints the kind and `total_bytes`.
+
+```text
+tools/call ml_update_begin {"kind":"module","manifest":{"total_bytes":"<total_bytes>"}}
+tools/call artifact_upload {"artifact_id":"<id>","upload_id":"<upload_id>"}
+tools/call ml_update_verify {"update_id":"<id>"}
+tools/call ml_update_commit {"update_id":"<id>","plan_digest":"<digest>"}   # active after a restart
+tools/call ml_probe_load {"update_id":"<id>","plan_digest":"<digest>"}      # kind "probe" instead of commit; active now
+tools/call ml_update_rollback {"update_id":"<id>","dry_run":false}          # previous files back, then restart
+```
+
 Qt console MCP USB needs a selector:
 
 ```sh

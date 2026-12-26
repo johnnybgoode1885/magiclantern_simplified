@@ -84,7 +84,8 @@ int mcp_dispatch_tool(const char *name, const jobject *args, const char *raw_arg
         return mcp_svc_diag(name, args, result, err);
     if (starts_with(name, "sensors_")) return mcp_svc_sensors(name, args, result, err);
     if (starts_with(name, "ml_settings_") || starts_with(name, "ml_menu_")) return mcp_svc_ml_config(name, args, result, err);
-    if (starts_with(name, "ml_core_") || starts_with(name, "ml_module") || starts_with(name, "ml_update_"))
+    if (starts_with(name, "ml_core_") || starts_with(name, "ml_module") || starts_with(name, "ml_update_") ||
+        strcmp(name, "ml_probe_load") == 0)
         return mcp_svc_update(name, args, result, err);
     if (starts_with(name, "power_"))
         return mcp_svc_power(name, args, result, err);

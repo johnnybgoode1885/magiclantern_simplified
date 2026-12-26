@@ -621,8 +621,6 @@ static void test_menu_and_afma(void)
     expect(strstr(json, "\"requested\":\"cancel\"") != NULL, "scan is cancelled");
     CALL("focus_halfpress", "{\"hold_ms\":100}", ",\"_mcp\":{\"op_id\":\"hp2\"}");
     expect(strstr(json, "\"seen\":true") != NULL, "half-press is reported");
-#undef CALL
-#undef GRANTED
 }
 
 static void test_batch_rollback(void)
@@ -1423,8 +1421,8 @@ static void test_short_and_alloc(void)
     make_grant("sh7", "fs_truncate", args, grant);
     snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":461,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_truncate\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"sh7\",\"grant\":\"%s\"}}}", args, grant);
     mcp_host_failpoint = 7;
-    /* Skip request storage and the truncate buffer to fail verification. */
-    mcp_host_fail_skip = 2;
+    /* Skip the truncate buffer to fail verification. */
+    mcp_host_fail_skip = 1;
     rpc(req, json, sizeof(json));
     expect(strstr(json, "QUOTA_EXCEEDED") != NULL, "allocation failure is reported");
     expect(strstr(json, "verify buffer failed") != NULL, "the staged-replace verify buffer failed");
@@ -2669,38 +2667,53 @@ static void hmac_bytes(const uint8_t *data, uint32_t len, uint8_t out[32])
     sha256(outer, 96, out);
 }
 
+static uint64_t pkg_ms = 1700000000000ull;
+
+/* Builds what tools/camera_mcp/package.py writes. */
+static int build_package(uint8_t *out, int cap, const char *kind, int count, const char *const *paths,
+                         const char *const *bodies, const char *from_build, const char *boot)
+{
+    char man[1024], list[512] = "", hex[65];
+    uint32_t man_len, plen = 0, n;
+    int i, at = 0;
+    for (i = 0; i < count; i++) {
+        uint32_t len = (uint32_t)strlen(bodies[i]);
+        sha256_hex((const uint8_t *)bodies[i], len, hex);
+        at += snprintf(list + at, sizeof(list) - (size_t)at, "%s{\"path\":\"%s\",\"size\":\"%u\",\"sha256\":\"%s\"}",
+                       i ? "," : "", paths[i], len, hex);
+        plen += len;
+    }
+    man_len = (uint32_t)snprintf(man, sizeof(man),
+                       "{\"schema_version\":1,\"kind\":\"%s\",\"platform\":\"5D4.133\",\"canon_firmware\":\"1.3.3\","
+                       "\"from_build_ids\":[\"%s\"],\"to_build_id\":\"host-sim\",\"module_abi\":\"module-8\","
+                       "\"config_schema_version\":1,\"boot_id\":\"%s\",\"created_ms\":\"%llu\",\"total_bytes\":\"%u\","
+                       "\"files\":[%s],\"signature\":{\"algorithm\":\"HMAC-SHA256\",\"key_id\":\"grant\"}}",
+                       kind, from_build, boot, (unsigned long long)++pkg_ms, plen, list);
+    if (man_len >= sizeof(man) || 6 + 4 + man_len + 4 + plen + 32 > (uint32_t)cap) return -1;
+    memcpy(out, "MLPK1\n", 6);
+    memcpy(out + 6, &man_len, 4);
+    memcpy(out + 10, man, man_len);
+    n = 10 + man_len;
+    memcpy(out + n, &plen, 4);
+    n += 4;
+    for (i = 0; i < count; i++) {
+        memcpy(out + n, bodies[i], strlen(bodies[i]));
+        n += (uint32_t)strlen(bodies[i]);
+    }
+    hmac_bytes(out, n, out + n);
+    return (int)n + 32;
+}
+
 static int build_module_package(uint8_t *out, int cap, const char *from_build, const uint8_t *payload, uint32_t plen, int bad_mac)
 {
-    char man[512], hex[65];
-    uint8_t mac[32];
-    int n, man_len;
-    sha256_hex(payload, plen, hex);
-    man_len = snprintf(man, sizeof(man),
-                       "{\"schema_version\":1,\"kind\":\"module\",\"platform\":\"5D4.133\",\"canon_firmware\":\"1.3.3\","
-                       "\"from_build_ids\":[\"%s\"],\"to_build_id\":\"host-sim\",\"module_abi\":\"module-8\","
-                       "\"config_schema_version\":1,\"total_bytes\":\"%u\","
-                       "\"files\":[{\"path\":\"ML/MODULES/LUA.MO\",\"size\":\"%u\",\"sha256\":\"%s\"}],"
-                       "\"signature\":{\"algorithm\":\"HMAC-SHA256\",\"key_id\":\"grant\"}}",
-                       from_build, plen, plen, hex);
-    if (man_len <= 0 || 6 + 4 + man_len + 4 + (int)plen + 32 > cap) return -1;
-    memcpy(out, "MLPK1\n", 6);
-    out[6] = (uint8_t)man_len;
-    out[7] = (uint8_t)(man_len >> 8);
-    out[8] = (uint8_t)(man_len >> 16);
-    out[9] = (uint8_t)(man_len >> 24);
-    memcpy(out + 10, man, (size_t)man_len);
-    n = 10 + man_len;
-    out[n] = (uint8_t)plen;
-    out[n + 1] = (uint8_t)(plen >> 8);
-    out[n + 2] = (uint8_t)(plen >> 16);
-    out[n + 3] = (uint8_t)(plen >> 24);
-    n += 4;
-    memcpy(out + n, payload, plen);
-    n += (int)plen;
-    hmac_bytes(out, (uint32_t)n, mac);
-    if (bad_mac) mac[0] ^= 0xff;
-    memcpy(out + n, mac, 32);
-    return n + 32;
+    const char *path = "ML/MODULES/LUA.MO", *body;
+    char text[8] = {0};
+    int n;
+    memcpy(text, payload, plen);
+    body = text;
+    n = build_package(out, cap, "module", 1, &path, &body, from_build, mcp_boot_id);
+    if (n > 0 && bad_mac) out[n - 32] ^= 0xff;
+    return n;
 }
 
 static int stage_update_bytes(const uint8_t *pkg, uint32_t n)
@@ -2743,7 +2756,7 @@ static void test_update_digest(void)
     const char *empty_man = "{\"kind\":\"module\",\"manifest\":{}}";
     const char *junk_man = "{\"kind\":\"module\",\"manifest\":{\"total_bytes\":\"4abc\"}}";
     const char *p;
-    uint8_t pkg[1024];
+    uint8_t pkg[2048];
     uint8_t oldmod[4] = {'O', 'L', 'D', '!'};
     uint8_t newmod[4] = {'N', 'E', 'W', '!'};
     uint8_t back[4];
@@ -2859,7 +2872,7 @@ static void test_update_digest(void)
     expect(strstr(json, "INSTALLED_PENDING_BOOT") != NULL, "commit installs and waits for restart");
     expect(plat_fs_read("B:/ML/MODULES/LUA.MO", 0, back, 4, &got) == 0 && got == 4 && memcmp(back, newmod, 4) == 0,
            "commit writes the new module bytes");
-    expect(plat_fs_exists("B:/MCPUPD/B0"), "commit keeps a backup of the previous module");
+    expect(plat_fs_exists("B:/ML/MODULES/LUA.BAK"), "commit keeps a backup of the previous module");
     {
         char model[8], serial[16], fw[16], mlver[16], build[48], boot[16];
         plat_identity(model, (int)sizeof(model), serial, (int)sizeof(serial), fw, (int)sizeof(fw),
@@ -2900,7 +2913,7 @@ static void test_update_digest(void)
     }
     /* Later fake-FS tests need these slots back. */
     plat_fs_remove("B:/ML/MODULES/LUA.MO");
-    plat_fs_remove("B:/MCPUPD/B0");
+    plat_fs_remove("B:/ML/MODULES/LUA.BAK");
     plat_fs_remove("B:/MCPUPD/STATE");
     plat_fs_remove("B:/MCPUPD/STATE2");
     plat_fs_remove("B:/MCPUPD");
@@ -2913,9 +2926,9 @@ static void test_update_digest(void)
 static void test_update_journal_recovery(void)
 {
     const char *prepared =
-        "MCPUPD1\nPREPARED\nupd-9\nhost-sim\nmodule\nboot-sim-1\n1\nML/MODULES/LUA.MO|1|B:/MCPUPD/B0|-\n";
+        "MCPUPD1\nPREPARED\nupd-9\nhost-sim\nmodule\nboot-sim-1\n1\nML/MODULES/LUA.MO|1|B:/ML/MODULES/LUA.BAK|-\n";
     const char *bad =
-        "MCPUPD1\nCOMMITTING\nupd-9\nhost-sim\nmodule\nboot-sim-1\n1\nDCIM/EVIL.JPG|0|B:/MCPUPD/B0|-\n";
+        "MCPUPD1\nCOMMITTING\nupd-9\nhost-sim\nmodule\nboot-sim-1\n1\nDCIM/EVIL.JPG|0|B:/ML/MODULES/LUA.BAK|-\n";
     uint8_t oldmod[4] = {'O', 'L', 'D', '!'};
     uint8_t newmod[4] = {'N', 'E', 'W', '!'};
     uint8_t back[4];
@@ -2948,9 +2961,9 @@ static void test_update_journal_recovery(void)
     expect(plat_fs_read("B:/DCIM/EVIL.JPG", 0, back, 4, &got) == 0 && got == 4 && memcmp(back, oldmod, 4) == 0,
            "a rejected journal does not delete an unrelated file");
     expect(plat_fs_write_all("B:/ML/MODULES/LUA.MO", newmod, 4) == 0 &&
-           plat_fs_write_all("B:/MCPUPD/B0", oldmod, 4) == 0, "recovery test plants the new module and its backup");
+           plat_fs_write_all("B:/ML/MODULES/LUA.BAK", oldmod, 4) == 0, "recovery test plants the new module and its backup");
     snprintf(recovery, sizeof(recovery),
-             "MCPUPD1\nRECOVERY_REQUIRED\nupd-9\nhost-sim\nmodule\nboot-sim-1\n1\nML/MODULES/LUA.MO|1|B:/MCPUPD/B0|%s\n",
+             "MCPUPD1\nRECOVERY_REQUIRED\nupd-9\nhost-sim\nmodule\nboot-sim-1\n1\nML/MODULES/LUA.MO|1|B:/ML/MODULES/LUA.BAK|%s\n",
              oldhex);
     expect(plat_fs_write_all("B:/MCPUPD/STATE", (const uint8_t *)recovery, (uint32_t)strlen(recovery)) == 0 &&
            plat_fs_write_all("B:/MCPUPD/STATE2", (const uint8_t *)recovery, (uint32_t)strlen(recovery)) == 0,
@@ -2961,7 +2974,7 @@ static void test_update_journal_recovery(void)
     expect(plat_fs_read("B:/ML/MODULES/LUA.MO", 0, back, 4, &got) == 0 && got == 4 && memcmp(back, oldmod, 4) == 0,
            "a matching backup restores the previous module");
     expect(plat_fs_write_all("B:/ML/MODULES/LUA.MO", newmod, 4) == 0 &&
-           plat_fs_write_all("B:/MCPUPD/B0", newmod, 2) == 0, "a short backup is planted");
+           plat_fs_write_all("B:/ML/MODULES/LUA.BAK", newmod, 2) == 0, "a short backup is planted");
     expect(plat_fs_write_all("B:/MCPUPD/STATE", (const uint8_t *)recovery, (uint32_t)strlen(recovery)) == 0 &&
            plat_fs_write_all("B:/MCPUPD/STATE2", (const uint8_t *)recovery, (uint32_t)strlen(recovery)) == 0,
            "recovery journal is stored again");
@@ -2972,7 +2985,7 @@ static void test_update_journal_recovery(void)
            "a bad backup does not replace the live module");
     {
         const char *empty_prepared =
-            "MCPUPD1\nPREPARED\nupd-9\nhost-sim\nmodule\nboot-sim-1\n1\nML/MODULES/LUA.MO|1|B:/MCPUPD/B0|\n";
+            "MCPUPD1\nPREPARED\nupd-9\nhost-sim\nmodule\nboot-sim-1\n1\nML/MODULES/LUA.MO|1|B:/ML/MODULES/LUA.BAK|\n";
         char partial[256];
         expect(plat_fs_write_all("B:/ML/MODULES/LUA.MO", oldmod, 4) == 0, "empty-hash test restores the old module");
         expect(plat_fs_write_all("B:/MCPUPD/STATE", (const uint8_t *)empty_prepared, (uint32_t)strlen(empty_prepared)) == 0 &&
@@ -2983,11 +2996,11 @@ static void test_update_journal_recovery(void)
         expect(strcmp(mcp_update_state, "ROLLED_BACK") == 0, "an empty pre-image hash still loads a prepared journal");
         expect(plat_fs_write_all("B:/ML/MODULES/LUA.MO", newmod, 4) == 0 &&
                plat_fs_write_all("B:/ML/MODULES/RAW.MO", oldmod, 4) == 0 &&
-               plat_fs_write_all("B:/MCPUPD/B0", oldmod, 4) == 0,
+               plat_fs_write_all("B:/ML/MODULES/LUA.BAK", oldmod, 4) == 0,
                "partial commit plants the replaced module and the untouched module");
         snprintf(partial, sizeof(partial),
                  "MCPUPD1\nCOMMITTING\nupd-9\nhost-sim\nmodule\nboot-sim-1\n2\n"
-                 "ML/MODULES/LUA.MO|1|B:/MCPUPD/B0|%s\n"
+                 "ML/MODULES/LUA.MO|1|B:/ML/MODULES/LUA.BAK|%s\n"
                  "ML/MODULES/RAW.MO|1|B:/MCPUPD/B1|\n",
                  oldhex);
         expect(plat_fs_write_all("B:/MCPUPD/STATE", (const uint8_t *)partial, (uint32_t)strlen(partial)) == 0 &&
@@ -3002,7 +3015,7 @@ static void test_update_journal_recovery(void)
                "a file with no pre-image hash yet is left in place");
         plat_fs_remove("B:/ML/MODULES/RAW.MO");
         expect(plat_fs_write_all("B:/ML/MODULES/LUA.MO", oldmod, 4) == 0, "missing-backup test keeps the original module");
-        if (plat_fs_exists("B:/MCPUPD/B0")) plat_fs_remove("B:/MCPUPD/B0");
+        if (plat_fs_exists("B:/ML/MODULES/LUA.BAK")) plat_fs_remove("B:/ML/MODULES/LUA.BAK");
         expect(plat_fs_write_all("B:/MCPUPD/STATE", (const uint8_t *)recovery, (uint32_t)strlen(recovery)) == 0 &&
                plat_fs_write_all("B:/MCPUPD/STATE2", (const uint8_t *)recovery, (uint32_t)strlen(recovery)) == 0,
                "recovery journal is stored without a backup");
@@ -3013,9 +3026,9 @@ static void test_update_journal_recovery(void)
                "a missing backup does not disturb a live file that already matches");
         {
             const char *legacy =
-                "MCPUPD1\nCOMMITTING\nupd-9\nhost-sim\nmodule\n1\nML/MODULES/LUA.MO|1|B:/MCPUPD/B0\n";
+                "MCPUPD1\nCOMMITTING\nupd-9\nhost-sim\nmodule\n1\nML/MODULES/LUA.MO|1|B:/ML/MODULES/LUA.BAK\n";
             expect(plat_fs_write_all("B:/ML/MODULES/LUA.MO", newmod, 4) == 0 &&
-                   plat_fs_write_all("B:/MCPUPD/B0", oldmod, 4) == 0,
+                   plat_fs_write_all("B:/ML/MODULES/LUA.BAK", oldmod, 4) == 0,
                    "legacy journal test plants a replaced module and its backup");
             expect(plat_fs_write_all("B:/MCPUPD/STATE", (const uint8_t *)legacy, (uint32_t)strlen(legacy)) == 0 &&
                    plat_fs_write_all("B:/MCPUPD/STATE2", (const uint8_t *)legacy, (uint32_t)strlen(legacy)) == 0,
@@ -3033,9 +3046,9 @@ static void test_update_journal_recovery(void)
         }
         {
             const char *missing =
-                "MCPUPD1\nCOMMITTING\nupd-9\nhost-sim\nmodule\nboot-sim-1\n1\nML/MODULES/LUA.MO|1|B:/MCPUPD/B0|-\n";
+                "MCPUPD1\nCOMMITTING\nupd-9\nhost-sim\nmodule\nboot-sim-1\n1\nML/MODULES/LUA.MO|1|B:/ML/MODULES/LUA.BAK|-\n";
             expect(plat_fs_write_all("B:/ML/MODULES/LUA.MO", newmod, 4) == 0 &&
-                   plat_fs_write_all("B:/MCPUPD/B0", oldmod, 4) == 0,
+                   plat_fs_write_all("B:/ML/MODULES/LUA.BAK", oldmod, 4) == 0,
                    "missing-hash test plants a replaced module and its backup");
             expect(plat_fs_write_all("B:/MCPUPD/STATE", (const uint8_t *)missing, (uint32_t)strlen(missing)) == 0 &&
                    plat_fs_write_all("B:/MCPUPD/STATE2", (const uint8_t *)missing, (uint32_t)strlen(missing)) == 0,
@@ -3073,7 +3086,7 @@ static void test_update_journal_recovery(void)
         }
     }
     plat_fs_remove("B:/ML/MODULES/LUA.MO");
-    plat_fs_remove("B:/MCPUPD/B0");
+    plat_fs_remove("B:/ML/MODULES/LUA.BAK");
     plat_fs_remove("B:/DCIM/EVIL.JPG");
     plat_fs_remove("B:/MCPUPD/STATE");
     plat_fs_remove("B:/MCPUPD/STATE2");
@@ -3082,6 +3095,197 @@ static void test_update_journal_recovery(void)
     plat_fs_remove("B:/ML");
     mcp_update_used = 0;
     mcp_update_state[0] = 0;
+}
+
+/* Stages pkg, verifies it and keeps the reply in json. 1 = verified. */
+static int stage_and_verify(const char *kind, const uint8_t *pkg, int n, char id[80], char digest[65], char *json, int cap)
+{
+    static int op;
+    char args[128], grant[128], req[768], name[16];
+    int tick;
+    for (tick = 0; tick < 1001; tick++) plat_now_ms();
+    nonce_reset();
+    plat_set_profile(4);
+    snprintf(args, sizeof(args), "{\"kind\":\"%s\",\"manifest\":{\"total_bytes\":\"%d\"}}", kind, n);
+    snprintf(name, sizeof(name), "sp%d", ++op);
+    make_grant(name, "ml_update_begin", args, grant);
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":920,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_begin\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"%s\",\"grant\":\"%s\"}}}", args, name, grant);
+    rpc(req, json, cap);
+    copy_json_str(json, "\"update_id\":\"", id, 80);
+    digest[0] = 0;
+    if (!id[0] || stage_update_bytes(pkg, (uint32_t)n) < 0) return 0;
+    snprintf(args, sizeof(args), "{\"update_id\":\"%s\"}", id);
+    snprintf(name, sizeof(name), "sp%d", ++op);
+    make_grant(name, "ml_update_verify", args, grant);
+    snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":921,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_update_verify\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"%s\",\"grant\":\"%s\"}}}", args, name, grant);
+    rpc(req, json, cap);
+    copy_json_str(json, "\"plan_digest\":\"", digest, 65);
+    return digest[0] != 0;
+}
+
+static int card_is(const char *path, const char *body)
+{
+    uint8_t back[32];
+    uint32_t got = 0;
+    return plat_fs_read(path, 0, back, sizeof(back), &got) == 0 && got == strlen(body) && !memcmp(back, body, got);
+}
+
+static void test_signed_packages(void)
+{
+    extern int fake_rawusb, fake_probe_loads;
+    static const char *const core[] = {"ML/MODULES/5D4_133.SYM", "AUTOEXEC.BIN"};
+    static const char *const core_new[] = {"new symbols", "new core"};
+    static const char *const swapped[] = {"AUTOEXEC.BIN", "ML/MODULES/5D4_133.SYM"};
+    static const char *const mods[] = {"ML/MODULES/LUA.MO", "ML/MODULES/RAW.MO"};
+    static const char *const mods_new[] = {"new lua", "new raw"};
+    static const char *const probe[] = {"ML/MODULES/RAWPROBE.MO"};
+    static const char *const probe_body[] = {"probe"};
+    static const char *const made[] = {"B:/ML/MODULES/LUA.MO", "B:/ML/MODULES/LUA.BAK", "B:/ML/MODULES/RAW.MO",
+        "B:/ML/MODULES/RAW.BAK", "B:/ML/MODULES/5D4_133.SYM", "B:/ML/MODULES/5D4_133.BAK", "B:/AUTOEXEC.BIN",
+        "B:/AUTOEXEC.BAK", "B:/MCPUPD/STATE", "B:/MCPUPD/STATE2", "B:/MCPUPD", "B:/ML/MODULES", "B:/ML"};
+    uint8_t pkg[2048];
+    char json[4096], req[768], grant[128], args[256], id[80], digest[65];
+    int n, i, len;
+    unsigned u;
+#define FINISH(tool, op) do { snprintf(args, sizeof(args), "{\"update_id\":\"%s\",\"plan_digest\":\"%s\"}", id, digest); GRANTED(tool, args, op); } while (0)
+#define ROLLBACK(op) do { snprintf(args, sizeof(args), "{\"update_id\":\"%s\",\"dry_run\":false}", id); GRANTED("ml_update_rollback", args, op); } while (0)
+#define STAGE(kind) stage_and_verify(kind, pkg, n, id, digest, json, sizeof(json))
+    plat_set_writes_unlocked(1);
+    plat_lv_disable();
+    plat_fs_mkdir("B:/ML");
+    plat_fs_mkdir("B:/ML/MODULES");
+    plat_fs_write_all("B:/ML/MODULES/LUA.MO", (const uint8_t *)"old lua", 7);
+    plat_fs_write_all("B:/ML/MODULES/RAW.MO", (const uint8_t *)"old raw", 7);
+    plat_fs_write_all("B:/ML/MODULES/5D4_133.SYM", (const uint8_t *)"old symbols", 11);
+    plat_fs_write_all("B:/AUTOEXEC.BIN", (const uint8_t *)"old core", 8);
+
+    /* Unsigned, wrongly signed, altered, wrong build, wrong start. */
+    n = build_package(pkg, sizeof(pkg), "module", 2, mods, mods_new, "host-sim", mcp_boot_id);
+    len = n;
+    n = len - 32;
+    expect(!STAGE("module") && strstr(json, "\"isError\":true"), "a package without a signature is rejected");
+    n = len;
+    memset(pkg + n - 32, 0, 32);
+    expect(!STAGE("module") && strstr(json, "signature mismatch"), "an empty signature is rejected");
+    {
+        uint8_t other[32];
+        memset(other, 0x5a, sizeof(other));
+        hmac_sha256(other, 32, pkg, (uint32_t)n - 32, pkg + n - 32);
+        expect(!STAGE("module") && strstr(json, "signature mismatch"), "a package signed with another key is rejected");
+    }
+    hmac_bytes(pkg, (uint32_t)n - 32, pkg + n - 32);
+    pkg[n - 33] ^= 1;
+    expect(!STAGE("module") && strstr(json, "signature mismatch"), "an altered file is rejected");
+    pkg[n - 33] ^= 1;
+    pkg[20] ^= 1;
+    expect(!STAGE("module") && strstr(json, "signature mismatch"), "an altered manifest is rejected");
+    n = build_package(pkg, sizeof(pkg), "module", 2, mods, mods_new, "other-build", mcp_boot_id);
+    expect(!STAGE("module") && strstr(json, "running build"), "a package for another build is rejected");
+    n = build_package(pkg, sizeof(pkg), "module", 2, mods, mods_new, "host-sim", "boot-earlier");
+    expect(!STAGE("module") && strstr(json, "another camera start"), "a package from before a restart is rejected");
+    n = build_package(pkg, sizeof(pkg), "core", 1, core + 1, core_new + 1, "host-sim", mcp_boot_id);
+    expect(!STAGE("core") && strstr(json, "5D4_133.SYM"), "a core without its symbols is rejected");
+    n = build_package(pkg, sizeof(pkg), "core", 2, swapped, core_new, "host-sim", mcp_boot_id);
+    expect(!STAGE("core") && strstr(json, "5D4_133.SYM"), "a core before its symbols is rejected");
+    n = build_package(pkg, sizeof(pkg), "module", 1, core, core_new, "host-sim", mcp_boot_id);
+    expect(!STAGE("module") && strstr(json, "not an allowed"), "symbols without a core are rejected");
+
+    /* rawusb missing or busy. */
+    n = build_package(pkg, sizeof(pkg), "module", 2, mods, mods_new, "host-sim", mcp_boot_id);
+    fake_rawusb = 0;
+    expect(!STAGE("module") && strstr(json, "rawusb.mo is not loaded"), "verify needs rawusb");
+    fake_rawusb = 1;
+    expect(STAGE("module"), "the package verifies with rawusb");
+    fake_rawusb = 0;
+    FINISH("ml_update_commit", "sq1");
+    expect(strstr(json, "rawusb.mo is not loaded") != NULL, "commit needs rawusb");
+    fake_rawusb = 2;
+    FINISH("ml_update_commit", "sq2");
+    expect(strstr(json, "previous files are on the card") && card_is("B:/ML/MODULES/LUA.MO", "old lua"), "a busy rawusb changes nothing");
+    fake_rawusb = 1;
+
+    /* The file on the card is swapped between verify and commit. */
+    n = build_package(pkg, sizeof(pkg), "module", 2, mods, mods_new, "host-sim", mcp_boot_id);
+    expect(STAGE("module"), "package verifies");
+    n = build_package(pkg, sizeof(pkg), "module", 2, mods, core_new, "host-sim", mcp_boot_id);
+    stage_update_bytes(pkg, (uint32_t)n);
+    FINISH("ml_update_commit", "sq3");
+    expect(strstr(json, "changed after it was verified") && card_is("B:/ML/MODULES/LUA.MO", "old lua"), "commit checks the bytes again");
+
+    /* Two modules in one package, then the same package again. */
+    n = build_package(pkg, sizeof(pkg), "module", 2, mods, mods_new, "host-sim", mcp_boot_id);
+    expect(STAGE("module"), "module package verifies");
+    FINISH("ml_probe_load", "sq4");
+    expect(strstr(json, "use ml_probe_load for a probe") != NULL, "an install cannot be loaded as a probe");
+    FINISH("ml_update_commit", "sq5");
+    expect(strstr(json, "INSTALLED_PENDING_BOOT") && card_is("B:/ML/MODULES/LUA.MO", "new lua") &&
+           card_is("B:/ML/MODULES/RAW.MO", "new raw") && card_is("B:/ML/MODULES/LUA.BAK", "old lua"), "both modules are installed");
+    ROLLBACK("sq6");
+    expect(card_is("B:/ML/MODULES/LUA.MO", "old lua") && card_is("B:/ML/MODULES/RAW.MO", "old raw"), "both modules roll back");
+    expect(!STAGE("module") && strstr(json, "already used"), "a replayed package is rejected");
+
+    /* Core and symbols move together. */
+    n = build_package(pkg, sizeof(pkg), "core", 2, core, core_new, "host-sim", mcp_boot_id);
+    expect(STAGE("core"), "core package verifies");
+    fake_rawusb = 3;
+    FINISH("ml_update_commit", "sq7");
+    expect(strstr(json, "previous files are on the card") && card_is("B:/AUTOEXEC.BIN", "old core") &&
+           card_is("B:/ML/MODULES/5D4_133.SYM", "old symbols"), "half a core update puts the old pair back");
+    fake_rawusb = 1;
+    n = build_package(pkg, sizeof(pkg), "core", 2, core, core_new, "host-sim", mcp_boot_id);
+    expect(STAGE("core"), "a new core package verifies");
+    FINISH("ml_update_commit", "sq8");
+    expect(strstr(json, "INSTALLED_PENDING_BOOT") && card_is("B:/AUTOEXEC.BIN", "new core") &&
+           card_is("B:/ML/MODULES/5D4_133.SYM", "new symbols") && card_is("B:/AUTOEXEC.BAK", "old core"), "the pair is installed");
+    ROLLBACK("sq9");
+    expect(card_is("B:/AUTOEXEC.BIN", "old core") && card_is("B:/ML/MODULES/5D4_133.SYM", "old symbols"), "the pair rolls back");
+
+    /* A mixed card is named file by file. */
+    n = build_package(pkg, sizeof(pkg), "core", 2, core, core_new, "host-sim", mcp_boot_id);
+    expect(STAGE("core"), "core package verifies again");
+    FINISH("ml_update_commit", "sr1");
+    plat_fs_remove("B:/AUTOEXEC.BAK");
+    ROLLBACK("sr2");
+    expect(strstr(json, "RECOVERY_REQUIRED") != NULL, "a missing backup needs recovery");
+    CALL("ml_update_status", "{\"update_id\":\"\"}", "");
+    snprintf(args, sizeof(args), "{\"update_id\":\"%s\"}", id);
+    CALL("ml_update_status", args, "");
+    expect(strstr(json, "5D4_133.SYM\",\"on_card\":\"previous\"") && strstr(json, "AUTOEXEC.BIN\",\"on_card\":\"new\""),
+           "status says what is on the card");
+    mcp_update_used = 0;
+    mcp_update_state[0] = 0;
+    plat_fs_remove("B:/MCPUPD/STATE");
+    plat_fs_remove("B:/MCPUPD/STATE2");
+
+    /* Test code. */
+    n = build_package(pkg, sizeof(pkg), "probe", 1, mods, mods_new, "host-sim", mcp_boot_id);
+    expect(!STAGE("probe") && strstr(json, "only RAWPROBE.MO"), "a probe package holds only the probe");
+    n = build_package(pkg, sizeof(pkg), "probe", 1, probe, probe_body, "host-sim", mcp_boot_id);
+    expect(STAGE("probe"), "probe package verifies");
+    FINISH("ml_update_commit", "ss1");
+    expect(strstr(json, "use ml_probe_load for a probe") && !plat_fs_exists("B:/ML/MODULES/RAWPROBE.MO"), "a probe is not installed");
+    plat_set_profile(3);
+    FINISH("ml_probe_load", "ss2");
+    expect(strstr(json, "\"isError\":true") && fake_probe_loads == 0, "a probe needs the highest profile");
+    plat_set_profile(4);
+    snprintf(args, sizeof(args), "{\"update_id\":\"%s\",\"plan_digest\":\"%s\"}", id, digest);
+    CALL("ml_probe_load", args, ",\"_mcp\":{\"op_id\":\"ss3\"}");
+    expect(strstr(json, "\"isError\":true") && fake_probe_loads == 0, "a probe needs an operator grant");
+    FINISH("ml_probe_load", "ss4");
+    expect(strstr(json, "\"loaded\":true") && fake_probe_loads == 1, "the probe is loaded");
+    expect(!STAGE("probe") && strstr(json, "already used"), "a replayed probe is rejected");
+    n = build_package(pkg, sizeof(pkg), "probe", 1, probe, probe_body, "host-sim", mcp_boot_id);
+    expect(STAGE("probe"), "a second probe verifies");
+    fake_rawusb = 4;
+    FINISH("ml_probe_load", "ss5");
+    expect(strstr(json, "still holds a buffer or hook") && fake_probe_loads == 1, "a probe in use is kept");
+    fake_rawusb = 1;
+    for (i = 0, u = 0; u < sizeof(made) / sizeof(made[0]); u++) {
+        plat_fs_remove(made[u]);
+        i += plat_fs_exists(made[u]);
+    }
+    expect(i == 0, "package test cleans up");
+    mcp_update_used = 0;
 }
 
 static void test_wire_submit_fetch(void)
@@ -4486,6 +4690,7 @@ int main(void)
     test_sensor_watch();
     test_update_digest();
     test_update_journal_recovery();
+    test_signed_packages();
     test_batch_rollback();
     test_ml_batch_rollback();
     test_no_space();

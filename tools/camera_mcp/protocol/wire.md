@@ -109,4 +109,4 @@ payload bytes
 32-byte HMAC-SHA256
 ```
 
-The HMAC covers every preceding byte and uses the enrolled grant key. `ml_update_begin` `manifest.total_bytes` is the container size. The package manifest `total_bytes` is the payload size. Allowed install paths are `AUTOEXEC.BIN` and `ML/MODULES/*.MO`. Ed25519 signatures are not verified on the camera. Hardware install stays unrun until a sacrificial-media H12 pass.
+The HMAC covers every preceding byte and uses the enrolled grant key. `ml_update_begin` `manifest.total_bytes` is the container size. The package manifest `total_bytes` is the payload size. The manifest also carries `boot_id` of the running camera start and `created_ms` (13 digits), which must be newer than the last package used. Kinds: `module` holds `ML/MODULES/*.MO`; `core` holds `ML/MODULES/5D4_133.SYM` then `AUTOEXEC.BIN`; `bundle` is a core with modules between the two; `probe` holds only `ML/MODULES/RAWPROBE.MO`. Ed25519 signatures are not verified on the camera. Hardware install stays unrun until a sacrificial-media H12 pass.

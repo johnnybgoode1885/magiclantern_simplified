@@ -292,6 +292,12 @@ int plat_task_max(void);
 void plat_fault_counts(int *canon, int *ml);
 /* Drive letter of the card that holds ML. */
 char mcp_ml_drive(void);
+/* The card ML started from, 0 when unknown. */
+char plat_ml_drive(void);
+/* rawusb.mo writes the card and loads probes. apply returns 1 when it is done. */
+int plat_rawusb_ready(void);
+uint32_t plat_rawusb_crc(const uint8_t *data, uint32_t len);
+int plat_rawusb_apply(const uint8_t *data, uint32_t len, uint32_t page);
 int plat_task_at(int id, char *name, int ncap, uint32_t *pri, uint32_t *state, uint32_t *wait_id);
 void mcp_media_bump(void);
 void plat_identity(char *model, int mcap, char *serial, int scap, char *fw, int fcap,
