@@ -737,6 +737,23 @@ FILE* FIO_CreateFileOrAppend(const char* name)
     return f;
 }
 
+/* File size without the 32-bit limit where the camera has a 64-bit call.
+ * Elsewhere, *mask tells which bits of the size are known. */
+static int copy_file_size(const char * filename, uint64_t * size, uint64_t * mask)
+{
+#ifdef CONFIG_5D4
+    *mask = ~0ull;
+    return FIO_GetFileSize64(filename, size);
+#else
+    uint32_t size32 = 0;
+    int err = FIO_GetFileSize(filename, &size32);
+    *size = size32;
+    *mask = 0xFFFFFFFF;
+    return err;
+#endif
+}
+
+/* An existing destination is replaced; callers that need to keep it must check first. */
 int FIO_CopyFile(const char * src, const char * dst)
 {
     if (src == NULL)
@@ -747,38 +764,56 @@ int FIO_CopyFile(const char * src, const char * dst)
     {
         return -1;
     }
+
+    /* creating the destination would delete the source */
+    char full_src[FIO_MAX_PATH_LENGTH];
+    char full_dst[FIO_MAX_PATH_LENGTH];
+    fixup_filename(full_src, src, sizeof(full_src));
+    fixup_filename(full_dst, dst, sizeof(full_dst));
+    if (strcasecmp(full_src, full_dst) == 0) return -1;
+
+    uint64_t src_size = 0;
+    uint64_t dst_size = 0;
+    uint64_t mask = 0;
+    if (copy_file_size(src, &src_size, &mask)) return -1;
+
+    /* get everything that can fail before touching the destination */
+    const int bufsize = src_size && src_size < 128*1024 ? (int) src_size : 128*1024;
+    void* buf = fio_malloc(bufsize);
+    if (!buf) return -1;
+
     FILE* f = FIO_OpenFile(src, O_RDONLY | O_SYNC);
-    if (!f) return -1;
+    if (!f) { fio_free(buf); return -1; }
 
     FILE* g = FIO_CreateFile(dst);
-    if (!g) { FIO_CloseFile(f); return -1; }
-
-    const int bufsize = MIN(FIO_GetFileSize_direct(src), 128*1024);
-    void* buf = fio_malloc(bufsize);
-    if (!buf)
-    {
-        FIO_CloseFile(f);
-        FIO_CloseFile(g);
-        return -1;
-    }
+    if (!g) { FIO_CloseFile(f); fio_free(buf); return -1; }
 
     int err = 0;
     int r = 0;
+    uint64_t copied = 0;
     while ((r = FIO_ReadFile(f, buf, bufsize)))
     {
-        int w = FIO_WriteFile(g, buf, r);
-        if (w != r)
+        /* read errors are negative */
+        if (r < 0 || r > bufsize || FIO_WriteFile(g, buf, r) != r)
         {
             /* copy failed; abort and delete the incomplete file */
             err = 1;
             break;
         }
+        copied += r;
     }
 
     FIO_CloseFile(f);
     FIO_CloseFile(g);
     fio_free(buf);
-    
+
+    /* a card error may also look like an early end of file */
+    if ((copied & mask) != src_size ||
+        copy_file_size(dst, &dst_size, &mask) || dst_size != src_size)
+    {
+        err = 1;
+    }
+
     if (err)
     {
         FIO_RemoveFile(dst);
