@@ -1,2 +1,3 @@
 pyusb==1.2.1
 PySide6-Essentials>=6.6
+numpy>=1.24

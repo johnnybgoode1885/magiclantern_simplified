@@ -1,431 +1,518 @@
-"""Qt operator console: MCP tools + rawusb preview/control."""
-from __future__ import annotations
+"""Tethered 5D4 console. Qt owns widgets, the worker owns the session."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import shutil
+import time
 
-import traceback
-from typing import Any
-
-from PySide6.QtCore import Qt, QTimer, QThread, Signal, Slot
-from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import (
-    QMainWindow,
-    QWidget,
-    QHBoxLayout,
-    QVBoxLayout,
-    QLabel,
-    QPushButton,
-    QComboBox,
-    QTextEdit,
-    QFrame,
-    QGridLayout,
-    QSizePolicy,
-    QMessageBox,
-    QSplitter,
-)
-
-from .preview import jpeg_or_placeholder, uyvy_to_qimage
-from .session import CameraSession
-from .rawusb_session import RawUsbSession
+from PySide6.QtCore import QProcess, QSettings, QTimer, Qt, QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QLineEdit, QTabWidget, QPlainTextEdit, QFileDialog, QMessageBox, QSizePolicy)
+from .panels import Panels
+from .preview import mcp_image, uyvy_to_qimage
+from .rawusb_session import RawUsbSession, SharedPTP, stream
+from .recorder import Take
+from .settings import Controller
+from .widgets import STYLE, button, combo, label, make_monitor, row
 
 
-class Worker(QThread):
-    done = Signal(object)
-    failed = Signal(str)
-
-    def __init__(self, fn, parent=None):
-        super().__init__(parent)
-        self._fn = fn
-
-    def run(self):
-        try:
-            self.done.emit(self._fn())
-        except Exception as exc:
-            self.failed.emit(f"{exc}\n{traceback.format_exc(limit=4)}")
-
-
-class MainWindow(QMainWindow):
-    def __init__(
-        self,
-        backend: str = "fake",
-        profile: str = "read-only",
-        device: str | None = None,
-        path: str | None = None,
-    ):
+class MainWindow(QMainWindow, Panels):
+    def __init__(self, backend="rawusb", profile="read-only", device=None, path=None, software=False):
         super().__init__()
-        self.setWindowTitle("5D4 Console")
-        self.resize(1280, 800)
-        self._backend = backend
-        self._profile = profile
-        self._device = device
-        self._usb_path = path
-        self._mcp: CameraSession | None = None
-        self._raw: RawUsbSession | None = None
-        self._path = "rawusb" if backend == "rawusb" else "mcp"
-        self._busy = False
-        self._preview_timer = QTimer(self)
-        self._preview_timer.setInterval(80)
-        self._preview_timer.timeout.connect(self._tick_preview)
-        self._build()
-        self._apply_style()
-
-    def _build(self) -> None:
+        self.device, self.path = device, path
+        self.io = ThreadPoolExecutor(max_workers=1, thread_name_prefix="camera")
+        self.job = self.preview_job = self.session = self.take = self.card_id = None
+        self.started = self.next_frame = self.next_disk = 0
+        self.fast_session = None
+        self.live = False
+        self.prefs = QSettings("MagicLantern", "5D4 Console")
+        self.setWindowTitle("5D IV   /   Camera console")
+        self.resize(1280, 810)
+        self.setStyleSheet(STYLE)
         root = QWidget()
         self.setCentralWidget(root)
-        layout = QHBoxLayout(root)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
+        layout = QVBoxLayout(root)
+        layout.setContentsMargins(22, 16, 22, 14)
+        layout.setSpacing(14)
+        self.backend = combo({"rawusb": "rawusb", "MCP USB": "usb", "Simulator": "fake"})
+        self.backend.setFixedWidth(136)
+        self.backend.setCurrentIndex(self.backend.findData(backend))
+        self.profile = combo(["read-only","control","destructive","maintenance","debug-ram"])
+        self.profile.setFixedWidth(138)
+        self.profile.setCurrentText(profile)
+        self.connection = button("Connect", self.connect_camera, "primary")
+        self.connection.setMinimumWidth(max(128, self.connection.fontMetrics().horizontalAdvance("Disconnect") + 42))
+        self.badge = label("OFFLINE", "badge")
+        self.badge.setFixedWidth(118)
+        self.badge.setAlignment(Qt.AlignCenter)
+        self.refresh = button("Refresh", self.refresh_camera)
+        layout.addLayout(row(label("5D IV", "brand"), label(" /   CAMERA CONSOLE", "muted"),
+                             None, self.badge, self.backend, self.profile, self.connection, self.refresh))
+        body = QHBoxLayout()
+        body.setSpacing(20)
+        layout.addLayout(body, 1)
+        left = QVBoxLayout()
+        left.setSpacing(11)
+        body.addLayout(left, 1)
+        self.tabs = QTabWidget()
+        self.tabs.setFixedWidth(368)
+        body.addWidget(self.tabs)
+        self.monitor, renderer = make_monitor(software)
+        self.fast = button("Fast USB", lambda: None)
+        self.fast.setToolTip("Preview via rawusb Webcam instead of the 2 fps MCP stream")
+        self.fast.setCheckable(True)
+        self.preview = button("Preview", self.toggle_preview)
+        grid = button("Grid", self.toggle_grid)
+        grid.setCheckable(True)
+        self.source = label("STANDBY", "section")
+        self.resolution = label(renderer, "muted")
+        self.photo = button("Take photo", lambda: self.call("photo_capture", destination="card", autofocus=False))
+        left.addLayout(row(self.source, self.resolution, None, grid, self.fast, self.preview, self.photo))
+        left.addWidget(self.monitor, 1)
+        self.info = label("No camera data", "muted", True)
+        left.addWidget(self.info)
+        self.routes = combo([])
+        self.routes.setFixedWidth(252)
+        self.routes.setAccessibleName("Recording destination")
+        self.clock = label("00:00:00", "time")
+        self.rec = button("Arm mirror", self.record, "record")
+        self.rec.setMinimumWidth(146)
+        left.addLayout(row(self.routes, None, self.clock, self.rec))
+        self.guide = label("", "muted", True)
+        left.addWidget(self.guide)
+        self.folder = QLineEdit(self.prefs.value("folder", str(Path.home())))
+        self.folder.setAccessibleName("PC output folder")
+        self.free = label("", "muted")
+        self.browse = button("Browse…", self.choose_folder)
+        self.reveal = button("Folder", self.reveal_folder)
+        left.addLayout(row(self.folder, self.browse, self.reveal, self.free))
+        self.stats_label = label("No take yet", "muted", True)
+        self.stats_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.convert = button("RAW to MLV…", self.convert_raw)
+        self.open_app = button("MLV App…", self.open_mlv)
+        left.addLayout(row(self.stats_label, self.convert, self.open_app))
+        self.status = label("Choose a connection above.", "", True)
+        self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.status.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.history = QPlainTextEdit()
+        self.history.setReadOnly(True)
+        self.history.setMaximumBlockCount(1500)
+        self.history.setMaximumHeight(158)
+        self.history.hide()
+        self.log_toggle = button("Activity", self.toggle_log)
+        layout.addLayout(row(self.status, self.log_toggle))
+        layout.addWidget(self.history)
+        self.backend.currentIndexChanged.connect(self.rebuild)
+        self.routes.currentIndexChanged.connect(self.configure)
+        self.profile.currentIndexChanged.connect(self.configure)
+        self.folder.textChanged.connect(self.disk)
+        self.rebuild()
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.tick)
+        self.timer.start(25)
+        self.disk()
 
-        # Hero preview plane
-        self.preview = QLabel()
-        self.preview.setObjectName("preview")
-        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview.setMinimumSize(720, 480)
-        self.preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.preview.setPixmap(QPixmap.fromImage(jpeg_or_placeholder(b"", label="5D Mark IV")))
-
-        # Side rail
-        rail = QFrame()
-        rail.setObjectName("rail")
-        rail.setFixedWidth(340)
-        rail_l = QVBoxLayout(rail)
-        rail_l.setContentsMargins(20, 24, 20, 24)
-        rail_l.setSpacing(12)
-
-        brand = QLabel("5D4")
-        brand.setObjectName("brand")
-        subtitle = QLabel("Local console")
-        subtitle.setObjectName("subtitle")
-        rail_l.addWidget(brand)
-        rail_l.addWidget(subtitle)
-
-        self.path_box = QComboBox()
-        self.path_box.addItem("RawUSB (direct)", "rawusb")
-        self.path_box.addItem("MCP fake", "mcp-fake")
-        self.path_box.addItem("MCP USB", "mcp-usb")
-        if self._backend == "fake":
-            self.path_box.setCurrentIndex(1)
-        elif self._backend == "usb":
-            self.path_box.setCurrentIndex(2)
+    def configure(self):
+        raw = self.backend.currentData() == "rawusb"
+        route = self.routes.currentData()
+        online = bool(self.session)
+        idle = not self.job and not self.card_id
+        writable = raw or self.profile.currentText() != "read-only"
+        self.backend.setEnabled(not online and idle)
+        self.profile.setEnabled(not online and idle)
+        self.connection.setEnabled(idle)
+        self.connection.setText("Disconnect" if online else "Connect")
+        self.tabs.setEnabled(online and idle)
+        self.refresh.setEnabled(online and idle)
+        self.fast.setVisible(self.backend.currentData() == "usb" and writable)
+        self.fast.setEnabled(idle and not self.live)
+        self.preview.setEnabled(online and idle)
+        self.photo.setVisible(not raw)
+        self.photo.setEnabled(online and idle and writable)
+        self.routes.setEnabled(idle)
+        self.convert.setEnabled(idle)
+        self.open_app.setEnabled(idle)
+        for w in (self.folder, self.browse):
+            w.setEnabled(idle and route in ("usb_only","mirror","direct"))
+        if raw and hasattr(self, "limit"):
+            self.limit.setEnabled(route == "direct")
+        if route == "usb_only":
+            msg = "2232 × 1261  ·  14-bit lossless  ·  25p  ·  48 kHz mono  ·  PC only"
+            msg += ("  ·  SIMULATED" if self.backend.currentData()=="fake" else
+                    "  ·  Use 1080p25 Live View, ML RAW 14-bit lossless, pre-record off.")
+        elif route == "mirror":
+            msg = "Extended RAW  ·  up to 2232 × 1261  ·  LJ92 + optional PCM  ·  1080p25"
+            msg += ("  ·  Start and stop on body after arming." if raw else
+                    "  ·  Enable ML RAW on Canon’s card, lossless, pre-record off. Experimental MCP start/stop.")
+            if self.backend.currentData()=="fake":
+                msg = "2232 × 1261  ·  LJ92 + PCM  ·  SIMULATED  ·  Gray test frame, 25 frames max"
+        elif route == "direct":
+            msg = "1824 × 774  ·  16-bit Bayer words  ·  25 fps target  ·  4.24 GB/min  ·  Silent"
+            if not raw:
+                msg += "  ·  SIMULATED · 25 frames max" if self.backend.currentData()=="fake" else "  ·  Disarm lossless first."
         else:
-            self.path_box.setCurrentIndex(0)
-        rail_l.addWidget(self._field("Connector", self.path_box))
+            msg = ("Canon MOV on card · Also records ML RAW when single-card 4K or 16-bit + Canon is enabled."
+                   if route == "canon" else "Card recording · 1080p25 ML RAW or two-card 2304 × 1296. Select settings in Video.")
+        if not writable:
+            msg = "Read-only · Disconnect and choose control for shooting. " + msg
+        self.guide.setText(msg)
+        active = bool(self.take or self.card_id)
+        self.rec.setEnabled((online and idle and writable) or
+                            bool(self.take and not self.take.stop.is_set()) or bool(self.card_id and not self.job))
+        if self.take and self.take.stop.is_set():
+            title = "Finishing…"
+        elif active:
+            title = "Cancel mirror" if route == "mirror" and raw else "■   Stop"
+        else:
+            title = "●   Arm mirror" if route == "mirror" and raw else "●   Record"
+        self.rec.setText(title)
 
-        self.status = QLabel("Disconnected")
-        self.status.setObjectName("status")
-        self.status.setWordWrap(True)
-        rail_l.addWidget(self.status)
+    def log(self, text, error=False):
+        text = str(text)
+        self.history.appendPlainText(time.strftime("%H:%M:%S  ") + text)
+        brief = " ".join(text.split())
+        self.status.setText(brief if len(brief) < 135 else brief[:130] + "…   See Activity")
+        self.status.setStyleSheet("color:#ff9187" if error else "color:#b9c6d6")
 
-        grid = QGridLayout()
-        grid.setSpacing(8)
-        self.btn_connect = QPushButton("Connect")
-        self.btn_connect.clicked.connect(self.on_connect)
-        self.btn_preview = QPushButton("Start preview")
-        self.btn_preview.clicked.connect(self.on_preview_toggle)
-        self.btn_preview.setEnabled(False)
-        grid.addWidget(self.btn_connect, 0, 0, 1, 2)
-        grid.addWidget(self.btn_preview, 1, 0, 1, 2)
-        rail_l.addLayout(grid)
+    def details(self, data):
+        self.log(json.dumps(data, ensure_ascii=False, indent=2) if isinstance(data, dict) else data)
+        self.status.setText("Result in Activity")
+        self.history.show()
+        self.history.verticalScrollBar().setValue(self.history.verticalScrollBar().maximum())
 
-        self.mode_box = QComboBox()
-        for m in ("ptp", "files", "raw", "webcam"):
-            self.mode_box.addItem(m, m)
-        self.mode_box.setCurrentText("webcam")
-        self.btn_mode = QPushButton("Set bridge mode")
-        self.btn_mode.clicked.connect(self.on_set_mode)
-        rail_l.addWidget(self._field("RawUSB mode", self.mode_box))
-        rail_l.addWidget(self.btn_mode)
+    def toggle_log(self):
+        self.history.setVisible(self.history.isHidden())
 
-        actions = QGridLayout()
-        actions.setSpacing(8)
-        for i, (label, cmd) in enumerate(
-            (
-                ("LV on", "photo-on"),
-                ("LV off", "photo-off"),
-                ("Menu on", "menu-on"),
-                ("Menu off", "menu-off"),
-                ("Photo", "mcp-photo"),
-                ("Refresh", "refresh"),
-            )
-        ):
-            b = QPushButton(label)
-            b.clicked.connect(lambda _=False, c=cmd: self.on_action(c))
-            actions.addWidget(b, i // 2, i % 2)
-        rail_l.addLayout(actions)
+    def confirm(self, message, run):
+        if QMessageBox.question(self, "5D IV", message, QMessageBox.Yes | QMessageBox.No,
+                                QMessageBox.No) == QMessageBox.Yes:
+            run()
 
-        self.telemetry = QLabel("—")
-        self.telemetry.setObjectName("telemetry")
-        self.telemetry.setWordWrap(True)
-        rail_l.addWidget(self.telemetry)
-
-        self.log = QTextEdit()
-        self.log.setReadOnly(True)
-        self.log.setObjectName("log")
-        self.log.setMaximumHeight(180)
-        rail_l.addWidget(self.log, 1)
-
-        split = QSplitter()
-        split.addWidget(self.preview)
-        split.addWidget(rail)
-        split.setStretchFactor(0, 1)
-        split.setStretchFactor(1, 0)
-        layout.addWidget(split)
-
-    def _field(self, title: str, widget: QWidget) -> QWidget:
-        box = QWidget()
-        v = QVBoxLayout(box)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(4)
-        lab = QLabel(title)
-        lab.setObjectName("fieldLabel")
-        v.addWidget(lab)
-        v.addWidget(widget)
-        return box
-
-    def _apply_style(self) -> None:
-        self.setStyleSheet(
-            """
-            QMainWindow, QWidget { background: #0f1215; color: #e8ecef; font-family: "IBM Plex Sans", "DejaVu Sans", sans-serif; }
-            #preview { background: #07090b; border: none; }
-            #rail { background: #161b20; border-left: 1px solid #2a323a; }
-            #brand { font-size: 36px; font-weight: 700; letter-spacing: 2px; color: #f4f7f8; }
-            #subtitle { font-size: 13px; color: #8b969e; margin-bottom: 12px; }
-            #fieldLabel { font-size: 11px; color: #8b969e; text-transform: uppercase; letter-spacing: 1px; }
-            #status { color: #7dd3c0; font-size: 13px; min-height: 40px; }
-            #telemetry { color: #b7c2c9; font-size: 12px; line-height: 1.35; }
-            #log { background: #0f1215; border: 1px solid #2a323a; color: #9aa5ad; font-family: "IBM Plex Mono", "DejaVu Sans Mono", monospace; font-size: 11px; }
-            QComboBox, QPushButton {
-                background: #222a31; border: 1px solid #354049; border-radius: 6px;
-                padding: 8px 12px; color: #e8ecef;
-            }
-            QPushButton:hover { background: #2b343c; border-color: #7dd3c0; }
-            QPushButton:disabled { color: #5c666e; }
-            QComboBox::drop-down { border: none; }
-            """
-        )
-
-    def _append(self, msg: str) -> None:
-        self.log.append(msg)
-
-    def _run(self, fn, on_ok) -> None:
-        if self._busy:
+    def submit(self, title, work, done=None):
+        if self.job:
             return
-        self._busy = True
-        worker = Worker(fn, self)
+        self.log(title + "…")
+        self.job = (self.io.submit(work), title, done)
+        self.configure()
 
-        def ok(result):
-            self._busy = False
-            on_ok(result)
-
-        def bad(err):
-            self._busy = False
-            self._append(err.splitlines()[0])
-            QMessageBox.warning(self, "5D4 Console", err.splitlines()[0])
-
-        worker.done.connect(ok)
-        worker.failed.connect(bad)
-        worker.start()
-        self._worker = worker
-
-    @Slot()
-    def on_connect(self) -> None:
-        key = self.path_box.currentData()
-        self._preview_timer.stop()
-        self.btn_preview.setText("Start preview")
-
-        def work():
-            if self._mcp:
-                self._mcp.close()
-                self._mcp = None
-            if self._raw:
-                self._raw.close()
-                self._raw = None
-            if key == "rawusb":
-                self._path = "rawusb"
-                sess = RawUsbSession()
-                state = sess.connect()
-                self._raw = sess
-                return ("rawusb", state, sess.logs())
-            backend = "fake" if key == "mcp-fake" else "usb"
-            self._path = "mcp"
-            sess = CameraSession(
-                backend=backend,
-                profile=self._profile,
-                device=self._device,
-                path=self._usb_path,
-                auto_grant=self._profile != "read-only",
-            )
-            hello = sess.connect()
-            self._mcp = sess
-            return ("mcp", hello, sess.logs())
-
-        def done(result):
-            kind, info, logs = result
-            for line in logs[-8:]:
-                self._append(line)
-            if kind == "rawusb":
-                self.status.setText(
-                    f"RawUSB · mode {info.get('mode')} · LV {info.get('live_view')} · "
-                    f"batt {info.get('battery_bars')} · temp raw {info.get('efic_temp_raw')}"
-                )
-                self._show_telemetry(info)
-            else:
-                self.status.setText(
-                    f"MCP · {info.get('platform')} · boot {info.get('boot_id')} · "
-                    f"serial {info.get('serial')}"
-                )
-                self._show_telemetry(info)
-            self.btn_preview.setEnabled(True)
-
-        self._run(work, done)
-
-    def _show_telemetry(self, info: dict[str, Any]) -> None:
-        keys = (
-            "mode", "live_view", "movie_mode", "recording", "battery_bars",
-            "efic_temp_raw", "focal_mm", "focus_cm", "iso", "shutter", "aperture",
-            "platform", "boot_id", "serial",
-        )
-        lines = [f"{k}: {info[k]}" for k in keys if k in info and info[k] is not None]
-        self.telemetry.setText("\n".join(lines) or "—")
-
-    @Slot()
-    def on_preview_toggle(self) -> None:
-        if self._preview_timer.isActive():
-            self._preview_timer.stop()
-            self.btn_preview.setText("Start preview")
-            if self._mcp:
-                try:
-                    self._mcp.close_stream()
-                except Exception:
-                    pass
+    def connect_camera(self):
+        if self.session:
+            self.pause()
+            self.submit("Disconnect", self.session.close, self.disconnected)
             return
-        self.btn_preview.setText("Stop preview")
-        self._preview_timer.start()
-
-    @Slot()
-    def _tick_preview(self) -> None:
-        if self._busy:
-            return
-
-        def work():
-            if self._path == "rawusb" and self._raw:
-                pixels, width, height, pitch = self._raw.fetch_preview()
-                return ("uyvy", pixels, width, height, pitch, None)
-            if self._mcp:
-                data, meta = self._mcp.fetch_preview_bytes()
-                return ("mcp", data, meta.get("width") or 960, meta.get("height") or 640, 0, meta)
-            raise RuntimeError("not connected")
-
-        def done(result):
-            kind = result[0]
-            if kind == "uyvy":
-                _, pixels, width, height, pitch, _ = result
-                img = uyvy_to_qimage(pixels, width, height, pitch)
-            else:
-                _, data, w, h, _, meta = result
-                if not data:
-                    return
-                meta = meta or {}
-                fmt = meta.get("format") or ""
-                truncated = bool(meta.get("truncated"))
-                if fmt == "yuv" or (isinstance(data, (bytes, bytearray, memoryview)) and len(data) >= 4 and data[:2] != b"\xff\xd8"):
-                    pitch = int(meta.get("pitch") or (int(w) * 2))
-                    # Camera may return a truncated strip when the MCP stage buffer is smaller than one frame.
-                    rows = int(h)
-                    if pitch > 0 and len(data) < pitch * rows:
-                        rows = max(1, len(data) // pitch)
-                    img = uyvy_to_qimage(memoryview(data), int(w), rows, pitch)
-                    if truncated or rows != int(h):
-                        self._append(f"MCP preview truncated to {rows}px of {h} (stage buffer)")
-                else:
-                    label = "MCP preview (truncated)" if truncated else "MCP preview"
-                    img = jpeg_or_placeholder(data, int(w), int(h), label=label)
-            pix = QPixmap.fromImage(img)
-            self.preview.setPixmap(
-                pix.scaled(
-                    self.preview.size(),
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-            )
-
-        # Run preview sync on timer thread briefly — USB under lock; keep short
-        try:
-            done(work())
-        except Exception as exc:
-            self._append(str(exc))
-            self._preview_timer.stop()
-            self.btn_preview.setText("Start preview")
-
-    @Slot()
-    def on_set_mode(self) -> None:
-        if not self._raw:
-            QMessageBox.information(self, "5D4 Console", "Connect RawUSB first")
-            return
-        mode = self.mode_box.currentData()
-
-        def work():
-            return self._raw.set_mode(mode)
-
-        def done(state):
-            self._show_telemetry(state)
-            self.status.setText(f"RawUSB · mode {state.get('mode')}")
-            self._append(f"mode {state.get('mode')}")
-
-        self._run(work, done)
-
-    @Slot()
-    def on_action(self, cmd: str) -> None:
-        if cmd == "refresh":
-            def work():
-                if self._raw:
-                    return self._raw.refresh_state()
-                if self._mcp:
-                    return self._mcp.call_tool("camera_info", {})
-                raise RuntimeError("not connected")
-
-            def done(info):
-                if isinstance(info, dict) and info.get("ok") is not None:
-                    body = info.get("result") or {}
-                    self._show_telemetry(body if isinstance(body, dict) else {})
-                else:
-                    self._show_telemetry(info if isinstance(info, dict) else {})
-
-            self._run(work, done)
-            return
-
-        if cmd == "mcp-photo":
-            if not self._mcp:
-                QMessageBox.information(self, "5D4 Console", "Connect MCP first")
+        backend = self.backend.currentData()
+        if backend == "usb" and self.profile.currentText() != "read-only" and not os.getenv("CAMERA_MCP_GRANT_KEY_FILE"):
+            key, _ = QFileDialog.getOpenFileName(self, "Choose the operator grant key for this session")
+            if not key:
+                self.log("Control needs the paired operator key. Select read-only to inspect without it.", True)
                 return
+            os.environ["CAMERA_MCP_GRANT_KEY_FILE"] = key
+            self.chose_key = True
+        s = RawUsbSession() if backend == "rawusb" else Controller(
+            backend, self.profile.currentText(), self.device, self.path)
+        def ready(state):
+            self.session = s
+            self.badge.setText("SIMULATOR" if backend == "fake" else "CONNECTED")
+            self.monitor.caption = "Monitor ready"
+            self.monitor.detail = "Start preview in movie Live View"
+            self.monitor.update()
+            self.telemetry(state)
+        self.submit("Connect", s.connect if backend=="rawusb" else s.open, ready)
 
-            def work():
-                return self._mcp.call_tool("photo_capture", {"destination": "card", "autofocus": True})
+    def disconnected(self, result):
+        if self.browser:
+            self.browser.reset()
+        self.session = None
+        if getattr(self, "chose_key", False):
+            os.environ.pop("CAMERA_MCP_GRANT_KEY_FILE", None)
+            self.chose_key = False
+        self.info.setText("No camera data")
+        self.badge.setText("OFFLINE")
+        self.monitor.caption = "Camera offline"
+        self.monitor.detail = "Connect a camera to begin"
+        self.monitor.update()
 
-            def done(res):
-                self._append(str(res.get("result") or res.get("error")))
+    def telemetry(self, state):
+        if "settings" in state:
+            observed = []
+            for key, v in state["settings"].items():
+                w = self.fields.get(key)
+                if w is None or v is None:
+                    continue
+                if hasattr(w, "findData"):
+                    i = w.findData(int(v) if str(v).isdigit() else v)
+                    w.setCurrentIndex(i)
+                    v = w.currentText() if i >= 0 else f"code {v}"
+                else:
+                    w.setValue(int(v))
+                if key in ("iso","shutter","aperture","wb_kelvin","movie_format","program"):
+                    observed.append(("ISO " if key == "iso" else "") + str(v) + (" K" if key=="wb_kelvin" else ""))
+            info = [state["mode"].upper(), "LV " + state["liveview"], *observed]
+        else:
+            info = [state["mode"].upper(), "Movie" if state["movie_mode"] else "Photo",
+                    "LV on" if state["live_view"] else "LV off", f'{state["focal_mm"]} mm',
+                    f'ISO {state["iso"]}', f'ƒ/{state["aperture"]/10:g}', f'{state["kelvin"]} K']
+        self.info.setText("    ·    ".join(info + [f'Battery {state.get("battery_bars","?")} bars']))
 
-            self._run(work, done)
+    def refresh_camera(self):
+        s = self.session
+        self.submit("Read camera", s.refresh_state if isinstance(s, RawUsbSession) else s.inspect, self.telemetry)
+
+    def call(self, name, **args):
+        s = self.session
+        if name in ("camera_mode_set","liveview_disable","camera_restart","photo_capture","photo_burst"):
+            self.pause()
+        def done(data):
+            if name == "canon_settings_set":
+                self.log(f'{args["key"]} · confirmed {data.get("observed")}')
+            else:
+                self.details(data)
+        def command():
+            result = s.invoke(name, **args)
+            if name in ("canon_settings_set","camera_exposure_mode_set","camera_mode_set","liveview_enable","liveview_disable"):
+                return result, s.inspect()
+            return result, None
+        def completed(pair):
+            result, state = pair
+            if state:
+                self.telemetry(state)
+            done(result)
+        self.submit(name.replace("_", " ").capitalize(), command, completed)
+
+    def toggle_grid(self):
+        self.monitor.grid = not self.monitor.grid
+        self.monitor.update()
+
+    def pause(self):
+        if self.live and isinstance(self.session, Controller):
+            self.io.submit(self.session.close_stream)
+        self.fast_session = None
+        self.live = False
+        self.fast.setEnabled(True)
+        self.preview.setText("Preview")
+        self.monitor.image = None
+        self.monitor.update()
+        self.source.setText("STANDBY")
+        self.resolution.clear()
+
+    def toggle_preview(self):
+        if self.live:
+            self.pause()
             return
+        def begin(result):
+            if result:
+                self.telemetry(result)
+            self.fast.setEnabled(False)
+            self.live = True
+            self.preview.setText("Pause")
+            self.next_frame = 0
+        if isinstance(self.session, RawUsbSession):
+            self.submit("Webcam", lambda: self.session.set_mode("webcam"), begin)
+        elif self.backend.currentData()=="usb" and self.fast.isChecked() and self.profile.currentText()!="read-only":
+            def connect_fast():
+                s = RawUsbSession()
+                s.ptp = SharedPTP(self.session.tx)
+                s.set_mode("webcam")
+                return s
+            def fast_ready(s):
+                self.fast_session = s
+                begin(None)
+            self.submit("Webcam", connect_fast, fast_ready)
+        else:
+            begin(None)
 
-        if not self._raw:
-            QMessageBox.information(self, "5D4 Console", "Connect RawUSB for remote LV/menu")
+    @staticmethod
+    def frame(session):
+        if isinstance(session, RawUsbSession):
+            return uyvy_to_qimage(*session.fetch_preview())
+        return mcp_image(*session.fetch_preview_bytes())
+
+    def choose_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, "PC destination", self.folder.text())
+        if folder:
+            self.folder.setText(folder)
+            self.prefs.setValue("folder", folder)
+
+    def reveal_folder(self):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(self.folder.text()).expanduser().resolve())))
+
+    def disk(self):
+        try:
+            free = shutil.disk_usage(Path(self.folder.text()).expanduser()).free
+            self.free.setText(f"{free / 1e9:.1f} GB free")
+        except OSError:
+            self.free.setText("Invalid folder")
+        self.next_disk = time.monotonic()+2
+
+    def convert_raw(self):
+        src, _ = QFileDialog.getOpenFileName(self, "Indexed direct RAW", self.folder.text(), "Bayer (*.raw)")
+        if src:
+            path = Path(src)
+            target, _ = QFileDialog.getSaveFileName(self, "New uncompressed MLV", str(path.with_suffix(".MLV")), "MLV (*.MLV)")
+            if target:
+                self.submit("Verify and export", lambda: stream.export_mlv(path, Path(target)), self.details)
+
+    def open_mlv(self):
+        clip, _ = QFileDialog.getOpenFileName(self, "Open in MLV App", self.folder.text(), "MLV (*.MLV *.mlv)")
+        if not clip:
             return
+        app = self.prefs.value("mlvapp") or shutil.which("mlvapp") or str(Path.home()/"MLV-App/platform/qt/mlvapp")
+        if not os.access(app, os.X_OK):
+            app, _ = QFileDialog.getOpenFileName(self, "Locate MLV App executable")
+        process = QProcess()
+        process.setProgram(app)
+        process.setArguments([clip])
+        from PySide6.QtCore import QProcessEnvironment
+        env = QProcessEnvironment.systemEnvironment()
+        env.remove("CAMERA_MCP_GRANT_KEY_FILE")
+        process.setProcessEnvironment(env)
+        if app and process.startDetached()[0]:
+            self.prefs.setValue("mlvapp", app)
+        elif app:
+            self.log("MLV App failed to launch", True)
 
-        def work():
-            return self._raw.remote(cmd)
+    def record(self):
+        if self.take:
+            if self.take.lossless and not self.take.usb_only and isinstance(self.session, RawUsbSession):
+                self.confirm("Interrupt the PC mirror? The card keeps recording. For a complete file stop on the camera.",
+                             self.take.stop.set)
+            else:
+                self.take.stop.set()
+            self.configure()
+            return
+        if self.card_id:
+            def ended(result):
+                self.card_id = None
+                self.source.setText("STANDBY")
+                self.details(result)
+            def stop():
+                result = self.session.call_tool("video_stop", {"recording_id": self.card_id})
+                if not result["ok"]:
+                    status = self.session.invoke("video_status")
+                    if status["state"] != "idle" or status.get("start_pending"):
+                        raise RuntimeError(f"Check camera REC · {result['error']}")
+                    return {"camera_idle": True, "clip_unconfirmed": result["error"]}
+                return result["result"]
+            self.submit("Stop card take", stop, ended)
+            return
+        self.pause()
+        kind = self.routes.currentData()
+        self.clock.setText("00:00:00")
+        if kind in ("canon", "ml_raw"):
+            def began(data):
+                self.card_id = data["recording_id"]
+                self.source.setText("REC   /   CARD")
+                self.started = time.monotonic()
+            self.submit("Start card take", lambda: self.session.invoke("video_start", backend=kind), began)
+            return
+        try:
+            t = Take(self.folder.text(), kind=="mirror", self.backend.currentData()=="fake", usb_only=kind=="usb_only")
+        except ValueError as err:
+            self.log(err, True)
+            return
+        self.take = t
+        self.started = 0
+        self.stats_label.setText(t.path.name)
+        limit = self.limit.value() if isinstance(self.session, RawUsbSession) else 0
+        self.submit("PC take " + str(t.path), lambda: t.run(self.session, limit), self.saved)
 
-        def done(res):
-            self._append(f"{cmd}: {res}")
+    def saved(self, report):
+        t = self.take
+        missing = report.get("missing_time_slots", report.get("estimated_skips", 0))
+        gaps = report.get("missing_ordinals", 0)
+        size = f'{report["width"]} × {report["height"]}' if t.lossless else "1824 × 774"
+        self.stats_label.setText(f'{size}   ·   {report["frames"]} frames   ·   {missing} estimated skips')
+        warning = report.get("warning") or ("Check card stop" if not report.get("card_stop", {}).get("ok",True) else "")
+        self.history.appendPlainText(f"{t.path}\n" + json.dumps(report, indent=2))
+        self.log(f"{t.path.name}   ·   {gaps} missing ordinals   ·   {missing} estimated skips   {warning}",
+                 bool(missing or gaps or warning))
+
+    def tick(self):
+        now = time.monotonic()
+        if now >= self.next_disk:
+            self.disk()
+        if self.preview_job and self.preview_job.done():
+            f, self.preview_job = self.preview_job, None
+            if self.live:
+                try:
+                    img = f.result()
+                    if img is not None:
+                        self.monitor.image = img
+                        self.monitor.update()
+                        self.source.setText("LIVE")
+                        self.resolution.setText(f"{img.width()} × {img.height()}")
+                except Exception as e:
+                    self.pause()
+                    self.log(e, True)
+        if self.live and not self.job and not self.preview_job and now >= self.next_frame:
+            self.preview_job = self.io.submit(self.frame, self.fast_session or self.session)
+            self.next_frame = now + (0.04 if self.fast_session or isinstance(self.session, RawUsbSession) else 0.51)
+        if self.take:
+            t = self.take
+            self.source.setText(t.phase)
+            if t.geometry:
+                self.resolution.setText(f"{t.geometry[0]} × {t.geometry[1]}   ·   LJ92")
+            if t.decoded:
+                self.monitor.image = t.decoded.pop()
+                self.monitor.update()
+            if t.latest:
+                n, size, skips, img = t.latest.pop()
+                if n and not self.started:
+                    self.started = now
+                if img is not None:
+                    self.monitor.image = img
+                    self.monitor.update()
+                    self.resolution.setText("1824 × 774   ·   Bayer")
+                    self.source.setText("REC   /   PC")
+                elapsed = now-self.started
+                rate = f"   ·   {size/elapsed/1e6:.1f} MB/s" if self.started and elapsed>0.5 else ""
+                self.stats_label.setText(f"{n} frames   ·   {size/1e6:.1f} MB" + rate +
+                                    (f"   ·   ≈{skips} skips" if skips is not None else ""))
+            self.monitor.caption = t.phase
+            self.monitor.detail = (t.monitor_error if t.lossless else "") or t.path.name
+            self.monitor.update()
+        if (self.take or self.card_id) and self.started:
+            sec = int(now-self.started)
+            self.clock.setText(f"{sec//3600:02}:{sec//60%60:02}:{sec%60:02}")
+        if self.job and self.job[0].done():
+            future, title, done = self.job
+            self.job = None
             try:
-                self._show_telemetry(self._raw.refresh_state())
-            except Exception:
-                pass
+                result = future.result()
+                self.log(title + " complete")
+                if done:
+                    done(result)
+            except Exception as error:
+                if title in ("Connect", "Disconnect"):
+                    self.disconnected(None)
+                hint = " · Check REC on body and keep any partial file." if self.take or "card take" in title else ""
+                if self.take and self.take.usb_only:
+                    hint = " · USB only. Check the PC folder for a partial take."
+                self.log(str(error)+hint, True)
+            finally:
+                if self.take:
+                    self.take = None
+                    self.source.setText("STANDBY")
+                    self.monitor.caption = "Monitor ready"
+                    self.monitor.detail = "Start preview in movie Live View"
+                    self.monitor.image = None
+                    self.monitor.update()
+                self.configure()
 
-        self._run(work, done)
-
-    def closeEvent(self, event) -> None:
-        self._preview_timer.stop()
-        if self._mcp:
-            self._mcp.close()
-        if self._raw:
-            self._raw.close()
-        super().closeEvent(event)
+    def closeEvent(self, event):
+        if self.card_id and not self.job:
+            if QMessageBox.question(self, "5D IV", "Leave card REC unmanaged and exit? Check the camera before unplugging.",
+                                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+                self.card_id = None
+        if self.job or self.card_id:
+            self.log("Stop recording and wait for the current operation to finish before closing.", True)
+            event.ignore()
+            return
+        self.timer.stop()
+        self.pause()
+        if self.session:
+            self.io.submit(self.session.close)
+        self.io.shutdown(wait=True)
+        event.accept()

@@ -17,6 +17,17 @@ from camera_mcp.hmacgrant import camera_now, digest_args, make_grant
 from camera_mcp.transport import SimTransport, UsbTransport
 
 
+class SharedUsb(UsbTransport):
+    """Serialize each complete PTP command, including both data phases."""
+    def __init__(self, **kw):
+        self.wire = threading.Lock()
+        super().__init__(**kw)
+
+    def call(self, *args, **kw):
+        with self.wire:
+            return super().call(*args, **kw)
+
+
 class CameraSession:
     """Talks to the camera (or fake) the same way camera-mcp does, for a local GUI."""
 
@@ -45,7 +56,7 @@ class CameraSession:
         with self._lock:
             self.close()
             if self.backend == "usb":
-                self.tx = UsbTransport(serial=self.device, path=self.path)
+                self.tx = SharedUsb(serial=self.device, path=self.path)
             else:
                 self.tx = SimTransport()
             self.hello = self.tx.connect()
@@ -128,7 +139,7 @@ class CameraSession:
             chunks: list[bytes] = []
             offset = 0
             while offset < size:
-                want = min(4096, size - offset)
+                want = min(int(self.hello["limits"]["bulk"]), 65536, size - offset)
                 piece = self.tx.bulk_read(handle, offset, want)
                 if len(piece) < want and offset + len(piece) < size:
                     raise RuntimeError("short bulk read")
@@ -144,7 +155,7 @@ class CameraSession:
     def fetch_preview_bytes(self) -> tuple[bytes, dict[str, Any]]:
         """Pull one LV frame and return raw bytes plus metadata."""
         if not self.stream_id:
-            opened = self.call_tool("liveview_stream_open", {"max_fps": 5})
+            opened = self.call_tool("liveview_stream_open", {"max_fps": 2})
             if not opened["ok"]:
                 # Camera and fake accept only yuv (or omitted).
                 fr = self.call_tool("liveview_frame", {})
