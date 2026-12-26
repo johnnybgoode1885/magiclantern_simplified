@@ -4763,9 +4763,11 @@ MODULE_CBRS_START()
     MODULE_CBR(CBR_KEYPRESS_RAW, raw_rec_keypress_cbr_raw, 0)
     MODULE_CBR(CBR_SHOOT_TASK, raw_rec_polling_cbr, 0)
     MODULE_CBR(CBR_DISPLAY_FILTER, raw_rec_update_preview, 0)
+#ifdef MLV_5D4_RECORDER
     MODULE_NAMED_CBR(REMOTE_RAW_EVENT, mlv_lite_5d4_remote)
     MODULE_NAMED_CBR(RAW_RESTART_EVENT, mlv_lite_5d4_restart)
     MODULE_NAMED_CBR(JP_EVENT, jp_control)
+#endif
     MODULE_NAMED_CBR("snd_rec_enabled", h264_proxy_snd_rec_cbr)
 MODULE_CBRS_END()
 

@@ -75,6 +75,7 @@ platform/build
 modules/build
 modules/*/build
 modules/*/*/build
+modules/*/*/build_5d4
 modules/mcp_usb/tests/test_core
 modules/mcp_usb/tests/mcp_sim
 modules/long_mov/tests/test_long_mov
