@@ -2082,7 +2082,7 @@ int main (int argc, char *argv[])
     uint32_t subtract_frame_buffer_size = 0;
     uint32_t flatfield_frame_buffer_size = 0;
 
-    uint32_t *frame_arith_buffer = NULL;
+    uint64_t *frame_arith_buffer = NULL;
     uint8_t *frame_sub_buffer = NULL;
     uint8_t *frame_flat_buffer = NULL;
     uint8_t *frame_buffer = NULL;
@@ -3397,7 +3397,7 @@ read_headers:
 
                                 if(countzz)
                                 {
-                                    printf("#%u avg[0] = %u, unpacked[0] = %u\n", average_samples, frame_arith_buffer[0], value);
+                                    printf("#%u avg[0] = %llu, unpacked[0] = %u\n", average_samples, (unsigned long long)frame_arith_buffer[0], value);
                                     countzz = 0;
                                 }
                             }
@@ -4130,11 +4130,11 @@ read_headers:
                 
                 if(!frame_arith_buffer)
                 {
-                    frame_arith_buffer = calloc(frame_size, sizeof(uint32_t));
+                    frame_arith_buffer = calloc(frame_size, sizeof(uint64_t));
                 }
                 if(!frame_arith_buffer)
                 {
-                    print_msg(MSG_ERROR, "Failed to allocate %d byte for frame_arith_buffer\n", frame_size * sizeof(uint32_t));
+                    print_msg(MSG_ERROR, "Failed to allocate %d byte for frame_arith_buffer\n", (int)(frame_size * sizeof(uint64_t)));
                     goto abort;
                 }
                 
@@ -4453,10 +4453,8 @@ abort:
                 uint16_t *dst_line = (uint16_t *)&frame_buffer[y * new_pitch];
                 for(int x = 0; x < video_xRes; x++)
                 {
-                    uint32_t value = frame_arith_buffer[y * video_xRes + x];
-                    
                     /* complete the averaging, minimizing the roundoff error */
-                    value = (value + average_samples/2) / average_samples;
+                    uint32_t value = (frame_arith_buffer[y * video_xRes + x] + average_samples/2) / average_samples;
                     static int countz = 1;
                     if(countz)
                     {
