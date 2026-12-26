@@ -176,6 +176,13 @@ disk_image: $(BUILD_DIR)/magiclantern.zip | $(BUILD_DIR)
 # see empty files or partial content and fail to build.
 # You're especially likely to hit this if modules has just been cleaned.
 
+# The modules makefile knows what has to be rebuilt after a source change, so
+# always ask it. When building several cams, this was already done by the
+# parent; see ML_MODULES_READY below.
+ifneq ($(ML_MODULES_READY),1)
+.PHONY: ml_modules_check
+$(MODULES_DIR)/$(BUILD_DIR)/default_modules_complete: ml_modules_check
+endif
 $(MODULES_DIR)/$(BUILD_DIR)/default_modules_complete: | $(BUILD_DIR)
 	$(MAKE) -C $(MODULES_DIR)
 
@@ -197,7 +204,7 @@ $(BUILD_DIR)/platform_modules_complete: $(MODULES_DIR)/$(BUILD_DIR)/default_modu
 # error.  If they race while they're finished, it's fine because there's
 # nothing to do.
 $(ML_PLATFORM_TARGETS): %: $(BUILD_DIR)/platform_modules_complete | $(BUILD_DIR)
-	$(MAKE) -C $(subst /$(BUILD_DIR)/cam_complete,,$*)
+	$(MAKE) -C $(subst /$(BUILD_DIR)/cam_complete,,$*) ML_MODULES_READY=1
 	$(CP) $(subst /cam_complete,/magiclantern.zip,$*) $(BUILD_DIR)/magiclantern.$(BUILD_DATE).$(subst /build/cam_complete,,$*).zip
 
 $(BUILD_DIR)/magiclantern.zip: zip_contents | $(BUILD_DIR)
