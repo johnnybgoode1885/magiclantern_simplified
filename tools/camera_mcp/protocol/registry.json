@@ -2079,6 +2079,133 @@
       }
     },
     {
+      "name": "ui_state",
+      "description": "Return whether Canon's or Magic Lantern's menu is open, the open tab, why buttons are refused, and the row of Magic Lantern's menus that has the focus. Name a submenu in menu to get its row.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "menu": {
+            "type": "string",
+            "maxLength": 63
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ui_screen",
+      "description": "Capture the camera's own screen, 720 x 480, without the Live View picture. Pass the last hash in have to skip an unchanged screen. The bulk data is one 32-bit word for each run of equal pixels: blue, green, red, length - 1.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "have": {
+            "type": "string",
+            "maxLength": 8
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "R",
+      "profile": 0,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ui_key",
+      "description": "Press a camera button. It acts like the real button, so look at the screen before SET. Never confirm Format, Erase or Clear for the user.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "enum": [
+              "menu",
+              "set",
+              "info",
+              "play",
+              "q",
+              "trash",
+              "rate",
+              "up",
+              "down",
+              "left",
+              "right",
+              "wheel_up",
+              "wheel_down",
+              "dial_left",
+              "dial_right",
+              "zoom"
+            ]
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "key"
+        ]
+      },
+      "risk": "D",
+      "profile": 2,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "ui_tap",
+      "description": "Tap the camera's touch screen, in screen pixels. Never confirm Format, Erase or Clear for the user.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 719
+          },
+          "y": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 479
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "x",
+          "y"
+        ]
+      },
+      "risk": "D",
+      "profile": 2,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "ram_write_begin",
       "description": "Begin a staged write into an owned object.",
       "inputSchema": {

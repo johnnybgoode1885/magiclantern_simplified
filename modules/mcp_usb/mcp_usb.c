@@ -200,6 +200,7 @@ static void mcp_unregister(void)
 static MENU_SELECT_FUNC(mcp_toggle_writes)
 {
     (void)priv;
+    if (plat_ui_recent()) return;           /* only a hand on the camera may do this */
     mcp_menu_writes = (mcp_menu_writes + 1) % 5;
     mcp_expired_lock = 0;
     plat_set_writes_unlocked(mcp_menu_writes > 0);
@@ -216,6 +217,7 @@ static MENU_UPDATE_FUNC(mcp_update_writes)
 static MENU_SELECT_FUNC(mcp_toggle_confirm_each)
 {
     (void)priv;
+    if (plat_ui_recent()) return;           /* only a hand on the camera may do this */
     mcp_menu_confirm = !mcp_menu_confirm;
     mcp_confirm_each = mcp_menu_confirm;
     mcp_priv_confirm = 0;
@@ -231,6 +233,7 @@ static MENU_UPDATE_FUNC(mcp_update_confirm_each)
 static MENU_SELECT_FUNC(mcp_confirm_priv)
 {
     (void)priv;
+    if (plat_ui_recent()) return;           /* only a hand on the camera may do this */
     mcp_priv_confirm = 1;
 }
 

@@ -25,6 +25,8 @@ MODULE_OBJS = \
 	$(BUILD_DIR)/svc_power.o \
 	$(BUILD_DIR)/svc_diag.o \
 	$(BUILD_DIR)/sha256.o \
+	$(BUILD_DIR)/svc_ui.o \
+	$(BUILD_DIR)/ui_remote.o \
 	$(BUILD_DIR)/platform_ml.o \
 	$(BUILD_DIR)/dispatch.o
 TOP_DIR = ../..

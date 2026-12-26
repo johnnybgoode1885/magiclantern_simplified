@@ -2055,6 +2055,24 @@ int plat_ml_menu_next(mcp_menu_item *it)
     return 1;
 }
 
+/* The row that has the focus in a menu, or on the open ML page when menu is 0. ML's page in
+ * Canon's menu keeps these marks up to date twice a second. */
+int plat_ml_menu_row(const char *menu, const char **in, const char **name)
+{
+    const struct menu *m;
+    const struct menu_entry *e;
+    for (m = menu_named(menu_get_root()); m; m = menu_named(m->next)) {
+        if (menu ? strcmp(m->name, menu) != 0 : !m->selected) continue;
+        for (e = m->children; e; e = e->next)
+            if (e->selected && !e->placeholder) {
+                *in = m->name;
+                *name = e->name;
+                return 1;
+            }
+    }
+    return 0;
+}
+
 int plat_ml_menu_text(const char *menu, const char *entry, char *text, int cap)
 {
     struct menu_display_info info;

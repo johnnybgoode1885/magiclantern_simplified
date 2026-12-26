@@ -227,7 +227,7 @@ gui_hide_menu( int redisplay_time );
 #endif
 
 void fake_simple_button(int bgmt_code);
-#ifdef CONFIG_5D4
+#if defined(CONFIG_5D4) || defined(ML_5D4_GUI_CONTROL)
 /* FE1718EE forwards (0, code, object, argument) to FE1716E0. */
 void GUI_Control(int bgmt_code, void *obj, int arg);
 #else

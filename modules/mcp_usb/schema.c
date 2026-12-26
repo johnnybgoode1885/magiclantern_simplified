@@ -69,6 +69,7 @@ int mcp_dispatch_tool(const char *name, const jobject *args, const char *raw_arg
     if (starts_with(name, "camera_") || starts_with(name, "job_") ||
         strcmp(name, "events_poll") == 0 || strcmp(name, "device_lease_release") == 0)
         return mcp_svc_device(name, args, result, err);
+    if (starts_with(name, "ui_")) return mcp_svc_ui(name, args, result, err);
     if (starts_with(name, "fs_")) return mcp_svc_fs(name, args, result, err);
     if (starts_with(name, "canon_"))
         return mcp_svc_canon(name, args, result, err);

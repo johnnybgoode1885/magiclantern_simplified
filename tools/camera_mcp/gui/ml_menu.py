@@ -1,6 +1,8 @@
-"""Magic Lantern's menus as a tree, read from the connected build. Each value changes on the camera at once."""
+"""Canon's and Magic Lantern's menus as one tree. ML's part is read from the connected build. A value changes on the
+camera at once. Items that a PC cannot set directly open in the camera's own menu, shown in the panel."""
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHeaderView, QLineEdit, QSizePolicy, QSpinBox, QTreeWidget, QTreeWidgetItem
+from .camera_menu import MENUS
 from .widgets import button, combo, label
 
 PLAIN = "Magic Lantern startup"
@@ -10,11 +12,19 @@ NAMES = {"module.autoload": "Load modules at startup", "module.console": "Show c
 # Entries that start something. The camera allows only these by name.
 ACTIONS = {("Creative modes", "Make picture"): "creative_make", ("HDR+ / Night Sight", "Merge last burst"): "hdr_merge",
            ("Creative modes", "Pre-capture"): "precapture_save", ("High speed RAW clip", "Record clip"): "hfr_clip"}
-# These show a Canon setting. The Camera tab changes it.
-CANON = {("Expo", x) for x in ("White Balance", "ISO", "Shutter", "Aperture", "Picture Style")} | {
-    ("ISO", x) for x in ("Equivalent ISO", "Canon analog ISO")} | {
-    ("White Balance", x) for x in ("White Balance", "WBShift G/M", "WBShift B/A")} | {
-    ("Picture Style", x) for x in ("Active style", "Sharpness strength", "Contrast", "Saturation", "Color Tone")}
+# These show a Canon setting, which is set like in Canon's own menu.
+CANON = {("Expo", "White Balance"): "wb_mode", ("Expo", "ISO"): "iso", ("Expo", "Shutter"): "shutter",
+         ("Expo", "Aperture"): "aperture", ("Expo", "Picture Style"): "picture_style",
+         ("ISO", "Equivalent ISO"): "iso", ("White Balance", "White Balance"): "wb_mode",
+         ("Picture Style", "Active style"): "picture_style",
+         ("Picture Style", "Sharpness strength"): "picture_style_sharpness",
+         ("Picture Style", "Contrast"): "picture_style_contrast", ("Picture Style", "Saturation"): "picture_style_saturation",
+         ("Picture Style", "Color Tone"): "picture_style_color_tone"}
+# Canon menu rows that a PC can set directly, and the setting behind them.
+DIRECT = {"Image quality": "image_quality", "Expo.comp./AEB": "exposure_compensation", "ISO speed settings": "iso",
+          "White balance": "wb_mode", "Picture Style": "picture_style", "Expo. simulation": "exposure_simulation",
+          "Movie Servo AF": "movie_servo_af", "Sound recording": "movie_audio", "High Frame Rate": "high_frame_rate"}
+CANON_ITEM = Qt.UserRole + 1
 
 
 def pages(call, tool, **args):
@@ -67,8 +77,6 @@ def named(row):
 
 
 def reason(row):
-    if (row["menu"], row["entry"]) in CANON:
-        return "Canon setting. Change it in the Camera tab."
     why = row.get("why") or "The camera does not allow a change over USB"
     return why[0].upper() + why[1:] + "."
 
@@ -80,22 +88,25 @@ class MenuTree:
         self.query = QLineEdit()
         self.query.setPlaceholderText("Find a setting…")
         self.query.setClearButtonEnabled(True)
-        self.query.setToolTip("Searches menu names, entry names and values")
+        self.query.setToolTip("Searches all Canon and Magic Lantern menus: names, choices and values")
         self.query.textChanged.connect(self.filter)
-        page.line(self.query, button("Reload", self.load, tip="Read every ML menu entry from the camera again"))
+        page.line(self.query, button("Reload", self.load, tip="Read every Magic Lantern entry from the camera again"))
         self.note = label("", "muted", True)
         page.line(self.note)
         self.tree = QTreeWidget()
-        self.tree.setColumnCount(2)
+        self.tree.setColumnCount(3)
         self.tree.setHeaderHidden(True)
         self.tree.setIndentation(14)
         self.tree.setMinimumHeight(330)
         self.tree.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.tree.setAccessibleName("Magic Lantern menus")
+        self.tree.setAccessibleName("Canon and Magic Lantern menus")
         self.tree.header().setStretchLastSection(False)
         self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.tree.header().setSectionResizeMode(1, QHeaderView.Fixed)
-        self.tree.header().resizeSection(1, 150)
+        self.tree.header().resizeSection(1, 122)
+        self.tree.header().setSectionResizeMode(2, QHeaderView.Fixed)
+        self.tree.header().resizeSection(2, 34)
+        self.tree.itemDoubleClicked.connect(lambda item, _: self.on_camera(item))
         self.tree.itemExpanded.connect(self.open)
         page.box.addWidget(self.tree, 1)
         self.show([])
@@ -109,6 +120,10 @@ class MenuTree:
         self.tree.clear()
         self.rows = rows
         self.leaf = {}
+        self.canon_editors = {}
+        canon = QTreeWidgetItem(self.tree, ["Canon", ""])
+        self.canon_tree(canon)
+        magic = QTreeWidgetItem(self.tree, ["Magic Lantern", "" if rows else "connect to load"])
         menus = {}
         for row in rows:
             menus.setdefault(row["menu"], []).append(row)
@@ -126,12 +141,29 @@ class MenuTree:
         self.within = set()
         for menu in menus:
             if menu not in entries:
-                item = QTreeWidgetItem(self.tree, [menu, ""])
+                item = QTreeWidgetItem(magic, [menu, ""])
                 fill(item, menu, {menu})
         for item in self.items():
-            if self.path(item) in opened:
+            if self.path(item) in opened or item in (canon, magic):
                 item.setExpanded(True)
         self.filter()
+
+    def canon_tree(self, root):
+        groups = {}
+        for page in MENUS["canon"]:
+            if page["tab"] is None:     # a settings screen behind Movie rec quality
+                continue
+            group = groups.get(page["group"])
+            if group is None:
+                group = groups[page["group"]] = QTreeWidgetItem(root, [page["group"], ""])
+            top = QTreeWidgetItem(group, [page["title"], "movie mode" if page["mode"] == "movie" else ""])
+            for i, row in enumerate(page["rows"]):
+                item = QTreeWidgetItem(top, [row["name"], ""])
+                item.setData(0, CANON_ITEM, (page, i))
+                tip = " / ".join(self.path(item)[1:]) + "\n" + row.get("help", "")
+                if row.get("choices"):
+                    tip += "\nChoices: " + row["choices"]
+                item.setToolTip(0, tip)
 
     def items(self):
         stack = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
@@ -152,18 +184,72 @@ class MenuTree:
         row = item.data(0, Qt.UserRole)
         text = row.get("text") or ("" if row.get("value") is None else str(row["value"]))
         action = (row["menu"], row["entry"]) in ACTIONS
-        if item.childCount() and not row.get("writable"):
+        if self.steps(item):
+            text = text or "on the camera"
+        elif item.childCount() and not row.get("writable"):
             text = ""
-        elif not row.get("writable") and not action and "starts an action" in row.get("why", ""):
-            text = "on the camera"
         item.setText(1, text)
         tip = " / ".join(self.path(item))
-        if not row.get("writable") and not action and not item.childCount():
+        if not (row.get("writable") or action or item.childCount() or self.steps(item) or
+                (row["menu"], row["entry"]) in CANON):
             item.setForeground(0, Qt.gray)
             item.setForeground(1, Qt.gray)
             tip += "\n" + reason(row)
         item.setToolTip(0, tip)
         item.setToolTip(1, tip)
+
+    def steps(self, item):
+        """The way to an entry in the camera's menu if it can only be changed there, or nothing."""
+        row = item.data(0, Qt.UserRole)
+        if not row or row.get("writable") or item.childCount() or (row["menu"], row["entry"]) in {**ACTIONS, **CANON}:
+            return None
+        return None if row.get("why", "").startswith("shows information") else list(self.path(item)[1:])
+
+    def on_camera(self, item):
+        """Show an item in the camera's own menu."""
+        canon = item.data(0, CANON_ITEM)
+        if canon:
+            page, i = canon
+            self.window.open_item(page["rows"][i]["name"], lambda menu: menu.canon(page, i))
+        elif item.data(0, Qt.UserRole) and item.data(0, Qt.UserRole)["menu"] != PLAIN:
+            chain = list(self.path(item)[1:])
+            self.window.open_item(chain[-1], lambda menu: menu.magic(chain), stop=True)
+
+    def canon_row(self, item):
+        """A list for a setting the PC can change itself, and the camera's menu for everything else."""
+        page, i = item.data(0, CANON_ITEM)
+        name = page["rows"][i]["name"]
+        key = DIRECT.get(name)
+        source = self.window.fields.get(key) if key else None
+        show = "Open this item in the camera’s menu. Then change it on the picture of the camera’s screen."
+        if source is None:
+            w = button("Open", lambda: self.on_camera(item), tip=item.toolTip(0) + "\n" + show)
+            w.setAccessibleName("Open " + name)
+            self.tree.setItemWidget(item, 1, w)
+            return
+        w = self.canon_list(key, name, item.toolTip(0))
+        self.tree.setItemWidget(item, 1, w)
+        more = button("↗", lambda: self.on_camera(item), tip=show)
+        more.setAccessibleName("Open " + name)
+        self.tree.setItemWidget(item, 2, more)
+
+    def canon_list(self, key, name, tip):
+        """A second list for a Canon setting of the Camera and Video tabs."""
+        source = self.window.fields[key]
+        w = combo({source.itemText(n): source.itemData(n) for n in range(source.count())})
+        w.setCurrentIndex(source.currentIndex())
+        w.activated.connect(lambda _: self.window.call("canon_settings_set", key=key, value=w.currentData()))
+        w.setAccessibleName(name)
+        w.setToolTip(tip + "\nChanges on the camera at once")
+        w.tool = "canon_settings_set"
+        self.canon_editors.setdefault(key, []).append(w)
+        return w
+
+    def sync(self):
+        """Canon's values were read again."""
+        for key, editors in self.canon_editors.items():
+            for w in editors:
+                w.setCurrentIndex(w.findData(self.window.fields[key].currentData()))
 
     def open(self, parent):
         """Editors are made when their menu opens. The whole list has almost 300 entries."""
@@ -171,7 +257,12 @@ class MenuTree:
             item = parent.child(i)
             if self.tree.itemWidget(item, 1):
                 continue
+            if item.data(0, CANON_ITEM):
+                self.canon_row(item)
+                continue
             row = item.data(0, Qt.UserRole)
+            if row is None:
+                continue
             action = ACTIONS.get((row["menu"], row["entry"]))
             if action:
                 w = button("Run", lambda a=action: self.window.call("ml_menu_run", action=a),
@@ -179,8 +270,11 @@ class MenuTree:
             elif row.get("writable"):
                 w = self.editor(item, row)
             elif (row["menu"], row["entry"]) in CANON:
-                w = button("Camera tab", lambda: self.window.tabs.setCurrentIndex(0),
-                           tip="This is a Canon setting. Change it in the Camera tab.")
+                w = self.canon_list(CANON[row["menu"], row["entry"]], row["entry"], " / ".join(self.path(item)))
+            elif self.steps(item):
+                w = button("Open", lambda i=item: self.on_camera(i),
+                           tip=f"{reason(row)}\nOpen it in the camera’s menu and change it on the picture of the camera’s screen.")
+                w.setAccessibleName("Open " + row["entry"])
             else:
                 continue
             item.setText(1, "")
@@ -263,9 +357,11 @@ class MenuTree:
         found = 0
         def visit(item, shown):
             nonlocal found
-            hit = shown or term in (item.text(0) + " " + item.text(1)).casefold()
+            canon = item.data(0, CANON_ITEM)
+            text = item.text(0) + " " + item.text(1) + (" " + canon[0]["rows"][canon[1]].get("choices", "") if canon else "")
+            hit = shown or term in text.casefold()
             inside = [visit(item.child(i), hit) for i in range(item.childCount())]
-            leaf = item.data(0, Qt.UserRole) is not None
+            leaf = canon is not None or item.data(0, Qt.UserRole) is not None
             found += leaf and hit
             item.setHidden(not (hit or any(inside)))
             if term and any(inside):
@@ -273,7 +369,6 @@ class MenuTree:
             return hit or any(inside)
         for i in range(self.tree.topLevelItemCount()):
             visit(self.tree.topLevelItem(i), False)
-        change = sum(bool(r.get("writable")) for r in self.rows)
         self.note.setText(f"{found} found" if term else
-                          f"{len(self.rows)} settings, {change} can be changed here. Changes apply at once." if self.rows
-                          else "Connect a camera to load its menus.")
+                          f"{found} menu items. A list or number changes the camera at once. "
+                          "Open goes to the item in the camera’s own menu.")

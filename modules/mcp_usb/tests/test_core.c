@@ -400,6 +400,54 @@ static void test_ram(void)
     expect(strstr(json, " p=") != NULL, "audit log records approved profile scope");
 }
 
+static void ui_call(const char *tool, const char *args, char *json, int cap)
+{
+    static int n;
+    char req[512], op[16], grant[128];
+    snprintf(op, sizeof(op), "ui%d", ++n);
+    make_grant(op, tool, args, grant);
+    snprintf(req, sizeof(req),
+             "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"%s\",\"arguments\":%s,\"_mcp\":{\"op_id\":\"%s\",\"grant\":\"%s\"}}}",
+             tool, args, op, grant);
+    rpc(req, json, cap);
+}
+
+static void test_ui(void)
+{
+    char json[8192], args[64];
+    const char *hash;
+    plat_set_writes_unlocked(1);
+    plat_set_profile(1);
+    ui_call("ui_key", "{\"key\":\"menu\"}", json, sizeof(json));
+    expect(strstr(json, "isError\":true") != NULL, "buttons need the DELETE level");
+    plat_set_profile(2);
+    ui_call("ui_key", "{\"key\":\"menu\"}", json, sizeof(json));
+    expect(strstr(json, "canon") != NULL, "menu opens");
+    ui_call("ui_key", "{\"key\":\"dial_right\",\"count\":3}", json, sizeof(json));
+    expect(strstr(json, "tab\\\":4") != NULL || strstr(json, "\"tab\":4") != NULL, "count repeats the button");
+    ui_call("ui_key", "{\"key\":\"dial_right\",\"count\":21}", json, sizeof(json));
+    expect(strstr(json, "isError\":true") != NULL, "too many presses");
+    ui_call("ui_key", "{\"key\":\"shutter\"}", json, sizeof(json));
+    expect(strstr(json, "isError\":true") != NULL, "no such button");
+    ui_call("ui_tap", "{\"x\":720,\"y\":10}", json, sizeof(json));
+    expect(strstr(json, "isError\":true") != NULL, "a tap outside the screen");
+    ui_call("ui_screen", "{}", json, sizeof(json));
+    expect(strstr(json, "bulk_handle") != NULL, "screen picture");
+    hash = strstr(json, "\"hash\":\"");
+    expect(hash != NULL, "screen hash");
+    if (hash) {
+        snprintf(args, sizeof(args), "{\"have\":\"%.8s\"}", hash + 8);
+        ui_call("ui_screen", args, json, sizeof(json));
+        expect(strstr(json, "\"unchanged\":true") != NULL, "same screen is not sent again");
+        ui_call("ui_tap", "{\"x\":100,\"y\":300}", json, sizeof(json));
+        ui_call("ui_screen", args, json, sizeof(json));
+        expect(strstr(json, "\"unchanged\":false") != NULL, "changed screen is sent");
+    }
+    ui_call("ui_key", "{\"key\":\"menu\"}", json, sizeof(json));
+    expect(strstr(json, "none") != NULL, "menu closes");
+    mcp_ui_drop_shot();
+}
+
 static void test_unavailable(void)
 {
     char json[8192];
@@ -411,7 +459,7 @@ static void test_unavailable(void)
     expect(strstr(json, "APPROVAL_REQUIRED") != NULL || strstr(json, "PERMISSION_DENIED") != NULL || strstr(json, "isError") != NULL, "restart requires a real grant");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/call\",\"params\":{\"name\":\"artifact_info\",\"arguments\":{\"artifact_id\":\"art-1-1\"}}}", json, sizeof(json));
     expect(strstr(json, "UNSUPPORTED") != NULL && strstr(json, "\"host\":true") == NULL, "the camera does not invent an artifact record");
-    rpc("{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"tools/call\",\"params\":{\"name\":\"camera_capabilities\",\"arguments\":{\"cursor\":\"117\",\"limit\":4}}}", json, sizeof(json));
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"tools/call\",\"params\":{\"name\":\"camera_capabilities\",\"arguments\":{\"cursor\":\"121\",\"limit\":4}}}", json, sizeof(json));
     p = strstr(json, "\"name\":\"camera_restart\"");
     expect(p != NULL, "capabilities lists camera_restart");
     end = p ? strstr(p, "}") : NULL;
@@ -4947,6 +4995,7 @@ int main(void)
     test_fs_and_policy();
     test_ram();
     test_shoot_pool();
+    test_ui();
     test_unavailable();
     test_review_fixes();
     test_observed();

@@ -250,8 +250,9 @@ int plat_ui_button(int press, int release)
 }
 int plat_ui_tap(int x, int y)
 {
-    (void)x;
-    if (fake_ui.menu && y >= 120 && y < 432) fake_row = (y - 120) / 52;
+    static const int first[] = {0, 0x0b, 0x10, 0x13, 0x18, 0x20, 0x12, 0x12, 0x12, 0x12};    /* by icon */
+    if (fake_ui.menu && y < 50) fake_ui.tab = first[x / 72];
+    if (fake_ui.menu && y >= 120) fake_row = (y - 120) / 52;
     return 0;
 }
 int plat_ui_screen(uint32_t *out, int cap, uint32_t *hash)
@@ -1291,6 +1292,17 @@ int plat_ml_menu_next(mcp_menu_item *it)
     *it = *e;
     it->at_entry = e;
     return 1;
+}
+int plat_ml_menu_row(const char *menu, const char **in, const char **name)
+{
+    int i;
+    for (i = 0; i < host_menu_n; i++)
+        if (!menu || !strcmp(host_menu[i].menu, menu)) {
+            *in = host_menu[i].menu;
+            *name = host_menu[i].name;
+            return 1;
+        }
+    return 0;
 }
 static mcp_menu_item *host_menu_at(const char *menu, const char *entry)
 {

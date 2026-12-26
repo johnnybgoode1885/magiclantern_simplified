@@ -140,9 +140,9 @@ class Panels:
                      "Canon’s 100 or 119.88 fps HD mode. Needs movie Live View.")
         self.setting(p, "Canon sound", "movie_audio", EXTRA["movie_audio"], "Sound in Canon’s own video. Needs movie mode.")
         p.heading("RAW options")
-        p.hint("Sound, pre-record, buffers and the other RAW options are in the ML tab.")
+        p.hint("Sound, pre-record, buffers and the other RAW options are in the Menus tab.")
         p.line(button("Show RAW options", lambda: self.show_menu("RAW video"),
-                      tip="Open the ML tab at the RAW video menu"))
+                      tip="Open the Menus tab at the RAW video menu"))
         p.heading("Status")
         p.line(button("Formats", lambda: self.call("video_formats"), tip="What the camera reports about its movie formats",
                       tool="video_formats"),
@@ -157,7 +157,7 @@ class Panels:
         self.menus.find(name)
 
     def ml_page(self):
-        p = self.ml_tab = self.page("ML")
+        p = self.ml_tab = self.page("Menus")
         self.menus = MenuTree(self, p)
         keep = button("Save on card…", lambda: self.confirm("Save the ML configuration to the card now?",
                       lambda: self.call("ml_settings_save")),

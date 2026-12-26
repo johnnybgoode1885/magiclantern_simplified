@@ -13,11 +13,13 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtCore import QSettings
-from PySide6.QtGui import QImage
+from PySide6.QtCore import QEvent, QPointF, QSettings, Qt
+from PySide6.QtGui import QImage, QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication, QPushButton
 from . import canon_remote, formats, main_window, metrics, ml_menu
+from .camera_menu import MENUS, CameraMenu
 from .main_window import MainWindow
+from .ml_menu import CANON_ITEM
 from .preview import uyvy_to_qimage
 from .recorder import Take, stream, RawUsbSession, SharedPTP, RESERVE
 from .session import CameraSession
@@ -330,12 +332,104 @@ class TestConsole(unittest.TestCase):
         self.finish(w)
         self.assertEqual(tree.value("Overlay", "Peak threshold"), 20)
         blocked = tree.leaf["Prefs", "Format card"]
-        self.assertIsNone(tree.tree.itemWidget(blocked, 1))
-        self.assertIn("tarts an action", blocked.toolTip(0))
+        self.assertEqual(tree.tree.itemWidget(blocked, 1).text(), "Open")
+        self.assertIn("tarts an action", tree.tree.itemWidget(blocked, 1).toolTip())
         tree.query.setText("post defl")
         self.assertIn("1 found", tree.note.text())
         self.assertFalse(item.isHidden())
         self.assertTrue(blocked.isHidden())
+
+    def test_every_canon_item_is_listed(self):
+        w = self.window()
+        tree = w.menus
+        tree.tree.expandAll()
+        rows = [i for i in tree.items() if i.data(0, CANON_ITEM)]
+        self.assertEqual(len(rows), sum(len(p["rows"]) for p in MENUS["canon"] if p["tab"] is not None))
+        for item in rows:
+            self.assertIsNotNone(tree.tree.itemWidget(item, 1), item.text(0))
+        iso = tree.canon_editors["iso"][0]
+        time.sleep(1)
+        iso.setCurrentIndex(iso.findText("400"))
+        iso.activated.emit(iso.currentIndex())
+        self.finish(w)
+        self.assertEqual(w.fields["iso"].currentText(), "400")
+        self.assertEqual({e.currentText() for e in tree.canon_editors["iso"]}, {"400"})
+        tree.query.setText("color space")
+        self.assertIn("1 found", tree.note.text())
+
+    def test_camera_menu_on_the_picture(self):
+        w = self.window()
+        w.confirm = lambda message, run: run()
+        item = next(i for i in w.menus.items() if i.text(0) == "Color space")
+        w.menus.on_camera(item)
+        self.assertEqual(w.mode(), "destructive")       # asked, and the user said yes
+        self.finish(w, lambda: w.monitor.image is not None)
+        state = w.session.paced("ui_state")
+        self.assertEqual((state["menu"], state["tab"]), ("canon", 1))
+        self.finish(w, lambda: w.monitor.image.pixelColor(10, 460) != w.monitor.image.pixelColor(10, 200))
+        self.assertTrue(w.keypad.isVisibleTo(w))
+        before = w.monitor.image
+        size = before.size().scaled(w.monitor.size(), Qt.KeepAspectRatio)
+        at = QPointF((w.monitor.width() - size.width()) / 2 + size.width() * .5,
+                     (w.monitor.height() - size.height()) / 2 + size.height() * 146 / 480)
+        self.app.sendEvent(w.monitor, QMouseEvent(QEvent.MouseButtonPress, at, at, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+        self.finish(w, lambda: w.monitor.image.pixelColor(10, 146) == before.pixelColor(10, 460))
+        self.app.sendEvent(w.monitor, QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
+        self.finish(w, lambda: w.session.paced("ui_state")["menu"] == "none")
+        w.menu_view.click()
+        self.assertIsNone(w.mirror)
+        self.assertFalse(w.keypad.isVisibleTo(w))
+
+    def test_camera_menu_needs_a_yes(self):
+        w = self.window()
+        w.confirm = lambda message, run: None
+        w.menus.on_camera(next(i for i in w.menus.items() if i.text(0) == "Format card" and i.data(0, CANON_ITEM)))
+        self.assertIsNone(w.mirror)
+        self.assertEqual(w.session.paced("ui_state")["menu"], "none")
+
+    def test_way_to_a_magic_lantern_entry(self):
+        """A model of ML's pages in Canon's menu: the row is only marked when a page is drawn or INFO is pressed."""
+        ring = [p for g in MENUS["groups"][-4:] for p in MENUS["ml"] if p["group"] == g and len(p["path"]) == 1]
+        class Camera:
+            menu, at, row, marked, inside, part = "none", 0, 0, None, None, 0
+            def rows(self):
+                if not self.inside:
+                    return ring[self.at]["rows"]
+                return [p for p in MENUS["ml"] if p["path"][-1] == self.inside and len(p["path"]) > 1][self.part]["rows"]
+            def draw(self):
+                self.row = 0
+                self.marked = self.rows()[0]
+            def call(self, name, key=None, count=1, x=0, y=0, menu=None):
+                if name == "ui_tap":
+                    group = MENUS["groups"][x // 72]
+                    self.at, self.inside = next(i for i, p in enumerate(ring) if p["group"] == group), None
+                    self.draw()
+                for _ in range(count if name == "ui_key" else 0):
+                    if key == "menu":
+                        self.menu = "none" if self.menu == "canon" else "canon"
+                    elif key == "dial_right" and self.inside:
+                        self.part += 1
+                        self.draw()
+                    elif key in ("dial_right", "dial_left"):
+                        self.at = (self.at + (1 if key == "dial_right" else -1)) % len(ring)
+                        self.draw()
+                    elif key in ("wheel_down", "wheel_up"):
+                        self.row = (self.row + (1 if key == "wheel_down" else -1)) % len(self.rows())
+                    elif key == "info":
+                        self.marked = self.rows()[self.row]
+                    elif key == "q":
+                        self.inside, self.part = self.rows()[self.row], 0
+                        self.draw()
+                    else:
+                        raise AssertionError(key)       # SET would start or change something
+                return {"menu": self.menu, "tab": 0x12, "row": {"menu": self.inside or "x", "entry": self.marked}}
+        for chain in (["Overlay", "Histogram", "Scaling"], ["Debug", "Show tasks"],
+                      ["Movie", "RAW video", "FHD review", "Preview EV"], ["Overlay", "Global Draw"]):
+            camera = Camera()
+            CameraMenu(camera.call, None, lambda seconds: None).magic(chain)
+            self.assertEqual(camera.rows()[camera.row], chain[-1])
+        with self.assertRaisesRegex(RuntimeError, "not on a page"):
+            CameraMenu(Camera().call, None, lambda seconds: None).magic(["Nowhere", "Nothing"])
 
     def test_menu_values(self):
         self.assertEqual(ml_menu.named({"min": 1, "max": 2, "choices": ["a", "b"]}), {"a": 1, "b": 2})

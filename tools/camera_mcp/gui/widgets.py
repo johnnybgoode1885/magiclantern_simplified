@@ -28,6 +28,7 @@ QPushButton:disabled,QPushButton#record:disabled,QPushButton#primary:disabled,QC
  color:#8793a5;background:#1b212a;border-color:#2b3542}
 QPushButton:focus,QLineEdit:focus,QComboBox:focus,QSpinBox:focus {border:1px solid #78e3cc}
 QPushButton#step {padding:4px 6px;font-size:12px}
+QPushButton#key {padding:5px 8px;min-width:26px}
 QPushButton#step:checked {background:#2d6b63;color:#d9fff6;border-color:#78e3cc}
 QToolTip {background:#202932;color:#e4e9f1;border:1px solid #55657a;padding:5px}
 QTreeWidget {background:#151b23;border:1px solid #2b3542;border-radius:6px;outline:0}
@@ -124,6 +125,16 @@ class Page(QScrollArea):
         apply.setFixedWidth(60)
         apply.setAccessibleName("Set " + title)
         self.line(name, control, apply)
+
+
+def picture_point(monitor, at, width, height):
+    """The point of the shown picture under the mouse, scaled to width x height, or None beside it."""
+    if monitor.image is None:
+        return None
+    size = monitor.image.size().scaled(monitor.size(), Qt.KeepAspectRatio)
+    x = (at.x() - (monitor.width() - size.width()) / 2) * width / size.width()
+    y = (at.y() - (monitor.height() - size.height()) / 2) * height / size.height()
+    return (int(x), int(y)) if 0 <= x < width and 0 <= y < height else None
 
 
 class Monitor(QWidget):

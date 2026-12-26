@@ -6,11 +6,12 @@ from pathlib import Path
 import shutil
 import time
 
-from PySide6.QtCore import QProcess, QSettings, QTimer, Qt, QUrl
+from PySide6.QtCore import QEvent, QProcess, QSettings, QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLineEdit, QTabWidget, QPlainTextEdit, QFileDialog, QMessageBox, QSizePolicy)
 from . import access, metrics
+from .camera_menu import CameraMenu, HEIGHT, WIDTH
 from .canon_remote import CanonRemote, copy_from_card
 from .formats import apply as apply_format
 from .ml_menu import read_menus
@@ -21,7 +22,7 @@ from .recorder import Take, RESERVE
 from .scopes import display_scope
 from .settings import Controller, exposure_choices
 from .usb_setup import MENUS, UsbSetup
-from .widgets import STYLE, button, combo, label, make_monitor, row
+from .widgets import STYLE, button, combo, label, make_monitor, picture_point, row
 
 
 def battery(state):
@@ -30,6 +31,18 @@ def battery(state):
     if "battery_max" not in state:
         bars = {2: 4, 4: 3, 1: 2, 0: 1, 5: 1, 3: 0, 6: 0}.get(bars)
     return "Battery unknown" if bars is None else f"Battery {bars} of 4"
+
+
+BUTTONS = [("Menu", "menu", "Open or close the menu, or go back one step. Esc"), ("Info", "info", "The camera’s INFO button. I"),
+           ("Q", "q", "The camera’s Q button. In an ML menu it opens the submenu. Q"),
+           ("‹ Page", "dial_left", "Previous menu page, the camera’s main dial. Page Up"),
+           ("Page ›", "dial_right", "Next menu page, the camera’s main dial. Page Down"),
+           ("←", "left", "Left. Arrow key"), ("↑", "up", "Up. Arrow key or mouse wheel"),
+           ("↓", "down", "Down. Arrow key or mouse wheel"), ("→", "right", "Right. Arrow key"),
+           ("Set", "set", "Choose the marked item. Enter")]
+KEYS = {Qt.Key_Escape: "menu", Qt.Key_I: "info", Qt.Key_Q: "q", Qt.Key_PageUp: "dial_left", Qt.Key_PageDown: "dial_right",
+        Qt.Key_Left: "left", Qt.Key_Up: "up", Qt.Key_Down: "down", Qt.Key_Right: "right", Qt.Key_Return: "set",
+        Qt.Key_Enter: "set"}
 
 
 class MainWindow(QMainWindow, Panels):
@@ -43,6 +56,8 @@ class MainWindow(QMainWindow, Panels):
         self.next_health = self.next_cards = 0
         self.health_seen = None
         self.live = False
+        self.mirror = None      # the camera's own screen instead of Live View
+        self.presses = []
         self.rate = 0
         self.prefs = QSettings("MagicLantern", "5D4 Console")
         self.setup = self.programs = self.movie_format = self.cap = None
@@ -84,7 +99,7 @@ class MainWindow(QMainWindow, Panels):
         left.setSpacing(11)
         body.addLayout(left, 1)
         self.tabs = QTabWidget()
-        self.tabs.setFixedWidth(368)
+        self.tabs.setFixedWidth(400)
         body.addWidget(self.tabs)
         self.monitor, renderer = make_monitor(software)
         self.fast = button("Fast USB", lambda: None,
@@ -100,10 +115,23 @@ class MainWindow(QMainWindow, Panels):
         scopes.setChecked(True)
         self.source = label("STANDBY", "section")
         self.resolution = label(renderer, "muted")
+        self.menu_view = button("Camera menu", self.toggle_menu,
+                                tip="Show the camera’s own screen here and use its menus with the mouse and keyboard")
+        self.menu_view.setCheckable(True)
         self.photo = button("Take photo", self.take_photo, tool="photo_capture",
                             tip="Take one picture without autofocus. Camera, Photos, Save to chooses where it goes.")
-        left.addLayout(row(self.source, self.resolution, None, grid, scopes, self.fast, self.preview, self.photo))
+        left.addLayout(row(self.source, self.resolution, None, grid, scopes, self.fast, self.preview, self.menu_view, self.photo))
         left.addWidget(self.monitor, 1)
+        self.monitor.installEventFilter(self)
+        keys = []
+        for title, key, tip in BUTTONS:
+            keys.append(button(title, lambda k=key: self.press("key", k), "key", tip=tip))
+            keys[-1].setAccessibleName("Camera " + key.replace("_", " "))
+        self.keypad = QWidget()
+        self.keypad.setLayout(row(*keys[:3], None, *keys[3:5], None, *keys[5:]))
+        self.keypad.layout().setContentsMargins(0, 0, 0, 0)
+        self.keypad.hide()
+        left.addWidget(self.keypad)
         self.info = label("No camera data", "muted", True)
         left.addWidget(self.info)
         self.routes = combo([])
@@ -169,6 +197,8 @@ class MainWindow(QMainWindow, Panels):
         self.fast.setEnabled(idle and not self.live)
         self.preview.setEnabled(online and idle)
         self.photo.setVisible(not raw)
+        self.menu_view.setVisible(not raw)
+        self.menu_view.setEnabled(online and idle)
         self.photo.setEnabled(online and idle and writable)
         self.routes.setEnabled(idle)
         self.convert.setEnabled(idle)
@@ -461,6 +491,8 @@ class MainWindow(QMainWindow, Panels):
                     "LV on" if state["live_view"] else "LV off", f'{state["focal_mm"]} mm',
                     f'ISO {state["iso"]}', f'ƒ/{state["aperture"]/10:g}', f'{state["kelvin"]} K']
         self.info.setText("    ·    ".join(info + [battery(state)]))
+        if self.menus:
+            self.menus.sync()
 
     def fit_lens(self, limits):
         """Offer only the apertures of the attached lens."""
@@ -605,7 +637,11 @@ class MainWindow(QMainWindow, Panels):
     def pause(self):
         if self.live and isinstance(self.session, Controller):
             self.io.submit(self.session.close_stream)
-        self.fast_session = None
+        self.fast_session = self.mirror = None
+        self.presses = []
+        self.keypad.hide()
+        self.menu_view.setChecked(False)
+        self.monitor.setCursor(Qt.ArrowCursor)
         self.live = False
         self.fast.setEnabled(True)
         self.preview.setText("Preview")
@@ -639,6 +675,90 @@ class MainWindow(QMainWindow, Panels):
             self.submit("Webcam", connect_fast, fast_ready)
         else:
             begin(None)
+
+    def toggle_menu(self):
+        """The camera's own screen in place of the Live View picture."""
+        on = self.mirror is None
+        self.pause()
+        if on:
+            self.show_menu()
+
+    def show_menu(self):
+        self.mirror = CameraMenu(self.session.paced, self.session.bulk_read)
+        self.live = True
+        self.fast.setEnabled(False)
+        self.preview.setText("Pause")
+        self.menu_view.setChecked(True)
+        self.keypad.show()
+        self.monitor.setFocusPolicy(Qt.StrongFocus)
+        self.monitor.setFocus()
+        self.monitor.setCursor(Qt.PointingHandCursor)
+        self.next_frame = 0
+
+    def may_press(self):
+        """The camera's menu can also format a card, so its buttons need more than Control."""
+        if access.allowed(self.mode(), "ui_key"):
+            return True
+        need = access.needed("ui_key")
+        self.confirm(f"The camera’s own menu can do everything, also format a card or clear settings. It needs {need} "
+                     f"access.\n\nSwitch from {self.profile.currentText()} to {need}?",
+                     lambda: self.profile.setCurrentText(need))
+        return access.allowed(self.mode(), "ui_key")
+
+    def press(self, *what):
+        if self.mirror and not self.job and self.may_press() and len(self.presses) < 20:
+            self.presses.append(what)
+            self.next_frame = 0
+
+    def eventFilter(self, watched, event):
+        if watched is getattr(self, "monitor", None) and self.mirror:
+            kind = event.type()
+            if kind in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick) and event.button() == Qt.LeftButton:
+                point = picture_point(self.monitor, event.position(), WIDTH, HEIGHT)
+                if point:
+                    self.press("tap", *point)
+                self.monitor.setFocus()
+                return True
+            if kind == QEvent.Wheel and event.angleDelta().y():
+                self.press("key", "wheel_up" if event.angleDelta().y() > 0 else "wheel_down")
+                return True
+            if kind == QEvent.KeyPress and event.key() in KEYS:
+                self.press("key", KEYS[event.key()])
+                return True
+        return super().eventFilter(watched, event)
+
+    def open_item(self, name, go, stop=False):
+        """Go to an item in the camera's menu. The user does the rest on the picture."""
+        if not self.session or self.job or not self.may_press():
+            return
+        if not self.mirror:
+            self.pause()
+            self.show_menu()
+        menu = self.mirror
+        def done(_):
+            self.next_frame = 0
+            self.monitor.setFocus()
+            self.log(f"{name} is marked on the camera. Press Set to open or start it." if stop else
+                     f"{name} is open on the camera. Click your choice in the picture.")
+        self.submit(f"Open {name}", lambda: go(menu), done)
+
+    @staticmethod
+    def menu_frame(menu, presses):
+        """The buttons pressed since the last picture, then the picture. A refused button leaves the picture alone."""
+        refused = None
+        try:
+            for what, *args in presses:
+                (menu.key if what == "key" else menu.tap)(*args)
+        except RuntimeError as error:
+            refused = str(error)
+        if presses:
+            menu.wait(.15)
+        try:
+            return menu.screen()[0], None, refused
+        except RuntimeError as error:
+            if menu.image is None:
+                raise
+            return None, None, refused or str(error)
 
     @staticmethod
     def frame(session):
@@ -769,18 +889,24 @@ class MainWindow(QMainWindow, Panels):
             f, self.preview_job = self.preview_job, None
             if self.live:
                 try:
-                    img, scope = f.result()
+                    img, scope, *note = f.result()
+                    if note and note[0]:
+                        self.log(note[0], True)
                     if img is not None:
                         self.monitor.image, self.monitor.scope = img, scope
                         self.monitor.update()
-                        self.source.setText("LIVE")
+                        self.source.setText("CAMERA SCREEN" if self.mirror else "LIVE")
                         self.resolution.setText(f"{img.width()} × {img.height()}")
                 except Exception as e:
                     self.pause()
                     self.log(e, True)
         if self.live and not self.job and not self.preview_job and now >= self.next_frame:
-            self.preview_job = self.io.submit(self.frame, self.fast_session or self.session)
-            self.next_frame = now + (0.04 if self.fast_session or isinstance(self.session, RawUsbSession) else 0.51)
+            if self.mirror:
+                presses, self.presses = self.presses, []
+                self.preview_job = self.io.submit(self.menu_frame, self.mirror, presses)
+            else:
+                self.preview_job = self.io.submit(self.frame, self.fast_session or self.session)
+            self.next_frame = now + (0.25 if self.mirror else 0.04 if self.fast_session or isinstance(self.session, RawUsbSession) else 0.51)
         self.watch_health(now)
         if self.take:
             t = self.take
