@@ -373,7 +373,7 @@ static void lj_kick_guard(void)
         return;
     }
     uint32_t t0 = get_us_clock();
-    while (get_us_clock() - t0 < need)
+    while ((uint32_t)get_us_clock() - t0 < need)
         lj_e_poll();
     lj_kd_n++;
     lj_kd_cur = need;
