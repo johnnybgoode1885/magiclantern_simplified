@@ -83,6 +83,7 @@ static struct kept * kept;              /* MAX_FILES of them */
 static int kept_count;
 static uint8_t * kept_data;
 static uint32_t kept_bytes;
+static uint8_t * check_buf;             /* reserved before the format, so that writing back can't run out of memory */
 
 enum { SAVE_NONE, SAVE_BUSY, SAVE_READY, SAVE_FAILED };
 static volatile int save_state;
@@ -109,6 +110,8 @@ static uint32_t sum_of(const uint8_t * p, uint32_t n)
 static void forget_files()
 {
     if (kept_data) free(kept_data);
+    if (check_buf) free(check_buf);
+    check_buf = 0;
     if (kept) free(kept);
     kept_data = 0;
     kept = 0;
@@ -245,7 +248,11 @@ static const char * save_files()
     if (!core)
         return "AUTOEXEC.BIN not found";
     kept_data = fio_malloc(kept_bytes);
-    if (!kept_data)
+    uint32_t biggest = (1 + 2 * MARK_SECTORS) * 512;    /* also used by make_bootable */
+    for (int i = 0; i < kept_count; i++)
+        biggest = MAX(biggest, kept[i].size);
+    check_buf = fio_malloc(biggest);
+    if (!kept_data || !check_buf)
         return "Not enough memory";
     for (int i = 0; i < kept_count; i++)
     {
@@ -289,12 +296,7 @@ static int check_kept(const struct kept * k, uint8_t * buf)
 
 static const char * restore_files()
 {
-    uint32_t biggest = 64;
-    for (int i = 0; i < kept_count; i++)
-        biggest = MAX(biggest, kept[i].size);
-    uint8_t * buf = fio_malloc(biggest);
-    if (!buf)
-        return "Not enough memory";
+    uint8_t * buf = check_buf;
     const char * err = 0;
     for (int i = 0; i < kept_count && !err; i++)
     {
@@ -310,7 +312,6 @@ static const char * restore_files()
         else if ((!write_kept(k) || !check_kept(k, buf)) && (!write_kept(k) || !check_kept(k, buf)))
             err = "Can't write the ML files";
     }
-    free(buf);
     return err;
 }
 
@@ -363,9 +364,7 @@ static const char * make_bootable()
     if (!sd_driver(dev) || !sd_mounted())
         return "The card is not ready";
     uint32_t sectors = WORD(dev + 96), first = WORD(dev + 100);
-    uint8_t * buf = fio_malloc((1 + 2 * MARK_SECTORS) * 512);
-    if (!buf)
-        return "Not enough memory";
+    uint8_t * buf = check_buf;
     const char * err = "The card is busy";
     if (!sd_release())
     {
@@ -382,7 +381,6 @@ static const char * make_bootable()
         if (!sd_mounted())
             err = "Take the card out and put it back in";
     }
-    free(buf);
     return err;
 }
 
