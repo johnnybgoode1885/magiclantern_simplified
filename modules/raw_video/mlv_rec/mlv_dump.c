@@ -2175,6 +2175,14 @@ int main (int argc, char *argv[])
     }
 
     
+    /* writing a file erases it, so it must not be one of the files we read */
+    if((autopsy_mode == AUTOPSY_EXTRACT || autopsy_mode == AUTOPSY_EXTRACT_TYPE) && !autopsy_dump
+        && is_input_chunk(autopsy_file, input_filename, in_file_count))
+    {
+        print_msg(MSG_ERROR, "Autopsy file '%s' is also an input file. Choose another name.\n", autopsy_file);
+        return ERR_PARAM;
+    }
+
     if(output_filename || lua_state)
     {
         frame_buffer = malloc(frame_buffer_size);
@@ -2189,6 +2197,8 @@ int main (int argc, char *argv[])
         {
             /* opening the output erases it, so it must not be one of the files we read */
             if(is_input_chunk(output_filename, input_filename, in_file_count)
+                || (inject_filename && same_file(output_filename, inject_filename))
+                || (autopsy_mode && same_file(output_filename, autopsy_file))
                 || (subtract_mode && same_file(output_filename, subtract_filename))
                 || (flatfield_mode && same_file(output_filename, flatfield_filename)))
             {
