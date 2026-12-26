@@ -1385,8 +1385,11 @@ static __attribute__((noinline)) int rawusb_scan_mlv(struct rawusb_mlv_scan *sca
             while (len < sizeof(info.name) && info.name[len]) len++;
             if (info.mode & ATTR_DIRECTORY || len == sizeof(info.name) ||
                 len < 5 || info.name[len - 4] != '.' ||
-                (info.name[len - 3] | 0x20) != 'm' || (info.name[len - 2] | 0x20) != 'l' ||
-                (info.name[len - 1] | 0x20) != 'v' ||
+                (info.name[len - 3] | 0x20) != 'm' ||
+                /* .MLV, and .M00, .M01... for the next pieces of a long take */
+                !(((info.name[len - 2] | 0x20) == 'l' && (info.name[len - 1] | 0x20) == 'v') ||
+                  (info.name[len - 2] >= '0' && info.name[len - 2] <= '9' &&
+                   info.name[len - 1] >= '0' && info.name[len - 1] <= '9')) ||
                 strlen(dirs[d]) + 1 + len >= sizeof(scan->path))
                 continue;
             int item = index++;
