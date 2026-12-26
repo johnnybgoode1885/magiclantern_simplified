@@ -219,8 +219,8 @@ add("power_wake", "Attempt host-backed wake only when verified supported.", obj(
 add("power_shutdown", "Request graceful shutdown. Default refuses active work.", obj({"active_work": {"type": "string", "enum": ["refuse", "stop_and_finalize"]}}), "D", 2)
 add("camera_restart", "Request restart. Returns PHYSICAL_ACTION_REQUIRED if no software restart primitive exists.", obj({"active_work": {"type": "string", "enum": ["refuse", "stop_and_finalize"]}}), "D", 2)
 
-add("diag_status", "Return heap, USB errors, capture and storage statistics.", obj({}), "R", 0, idempotent=True)
-add("diag_logs", "Return bounded diagnostic log records.", obj({"cursor": CUR, "limit": LIM, "level": {"type": "string", "maxLength": 15}}), "R", 0, idempotent=True)
+add("diag_status", "Return heap, handles, battery, temperature, and Canon assert and ML crash counts since start. canon_assert_count is null without rawusb.mo.", obj({}), "R", 0, idempotent=True)
+add("diag_logs", "Return bounded diagnostic log records. The first page also names CRASH and ASSERT logs on the ML card.", obj({"cursor": CUR, "limit": LIM, "level": {"type": "string", "maxLength": 15}}), "R", 0, idempotent=True)
 add("diag_tasks", "Return verified read-only task metadata.", obj({"cursor": CUR, "limit": LIM}), "X", 4, readonly=True)
 add("diag_selftest", "Run a bounded self-test suite.", obj({"suite": {"type": "string", "enum": ["protocol", "storage_scratch", "ram_owned", "read_only"]}}, ["suite"]), "W", 1)
 add("artifact_info", "Return size, hash, media type, source, expiry and local availability.", obj({"artifact_id": AID}, ["artifact_id"]), "R", 0, host=True, idempotent=True)

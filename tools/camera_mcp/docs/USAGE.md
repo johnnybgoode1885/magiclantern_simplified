@@ -95,6 +95,8 @@ tools/call camera_mode_set {"mode":"video"}   # back with "photo"; close menus f
 tools/call video_start {"backend":"canon"}
 tools/call video_stop {"recording_id":"rec-1"}
 tools/call liveview_stream_open {"max_fps":2}
+tools/call diag_status {}   # canon_assert_count needs rawusb.mo; ml_fatal_count comes from the ML core
+tools/call diag_logs {}     # also names CRASHnn.LOG and ASSERTnn.LOG on the ML card, except while recording
 tools/call liveview_stream_next {"stream_id":"<id>","timeout_ms":500}
 ```
 

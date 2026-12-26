@@ -49,6 +49,17 @@ struct mcp_task_attr {
 extern int get_task_info_by_id(int, int, void *);
 extern unsigned int task_max;
 
+/* rawusb.mo is optional: a weak import is 0 when that module is not loaded. */
+extern unsigned rawusb_assert_count(void) __attribute__((weak));
+static struct { char tag[8]; unsigned (*volatile asserts)(void); } rawusb = { "RAWUSB", rawusb_assert_count };
+extern volatile uint32_t ml_5d4_crash_count;
+void plat_fault_counts(int *canon, int *ml)
+{
+    unsigned (*asserts)(void) = rawusb.asserts;
+    *canon = asserts ? (int)asserts() : -1;
+    *ml = (int)ml_5d4_crash_count;
+}
+
 int plat_task_max(void)
 {
     if (task_max < 1 || task_max > 512) return -1;

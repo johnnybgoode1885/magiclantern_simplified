@@ -111,6 +111,8 @@ static void ensure_seed(void)
 
 int plat_now_ms(void) { return clock_ms++; }
 int plat_task_max(void) { return 2; }
+int fake_asserts = -1, fake_crashes;
+void plat_fault_counts(int *canon, int *ml) { *canon = fake_asserts; *ml = fake_crashes; }
 int plat_task_at(int id, char *name, int ncap, uint32_t *pri, uint32_t *state, uint32_t *wait_id)
 {
     const char *src = id == 1 ? "idle" : id == 2 ? "mcpusb" : NULL;

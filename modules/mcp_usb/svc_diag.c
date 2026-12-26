@@ -1,9 +1,40 @@
 #include "mcp_priv.h"
 
+#define CRASH_LOGS_SHOWN 16
+typedef struct { mcp_out *r; int found; } crash_list;
+
+/* The core saves CRASHnn.LOG and ASSERTnn.LOG in the root of the ML card. */
+static void crash_log_visit(void *ctx, const char *name, int dir, uint32_t size, uint32_t mtime)
+{
+    crash_list *l = ctx;
+    size_t n = strlen(name);
+    (void)size; (void)mtime;
+    if (dir || n < 5 || strcmp(name + n - 4, ".LOG") != 0 ||
+        (strncmp(name, "CRASH", 5) != 0 && strncmp(name, "ASSERT", 6) != 0)) return;
+    if (l->found++ >= CRASH_LOGS_SHOWN) return;
+    if (l->found > 1) mcp_putc(l->r, ',');
+    mcp_put_json_str(l->r, name);
+}
+
+/* Not while recording or taking a picture: the card is needed then. */
+static void put_crash_logs(mcp_out *r)
+{
+    char root[4] = { mcp_ml_drive(), ':', '/', 0 };
+    crash_list l = { r, 0 };
+    if (plat_is_recording() || mcp_capture_busy) {
+        mcp_puts(r, ",\"crash_logs\":null,\"crash_log_count\":null");
+        return;
+    }
+    mcp_puts(r, ",\"crash_logs\":[");
+    plat_fs_walk(root, 0, 256, 13, 256, crash_log_visit, &l, NULL, NULL);
+    mcp_puts(r, "],\"crash_log_count\":");
+    mcp_put_i32(r, l.found);
+}
+
 int mcp_svc_diag(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
 {
     if (strcmp(name, "diag_status") == 0) {
-        int bars = 0, temp = 0, temp_c = 0, tasks = 0;
+        int bars = 0, temp = 0, temp_c = 0, tasks = 0, asserts, crashes;
         mcp_write_ok_prefix(r);
         mcp_puts(r, "{\"free_heap\":");
         mcp_put_i32(r, plat_free_mem());
@@ -31,6 +62,11 @@ int mcp_svc_diag(const char *name, const jobject *args, mcp_out *r, mcp_err *err
         mcp_puts(r, ",\"task_max\":");
         tasks = plat_task_max();
         if (tasks > 0) mcp_put_i32(r, tasks); else mcp_puts(r, "null");
+        plat_fault_counts(&asserts, &crashes);
+        mcp_puts(r, ",\"canon_assert_count\":");
+        if (asserts >= 0) mcp_put_i32(r, asserts); else mcp_puts(r, "null");
+        mcp_puts(r, ",\"ml_fatal_count\":");
+        mcp_put_i32(r, crashes);
         mcp_puts(r, ",\"cpu_percent\":null,\"cpu_percent_reason\":\"DryOS does not export a validated CPU utilization counter\",\"recording\":");
         mcp_puts(r, plat_is_recording() ? "true" : "false");
         mcp_putc(r, '}');
@@ -89,6 +125,7 @@ int mcp_svc_diag(const char *name, const jobject *args, mcp_out *r, mcp_err *err
             mcp_put_i32(&co, start + emitted);
             mcp_put_json_str(r, cbuf);
         } else mcp_puts(r, "null");
+        if (start == 0) put_crash_logs(r);
         mcp_putc(r, '}');
         mcp_write_ok_suffix(r);
         return 0;

@@ -546,6 +546,29 @@ static void test_ml_batch_rollback(void)
     expect(strstr(json, "\"status\":\"applied\"") == NULL, "the MCP profile is not settable in a batch");
 }
 
+static void test_faults(void)
+{
+    extern int fake_asserts, fake_crashes;
+    static const char *const files[] = {"B:/CRASH00.LOG", "B:/ASSERT01.LOG", "B:/OTHER.LOG"};
+    char json[8192];
+    const char *status = "{\"jsonrpc\":\"2.0\",\"id\":901,\"method\":\"tools/call\",\"params\":{\"name\":\"diag_status\",\"arguments\":{}}}";
+    const char *logs = "{\"jsonrpc\":\"2.0\",\"id\":902,\"method\":\"tools/call\",\"params\":{\"name\":\"diag_logs\",\"arguments\":{\"limit\":1}}}";
+    unsigned i;
+    rpc(status, json, sizeof(json));
+    expect(strstr(json, "\"canon_assert_count\":null,\"ml_fatal_count\":0") != NULL, "assert count is unknown without rawusb");
+    fake_asserts = 2; fake_crashes = 1;
+    rpc(status, json, sizeof(json));
+    expect(strstr(json, "\"canon_assert_count\":2,\"ml_fatal_count\":1") != NULL, "assert and crash counts are reported");
+    fake_asserts = -1; fake_crashes = 0;
+    rpc(logs, json, sizeof(json));
+    expect(strstr(json, "\"crash_logs\":[],\"crash_log_count\":0") != NULL, "no crash logs");
+    for (i = 0; i < 3; i++) plat_fs_create(files[i], 1);
+    rpc(logs, json, sizeof(json));
+    expect(strstr(json, "CRASH00.LOG") && strstr(json, "ASSERT01.LOG") && !strstr(json, "OTHER.LOG") &&
+           strstr(json, "\"crash_log_count\":2"), "crash logs are named");
+    for (i = 0; i < 3; i++) plat_fs_remove(files[i]);
+}
+
 static void test_menu_and_afma(void)
 {
     char json[2048], req[768], grant[128];
@@ -4499,6 +4522,7 @@ int main(void)
     test_svcrev_batch_full_report();
     test_svcrev_ml_batch_full_report();
     test_menu_and_afma();
+    test_faults();
     test_svcrev_video_late_start();
     test_movie_button_policy();
     test_svcrev_bracket_offset_range();

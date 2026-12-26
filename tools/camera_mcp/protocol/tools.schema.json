@@ -3835,7 +3835,7 @@
     },
     {
       "name": "diag_status",
-      "description": "Return heap, USB errors, capture and storage statistics.",
+      "description": "Return heap, handles, battery, temperature, and Canon assert and ML crash counts since start. canon_assert_count is null without rawusb.mo.",
       "inputSchema": {
         "type": "object",
         "properties": {},
@@ -3853,7 +3853,7 @@
     },
     {
       "name": "diag_logs",
-      "description": "Return bounded diagnostic log records.",
+      "description": "Return bounded diagnostic log records. The first page also names CRASH and ASSERT logs on the ML card.",
       "inputSchema": {
         "type": "object",
         "properties": {
