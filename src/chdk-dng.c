@@ -31,6 +31,7 @@
 #ifdef CONFIG_MAGICLANTERN
 #include "dryos.h"
 #include "property.h"
+#include "lens.h"
 #include "math.h"
 #include "string.h"
 #define umalloc fio_malloc
@@ -781,7 +782,90 @@ static int32_t write_dng(FILE* fd, struct raw_info * raw_info)
 #ifdef CONFIG_MAGICLANTERN
 PROP_HANDLER(PROP_CAM_MODEL)
 {
-    snprintf(cam_name, sizeof(cam_name), (const char *)buf);
+    snprintf(cam_name, sizeof(cam_name), "%s", (const char *)buf);
+}
+
+/* What a neutral object looks like in the RAW data, under a light source
+ * with the given color temperature. Computed from the camera's color matrix. */
+static int32_t neutral_from_kelvin(struct raw_info * raw_info, int32_t kelvin, int32_t neutral[3])
+{
+    if (kelvin < 2000 || kelvin > 12000) return 0;
+
+    /* chromaticity: black body for warm light, daylight otherwise */
+    float t = 1000.0f / kelvin;
+    float x, y;
+    if (kelvin < 4000)
+    {
+        x = -0.2661239f*t*t*t - 0.2343589f*t*t + 0.8776956f*t + 0.179910f;
+        y = kelvin < 2222
+            ? -1.1063814f*x*x*x - 1.34811020f*x*x + 2.18555832f*x - 0.20219683f
+            : -0.9549476f*x*x*x - 1.37418593f*x*x + 2.09137015f*x - 0.16748867f;
+    }
+    else
+    {
+        x = kelvin <= 7000
+            ? -4.6070f*t*t*t + 2.9678f*t*t + 0.09911f*t + 0.244063f
+            : -2.0064f*t*t*t + 1.9018f*t*t + 0.24748f*t + 0.237040f;
+        y = 2.87f*x - 3.0f*x*x - 0.275f;
+    }
+
+    float xyz[3] = { x / y, 1.0f, (1.0f - x - y) / y };
+    float cam[3];
+    for (int i = 0; i < 3; i++)
+    {
+        cam[i] = 0;
+        for (int j = 0; j < 3; j++)
+        {
+            int32_t num = raw_info->color_matrix1[(i*3+j)*2];
+            int32_t den = raw_info->color_matrix1[(i*3+j)*2+1];
+            if (!den) return 0;
+            cam[i] += xyz[j] * num / den;
+        }
+        if (!(cam[i] > 0)) return 0;
+    }
+
+    for (int i = 0; i < 3; i++)
+    {
+        neutral[i] = (int32_t)(cam[i] / cam[1] * 1000000);
+    }
+    return 1;
+}
+
+/* AsShotNeutral from the camera's current white balance setting */
+static void dng_set_wb_from_camera(struct raw_info * raw_info)
+{
+    int32_t neutral[3];
+    int32_t kelvin = 5200;
+
+    switch (lens_info.wb_mode)
+    {
+        case WB_AUTO:           /* Canon keeps its estimation there, on some models */
+        case WB_KELVIN:         kelvin = lens_info.kelvin; break;
+        case WB_SHADE:          kelvin = 7000; break;
+        case WB_CLOUDY:         kelvin = 6000; break;
+        case WB_TUNGSTEN:       kelvin = 3200; break;
+        case WB_FLUORESCENT:    kelvin = 4000; break;
+        case WB_FLASH:          kelvin = 6000; break;
+        case WB_CUSTOM:
+        {
+            int32_t r = lens_info.WBGain_R;
+            int32_t g = lens_info.WBGain_G;
+            int32_t b = lens_info.WBGain_B;
+            if (r > 0 && g > 0 && b > 0 && r < 65536 && g < 65536 && b < 65536)
+            {
+                /* same meaning as in MLV files */
+                dng_set_wbgain(r, g, 1, 1, b, g);
+                return;
+            }
+            break;
+        }
+    }
+
+    if (neutral_from_kelvin(raw_info, kelvin, neutral) ||
+        neutral_from_kelvin(raw_info, 5200, neutral))
+    {
+        dng_set_wbgain(neutral[0], 1000000, 1, 1, neutral[2], 1000000);
+    }
 }
 #endif
 
@@ -799,6 +883,10 @@ int save_dng(char* filename, struct raw_info * raw_info)
     raw_info->jpeg.height = raw_info->height;
     #endif
     
+    #ifdef CONFIG_MAGICLANTERN
+    dng_set_wb_from_camera(raw_info);
+    #endif
+
     FILE* f = FIO_CreateFile(filename);
     if (!f) return 0;
     int32_t ok = write_dng(f, raw_info);
