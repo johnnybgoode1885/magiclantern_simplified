@@ -1986,7 +1986,7 @@ static void fps_task()
         {
             int current_fps = fps_get_current_x1000();
             if (current_fps == 0)
-                return;
+                continue; /* LiveView closed meanwhile */
             char msg[30];
             snprintf(msg, sizeof(msg), "FPS override: %d.%03d",
                 current_fps/1000, current_fps%1000
