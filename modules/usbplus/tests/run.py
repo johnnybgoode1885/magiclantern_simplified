@@ -40,7 +40,9 @@ with tempfile.TemporaryDirectory() as tmp:
     pair = Path(tmp) / "paired.o"
     run("arm-none-eabi-ld", "-r", "modules/usbplus/recorder/build/mlv_lite.mo",
         "modules/usbplus/build/rawusb.mo", "-o", pair)
-    required = set(subprocess.check_output(["arm-none-eabi-nm", "-u", pair], text=True).split()) - {"U"}
+    # The loader sets a missing weak import to zero, so only "U" names are required.
+    undefined = subprocess.check_output(["arm-none-eabi-nm", "-u", pair], text=True).splitlines()
+    required = {line.split()[1] for line in undefined if line.split()[0] == "U"}
     if required - exports:
         sys.exit(f"missing paired symbols {sorted(required - exports)}")
     print(len(required), "resolved paired imports")
