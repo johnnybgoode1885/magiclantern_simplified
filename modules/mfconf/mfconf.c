@@ -1,12 +1,13 @@
 /*
  * Manual focus confirmation for lenses without electronic contacts.
  *
- * Live View only. Measures image sharpness (luma gradient energy) in a box at
+ * Focus confirmation is Live View only. Measures image sharpness (luma gradient energy) in a box at
  * the centre of the Live View image, tracks the sharpest point reached while
  * the focus ring is turned, and shows "IN FOCUS" (optionally beeps) when the
  * image is back at that peak. No lens communication, no Canon AF state is
  * touched, and no firmware memory is written: the module only reads the
- * Live View YUV buffer that ML's own overlays use.
+ * Live View YUV buffer that ML's own overlays use for focus confirmation.
+ * Separate optional exposure controls can request a Canon shutter speed.
  *
  * Viewfinder (phase-detect) confirmation is not possible this way; see
  * doc/research/manual-focus.md.
@@ -183,19 +184,21 @@ static int take_menu_request(volatile int *slot)
 #include "record_ui.h"
 #include "continuity_ui.h"
 #include "scene_ui.h"
+#include "property.h"
+#include "notify_box.h"
 #include "exposure_ui.h"
+#include "cine_ei_ui.h"
 #include "ramp_ui.h"
 #include "interval_ui.h"
 #include "focus.h"
 #include "review_ui.h"
-#include "property.h"
-#include "notify_box.h"
 #include "shoot_clock_ui.h"
 #include "travel_ui.h"
 
 static unsigned int mf_poll(unsigned int ctx)
 {
     (void) ctx;
+    if (is_5d4) { angle_poll(); ei_poll(); }
     if (is_5d4) { marks_poll(); path_poll(); travel_poll(); framing_poll(); grid_poll(); template_poll(); sequence_poll(); hdr_prompt_poll(); cue_poll(); health_poll(); scene_poll(); watch_poll(); }
 
     if (!should_run())
@@ -325,6 +328,7 @@ static unsigned int mf_init(void)
         menu_add("Shoot", match_menu, COUNT(match_menu));
         menu_add("Shoot", continuity_menu, COUNT(continuity_menu));
         menu_add("Movie", angle_menu, COUNT(angle_menu));
+        menu_add("Movie", ei_menu, COUNT(ei_menu));
         menu_add("Shoot", ramp_menu, COUNT(ramp_menu));
         menu_add("Shoot", exposure_menu, COUNT(exposure_menu));
         menu_add("Shoot", clock_menu, COUNT(clock_menu));
@@ -363,6 +367,8 @@ static unsigned int mf_deinit(void)
         menu_remove("Shoot", match_menu, COUNT(match_menu));
         menu_remove("Shoot", continuity_menu, COUNT(continuity_menu));
         menu_remove("Movie", angle_menu, COUNT(angle_menu));
+        menu_remove("Movie", ei_menu, COUNT(ei_menu));
+        ei_release();
         menu_remove("Shoot", ramp_menu, COUNT(ramp_menu));
         menu_remove("Shoot", exposure_menu, COUNT(exposure_menu));
         menu_remove("Shoot", clock_menu, COUNT(clock_menu));
