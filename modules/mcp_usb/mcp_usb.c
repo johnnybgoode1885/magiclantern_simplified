@@ -240,6 +240,11 @@ static MENU_UPDATE_FUNC(mcp_update_confirm)
     MENU_SET_HELP("Arm one privileged MCP operation. The model cannot set this.");
 }
 
+int mcp_menu_own(const void *priv)
+{
+    return priv == &mcp_menu_writes || priv == &mcp_menu_confirm || priv == &mcp_priv_confirm;
+}
+
 static struct menu_entry mcp_menu[] = {
     {
         .name = "MCP USB writes",

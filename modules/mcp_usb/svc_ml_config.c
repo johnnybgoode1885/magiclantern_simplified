@@ -14,10 +14,181 @@ static int ml_rollback(char prev_key[][48], const int *prev_val, int prev_n)
     return ok;
 }
 
+/* Entries with a select function that were approved before modules could mark them.
+ * NULL entry = every entry of that submenu. */
+static const char *const menu_allow[][2] = {
+    {"Auto exposure", NULL},
+    {"DotTune AFMA", "Scan type"},
+    {"DotTune AFMA", "Scan passes"},
+    {"RAW video", "Resolution"},
+    {"RAW video", "Frame buffers"},
+    {"RAW video", "Write while recording"},
+    {"RAW video", "RAW card"},
+    {"RAW video", "Frame rate"},
+    {"RAW video", "4K on two cards"},
+    {"HDR+ / Night Sight", "Shots"},
+    {"HDR+ / Night Sight", "Method"},
+};
+/* Plain numbers that other ML code later turns into more than an ML setting; the menu data
+ * cannot show that. New modules use SCRIPT_SET_NO instead.
+ * NULL matches any menu or any entry. */
+static const char *const menu_deny[][3] = {
+    {NULL, "Preferred card", "changes a stored Canon setting"},
+    {"Image file naming", NULL, "changes Canon's file numbers"},
+    {NULL, "Force style for REC", "changes a stored Canon setting"},
+    {NULL, "HDR video", "changes stored Canon settings"},
+    {NULL, "TG MMIO reads", "reads camera hardware directly"},
+    {"Film simulation", "Engine", "may change Canon's white balance"},
+    {"Film simulation", "Stock", "may change Canon's white balance"},
+    {"Film simulation", "White balance", "may change Canon's white balance"},
+    {"Ramping options", "Enabled", "changes Canon's exposure settings"},
+    {NULL, "Custom file prefix", "changes Canon's file names"},
+};
+
+static const char *menu_denied(const mcp_menu_item *it)
+{
+    unsigned i;
+    for (i = 0; i < sizeof(menu_deny) / sizeof(menu_deny[0]); i++)
+        if ((!menu_deny[i][0] || strcmp(menu_deny[i][0], it->menu) == 0) &&
+            (!menu_deny[i][1] || strcmp(menu_deny[i][1], it->name) == 0)) return menu_deny[i][2];
+    return 0;
+}
+
+const char *mcp_menu_why(const mcp_menu_item *it, int same_name)
+{
+    const char *why;
+    unsigned i;
+    if (it->own) return "MCP's own settings change only on the camera";
+    if (it->modules) return "modules have their own tools";
+    if (same_name > 1) return "another entry has the same names";
+    if (it->mark == 2) return "its module does not allow it";
+    if ((why = menu_denied(it))) return why;
+    if (it->starts) return "starts an action or opens a submenu";
+    if (it->mark == 1) return 0;
+    for (i = 0; i < sizeof(menu_allow) / sizeof(menu_allow[0]); i++)
+        if (strcmp(menu_allow[i][0], it->menu) == 0 &&
+            (!menu_allow[i][1] || strcmp(menu_allow[i][1], it->name) == 0)) return 0;
+    if (it->hidden) return "hidden in the menu";
+    if (it->handler) return "runs its own function, which its module has not marked as a plain setting";
+    if (it->action || !it->number) return "shows information or opens a submenu";
+    if (it->max <= it->min) return "has no range";
+    return 0;
+}
+
+/* Number of entries with these exact names; *it is the last one. */
+static int menu_find(const char *menu, const char *entry, mcp_menu_item *it)
+{
+    mcp_menu_item now;
+    int n = 0;
+    memset(&now, 0, sizeof(now));
+    while (plat_ml_menu_next(&now))
+        if (strcmp(now.menu, menu) == 0 && strcmp(now.name, entry) == 0) { *it = now; n++; }
+    return n;
+}
+
+#define MENU_CHOICES 32
+static void menu_put(mcp_out *r, const mcp_menu_item *it, const char *text, const char *why)
+{
+    int i;
+    mcp_puts(r, "{\"menu\":");
+    mcp_put_json_str(r, it->menu);
+    mcp_puts(r, ",\"entry\":");
+    mcp_put_json_str(r, it->name);
+    mcp_puts(r, ",\"value\":");
+    if (it->number) mcp_put_i32(r, it->value); else mcp_puts(r, "null");
+    mcp_puts(r, ",\"text\":");
+    if (text) mcp_put_json_str(r, text); else mcp_puts(r, "null");
+    if (it->number && it->max > it->min) {
+        mcp_puts(r, ",\"min\":");
+        mcp_put_i32(r, it->min);
+        mcp_puts(r, ",\"max\":");
+        mcp_put_i32(r, it->max);
+        if (it->choices && (uint32_t)it->max - (uint32_t)it->min < MENU_CHOICES) {
+            mcp_puts(r, ",\"choices\":[");
+            for (i = 0; i <= it->max - it->min; i++) {
+                if (i) mcp_putc(r, ',');
+                mcp_put_json_str(r, it->choices[i] ? it->choices[i] : "");
+            }
+            mcp_putc(r, ']');
+        }
+    }
+    mcp_puts(r, ",\"settable\":");
+    mcp_puts(r, why ? "false" : "true");
+    if (why) {
+        mcp_puts(r, ",\"why\":");
+        mcp_put_json_str(r, why);
+    }
+    mcp_putc(r, '}');
+}
+
+/* Ends a page early rather than overflow the reply, which carries every byte twice. */
+#define MENU_PAGE (MCP_JSON_MAX / 3)
+static int ml_menu_list(const jobject *args, mcp_out *r, mcp_err *err)
+{
+    char only[36], cursor[32], part[2048], text[36];
+    mcp_menu_item it, same;
+    uint32_t start = 0;
+    int32_t limit = 16;
+    int n = 0, sent = 0, used = 0, more = 0;
+    if (json_get_str(args, "menu", only, sizeof(only), 0, err) < 0) return -1;
+    if (json_get_str(args, "cursor", cursor, sizeof(cursor), 0, err) < 0) return -1;
+    if (json_get_i32(args, "limit", &limit, 0, err) < 0) return -1;
+    if (limit < 1 || limit > 32) limit = 16;
+    memset(&it, 0, sizeof(it));
+    while (plat_ml_menu_next(&it)) if (!only[0] || strcmp(it.menu, only) == 0) n++;
+    if (only[0] && !n) {
+        mcp_err_set(err, "NOT_FOUND", "no such ML menu", 0, "not_applied");
+        return -1;
+    }
+    if (mcp_cursor_u32(cursor, (uint32_t)n, &start, err) < 0) return -1;
+    mcp_write_ok_prefix(r);
+    mcp_puts(r, "{\"total\":");
+    mcp_put_i32(r, n);
+    mcp_puts(r, ",\"entries\":[");
+    memset(&it, 0, sizeof(it));
+    n = 0;
+    while (plat_ml_menu_next(&it)) {
+        mcp_out o;
+        const char *why, *shown = 0;
+        int count;
+        if (only[0] && strcmp(it.menu, only)) continue;
+        if (n++ < (int)start) continue;
+        if (sent >= limit) { more = 1; break; }
+        count = menu_find(it.menu, it.name, &same);
+        why = mcp_menu_why(&it, count);
+        /* Text functions of entries without a number, and of the refused ones here, may draw on the screen. */
+        if (count == 1 && !it.modules && (!it.draws || (it.number && !menu_denied(&it))) &&
+            plat_ml_menu_text(it.menu, it.name, text, sizeof(text)) == 0) shown = text;
+        mcp_out_init(&o, part, sizeof(part));
+        menu_put(&o, &it, shown, why);
+        if (o.err) {        /* choices too long for one entry */
+            it.choices = 0;
+            mcp_out_init(&o, part, sizeof(part));
+            menu_put(&o, &it, shown, why);
+        }
+        if (sent && used + o.len > MENU_PAGE) { more = 1; break; }
+        if (sent++) mcp_putc(r, ',');
+        mcp_puts(r, part);
+        used += o.len;
+    }
+    mcp_puts(r, "],\"next_cursor\":");
+    if (more) {
+        mcp_out o;
+        mcp_out_init(&o, cursor, sizeof(cursor));
+        mcp_put_u32(&o, start + (uint32_t)sent);
+        mcp_put_json_str(r, cursor);
+    } else mcp_puts(r, "null");
+    mcp_putc(r, '}');
+    mcp_write_ok_suffix(r);
+    return 0;
+}
+
 static int ml_menu(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
 {
     char menu[36], entry[36], text[36];
-    int value = 0, rc;
+    mcp_menu_item it;
+    const char *refused;
+    int rc, count;
     int32_t want = 0;
     int set = strcmp(name, "ml_menu_set") == 0;
     if (strcmp(name, "ml_menu_run") == 0) {
@@ -43,39 +214,40 @@ static int ml_menu(const char *name, const jobject *args, mcp_out *r, mcp_err *e
         mcp_write_ok_suffix(r);
         return 0;
     }
+    if (strcmp(name, "ml_menu_list") == 0) return ml_menu_list(args, r, err);
     if (json_get_str(args, "menu", menu, sizeof(menu), 1, err) < 0) return -1;
     if (json_get_str(args, "entry", entry, sizeof(entry), 1, err) < 0) return -1;
-    if (set) {
-        if (json_get_i32(args, "value", &want, 1, err) < 0) return -1;
-        rc = plat_ml_menu_set(menu, entry, want);
-        if (rc == -2) {
-            mcp_err_set(err, "UNSUPPORTED", "this menu entry is not on the settable list", 0, "not_applied");
-            return -1;
-        }
-        if (rc == -4) {
-            mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "a clip is recording or saving; stop it first", 1, "not_applied");
-            return -1;
-        }
-        if (rc == -3) {
-            mcp_err_set(err, "INVALID_ARGUMENT", "the menu did not accept this value; read it back", 0, "unknown");
-            return -1;
-        }
-        if (rc == 0) mcp_bump_revision();
-    } else rc = 0;
-    if (rc < 0 || plat_ml_menu_get(menu, entry, &value, text, sizeof(text)) < 0) {
+    if (set && json_get_i32(args, "value", &want, 1, err) < 0) return -1;
+    count = menu_find(menu, entry, &it);
+    if (!count) {
         mcp_err_set(err, "NOT_FOUND", "no such ML menu entry", 0, "not_applied");
         return -1;
     }
+    refused = mcp_menu_why(&it, count);
+    if (set) {
+        if (refused) {
+            mcp_err_set(err, "UNSUPPORTED", refused, 0, "not_applied");
+            return -1;
+        }
+        if (it.raw && plat_ml_menu_recording()) {
+            mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "a clip is recording or saving; stop it first", 1, "not_applied");
+            return -1;
+        }
+        if (!it.handler && it.number && it.max > it.min && (want < it.min || want > it.max)) {
+            mcp_err_set(err, "INVALID_ARGUMENT", "value is outside the range of this menu entry", 0, "not_applied");
+            return -1;
+        }
+        rc = plat_ml_menu_write(menu, entry, want);
+        if (!menu_find(menu, entry, &it) || !rc || (!it.handler && it.number && it.value != want)) {
+            mcp_err_set(err, "INVALID_ARGUMENT", "the menu did not accept this value; read it back", 0, "unknown");
+            return -1;
+        }
+        mcp_bump_revision();
+    }
+    /* Asked for by name, so its text function runs even if it may draw; never with a double name. */
+    rc = count == 1 ? plat_ml_menu_text(menu, entry, text, sizeof(text)) : -1;
     mcp_write_ok_prefix(r);
-    mcp_puts(r, "{\"menu\":");
-    mcp_put_json_str(r, menu);
-    mcp_puts(r, ",\"entry\":");
-    mcp_put_json_str(r, entry);
-    mcp_puts(r, ",\"value\":");
-    mcp_put_i32(r, value);
-    mcp_puts(r, ",\"text\":");
-    mcp_put_json_str(r, text);
-    mcp_putc(r, '}');
+    menu_put(r, &it, rc < 0 ? 0 : text, refused);
     mcp_write_ok_suffix(r);
     return 0;
 }

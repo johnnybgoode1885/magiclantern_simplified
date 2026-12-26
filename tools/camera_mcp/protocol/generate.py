@@ -191,8 +191,9 @@ add("ml_settings_load", "Reload ML settings only if a safe live reload exists.",
 add("ml_settings_export", "Export sanitized typed ML configuration.", obj({"scope": {"type": "string", "maxLength": 15}, "module_id": MODID}), "R", 0, idempotent=True)
 add("ml_settings_import", "Validate or apply an ML configuration artifact. dry_run defaults to true.", obj({"artifact_id": AID, "dry_run": BOOL, "persist": BOOL}, ["artifact_id"]), "D", 2)
 
-add("ml_menu_get", "Read one ML menu entry by its menu and entry names: number and displayed text.", obj({"menu": {"type": "string", "maxLength": 34}, "entry": {"type": "string", "maxLength": 34}}, ["menu", "entry"]), "R", 0, idempotent=True)
-add("ml_menu_set", "Set one listed ML menu entry to a number. Only entries on the camera's list are accepted.", obj({"menu": {"type": "string", "maxLength": 34}, "entry": {"type": "string", "maxLength": 34}, "value": I32}, ["menu", "entry", "value"]), "W", 1)
+add("ml_menu_list", "List ML menu entries as they are now, submenus included: number, shown text, range or choices, and whether ml_menu_set may change it. text is null where reading it could draw on the screen.", obj({"menu": {"type": "string", "maxLength": 34}, "cursor": CUR, "limit": LIM}), "R", 0, idempotent=True)
+add("ml_menu_get", "Read one ML menu entry by its menu and entry names, as in ml_menu_list.", obj({"menu": {"type": "string", "maxLength": 34}, "entry": {"type": "string", "maxLength": 34}}, ["menu", "entry"]), "R", 0, idempotent=True)
+add("ml_menu_set", "Set one ML menu entry to a number. ml_menu_list says which entries are settable.", obj({"menu": {"type": "string", "maxLength": 34}, "entry": {"type": "string", "maxLength": 34}, "value": I32}, ["menu", "entry", "value"]), "W", 1)
 add("ml_menu_run", "Run one listed ML action: make a creative picture from the newest RAW clip, stop making it, save the armed pre-capture, merge the newest HDR+ burst, or cancel that merge.", obj({"action": {"type": "string", "enum": ["creative_make", "creative_stop", "precapture_save", "hdr_merge", "hdr_cancel"]}}, ["action"]), "W", 1)
 
 add("ml_core_info", "Return running build, card build if readable, ABI, config schema and update status.", obj({}), "R", 0, idempotent=True)

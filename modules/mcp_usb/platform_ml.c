@@ -1903,73 +1903,73 @@ int plat_ml_setting_set(const char *key, int value)
 }
 int plat_ml_setting_save(void) { config_save(); return 0; }
 
-/* Entries a host may change. NULL entry = every entry of that submenu.
- * Never list the MCP menu or an entry that starts an action. */
-static const char *const menu_allow[][2] = {
-    {"Expo", "Auto exposure"},
-    {"Auto exposure", NULL},
-    {"Shoot", "Post Deflicker"},
-    {"Post Deflicker", NULL},
-    {"DotTune AFMA", "Scan type"},
-    {"DotTune AFMA", "Scan passes"},
-    {"Movie", "RAW video"},
-    {"Movie", "Long movies"},
-    {"Long movies", "New file every"},
-    {"RAW video", "Resolution"},
-    {"RAW video", "Frame buffers"},
-    {"RAW video", "Write while recording"},
-    {"RAW video", "RAW card"},
-    {"RAW video", "Frame rate"},
-    {"RAW video", "Pre-record"},
-    {"RAW video", "Pre trigger"},
-    {"RAW video", "4K on two cards"},
-    {"Overlay", "LCD aid"},
-    {"LCD aid", "Large preview"},
-    {"Overlay", "Film simulation"},
-    {"Film simulation", "Motion"},
-    {"Film simulation", "Wear"},
-    {"Creative modes", "Look"},
-    {"Creative modes", "Start at"},
-    {"Creative modes", "Seconds to use"},
-    {"Creative modes", "Direction"},
-    {"Creative modes", "Slit width"},
-    {"Creative modes", "Slit position"},
-    {"Creative modes", "ND strength"},
-    {"Creative modes", "Horizon"},
-    {"Creative modes", "ND edge"},
-    {"Creative modes", "Blend"},
-    {"HDR+ / Night Sight", "Shots"},
-    {"HDR+ / Night Sight", "Method"},
-};
+extern struct menu *menu_get_root(void);
+static int menu_in(const struct menu *m, const char *name)
+{
+    int up;
+    for (up = 0; m && up < 8; up++, m = m->parent_menu)
+        if (strcmp(m->name, name) == 0) return 1;
+    return 0;
+}
 
-int plat_ml_menu_get(const char *menu, const char *entry, int *value, char *text, int cap)
+static const struct menu *menu_named(const struct menu *m)
+{
+    while (m && m->no_name_lookup) m = m->next;
+    return m;
+}
+
+/* The same entries that ML's own look-up by name finds. The tree only changes while modules load. */
+int plat_ml_menu_next(mcp_menu_item *it)
+{
+    const struct menu *m = it->at_menu;
+    const struct menu_entry *e = it->at_entry;
+    if (m) e = e->next;
+    else if ((m = menu_named(menu_get_root()))) e = m->children;
+    for (;;) {
+        while (e && e->placeholder) e = e->next;
+        if (e || !m) break;
+        if ((m = menu_named(m->next))) e = m->children;
+    }
+    if (!e) return 0;
+    it->at_menu = m;
+    it->at_entry = e;
+    it->menu = m->name;
+    it->name = e->name;
+    it->choices = (const char *const *)e->choices;
+    it->number = IS_ML_PTR(e->priv) && !((uintptr_t)e->priv & 3);
+    it->value = it->number ? *(int *)e->priv : 0;
+    it->min = e->min;
+    it->max = e->max;
+    it->handler = e->select != 0;
+    it->starts = e->select == run_in_separate_task || e->select == (menu_select_func)menu_open_submenu;
+    it->action = e->icon_type == IT_ACTION || e->icon_type == IT_SUBMENU;
+    it->hidden = e->shidden;
+    it->draws = e->update != 0;
+    it->own = menu_in(m, "MCP") || mcp_menu_own(e->priv);
+    it->modules = menu_in(m, "Modules") || menu_in(m, "Modules debug");
+    it->raw = menu_in(m, "RAW video") || strcmp(e->name, "RAW video") == 0;
+    it->mark = e->script_set;
+    return 1;
+}
+
+int plat_ml_menu_text(const char *menu, const char *entry, char *text, int cap)
 {
     struct menu_display_info info;
     char *shown;
-    int v = menu_get_value_from_script(menu, entry);
-    if (v == INT_MIN) return -1;
     memset(&info, 0, sizeof(info));
     shown = menu_get_str_value_from_script(menu, entry, &info);
     if (!shown) return -1;
-    *value = v;
     strncpy(text, shown, (size_t)cap - 1);
     text[cap - 1] = 0;
     return 0;
 }
 
-int plat_ml_menu_set(const char *menu, const char *entry, int value)
+int plat_ml_menu_write(const char *menu, const char *entry, int value)
 {
-    unsigned i;
-    int r;
-    for (i = 0; i < sizeof(menu_allow) / sizeof(menu_allow[0]); i++)
-        if (strcmp(menu_allow[i][0], menu) == 0 &&
-            (!menu_allow[i][1] || strcmp(menu_allow[i][1], entry) == 0)) break;
-    if (i == sizeof(menu_allow) / sizeof(menu_allow[0])) return -2;
-    if (RECORDING && (strcmp(menu, "RAW video") == 0 || strcmp(entry, "RAW video") == 0)) return -4;
-    r = menu_set_value_from_script(menu, entry, value);
-    if (r == INT_MIN) return -1;
-    return r == 1 ? 0 : -3;
+    return menu_set_value_from_script(menu, entry, value) == 1;
 }
+
+int plat_ml_menu_recording(void) { return RECORDING; }
 
 /* longexp.mo is optional too. longexp_run(1) starts, longexp_run(0) stops. 1 = done, 0 = refused. */
 extern int longexp_run(int) __attribute__((weak));
