@@ -23,7 +23,7 @@ static fake_file files[MCP_FS_FILES];
 static int writes_unlocked = 1;
 static int profile = 4;
 static int fake_lv;
-static int fake_recording;
+int fake_recording;
 static int fake_clip_n;
 static char fake_clip[40];
 static char fake_mode[8] = "photo";
@@ -1100,10 +1100,12 @@ mcp_menu_item host_menu[] = {
     {.menu = "Expo", .name = "Twice", .number = 1, .max = 9},
     {.menu = "Expo", .name = "Twice", .number = 1, .max = 9},
     {.menu = "Expo", .name = "Hidden", .number = 1, .max = 9, .hidden = 1},
-    {.menu = "Movie", .name = "RAW video", .number = 1, .max = 1, .choices = menu_onoff, .raw = 1},
-    {.menu = "RAW video", .name = "Frame rate", .number = 1, .handler = 1, .max = 1, .raw = 1},
-    {.menu = "RAW video", .name = "1080p format", .number = 1, .handler = 1, .max = 6, .raw = 1},
-    {.menu = "RAW video", .name = "4K on two cards", .number = 1, .handler = 1, .max = 1, .raw = 1},
+    {.menu = "Movie", .name = "RAW video", .number = 1, .max = 1, .choices = menu_onoff},
+    {.menu = "RAW video", .name = "Frame rate", .number = 1, .handler = 1, .max = 1},
+    {.menu = "RAW video", .name = "1080p format", .number = 1, .handler = 1, .max = 6},
+    {.menu = "RAW video", .name = "4K on two cards", .number = 1, .handler = 1, .max = 1},
+    {.menu = "Movie", .name = "Two-card RAW", .number = 1, .max = 1},
+    {.menu = "Film simulation", .name = "Stock", .number = 1, .max = 9},
     {.menu = "Debug", .name = "Task list", .action = 1, .draws = 1},
     {.menu = "Modules debug", .name = "Disable all modules", .number = 1, .max = 1, .modules = 1},
     {.menu = "MCP", .name = "MCP USB writes", .number = 1, .value = 3, .max = 4, .own = 1},

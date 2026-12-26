@@ -571,7 +571,7 @@ static void test_faults(void)
 
 extern mcp_menu_item host_menu[];
 extern const int host_menu_n;
-extern int host_menu_drawn;
+extern int host_menu_drawn, fake_recording;
 
 static void test_menu_list_and_rules(void)
 {
@@ -579,10 +579,14 @@ static void test_menu_list_and_rules(void)
         {"Overlay", "Peak threshold", "\"value\":20", 20},
         {"Expo", "Marked", "\"value\":4", 4},
         {"RAW video", "Frame rate", "\"value\":1", 1},
-        {"RAW video", "1080p format", "\"value\":5", 5},
+        {"RAW video", "1080p format", "\"value\":6", 6},
+        {"RAW video", "1080p format", "outside the range", 5},
+        {"RAW video", "Frame rate", "outside the range", 2},
+        {"Film simulation", "Stock", "\"value\":3", 3},
         /* One RAW recorder at a time; turning one off is always allowed. */
         {"Movie", "RAW video", "\"value\":1", 1},
         {"RAW video", "4K on two cards", "other RAW recorder", 1},
+        {"Movie", "Two-card RAW", "other RAW recorder", 1},
         {"RAW video", "4K on two cards", "\"value\":0", 0},
         {"Movie", "RAW video", "\"value\":0", 0},
         {"RAW video", "4K on two cards", "\"value\":1", 1},
@@ -621,6 +625,12 @@ static void test_menu_list_and_rules(void)
         if (sets[i].want[0]) expect(strstr(json, sets[i].want) != NULL, sets[i].entry);
         else expect(strstr(json, "\"ok\":true") == NULL, "an empty menu name is refused");
     }
+    for (i = 0; i < 1001; i++) plat_now_ms();    /* stay under 40 calls a second */
+    fake_recording = 1;
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":906,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_menu_set\",\"arguments\":"
+        "{\"menu\":\"Overlay\",\"entry\":\"Peak threshold\",\"value\":30},\"_mcp\":{\"op_id\":\"msrec\"}}}", json, sizeof(json));
+    expect(strstr(json, "NOT_AVAILABLE_IN_STATE") != NULL, "no menu change while recording");
+    fake_recording = 0;
     for (i = 0; i < host_menu_n; i++)
         if (host_menu[i].own) expect(host_menu[i].value == keep[i].value, "no name reaches the MCP menu");
     /* Every entry comes once over pages of any size, and nothing draws. */
@@ -645,7 +655,7 @@ static void test_menu_list_and_rules(void)
         expect(atoi(q + 15) > at, "the cursor moves on");
         at = atoi(q + 15);
     }
-    expect(found == host_menu_n && pages == 4, "each entry is listed once");
+    expect(found == host_menu_n && pages == 5, "each entry is listed once");
     for (i = 0; i < host_menu_n; i++) expect(seen[i] >= 1, host_menu[i].name);
     expect(host_menu_drawn == 1, "only the text of a numeric entry was asked from its module");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":903,\"method\":\"tools/call\",\"params\":{\"name\":\"ml_menu_list\",\"arguments\":{\"menu\":\"Card settings\"}}}", json, sizeof(json));
