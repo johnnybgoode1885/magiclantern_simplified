@@ -41,6 +41,14 @@ static int FIO_GetFileSize(const char *p, uint32_t *n)
     *n = st.st_size;
     return 0;
 }
+static int FIO_GetFileSize64(const char *p, uint64_t *n)
+{
+    struct stat st;
+    if (stat(p, &st) || !S_ISREG(st.st_mode)) return -1;
+    if (strstr(p, "NOSIZE")) return -1;
+    *n = st.st_size;
+    return 0;
+}
 static int FIO_FindNextEx(struct fio_dirent *de, struct fio_file *f)
 {
     struct dirent *e = readdir(de->dir);
@@ -61,7 +69,7 @@ static struct fio_dirent *FIO_FindFirstEx(const char *p, struct fio_file *f)
 static void FIO_FindClose(struct fio_dirent *de) { closedir(de->dir); }
 #define FIO_OpenFile(p,mode) (fail_open == 1 ? NULL : fopen(p, (mode) & O_RDWR ? "r+b" : "rb"))
 #define FIO_CreateFile(p) fopen(p, "wb")
-#define FIO_SeekSkipFile(f,x,m) (fseek(f,x,m) ? -1L : ftell(f))
+#define FIO_SeekSkipFile(f,x,m) (fseeko(f,x,m) ? -1L : ftello(f))
 #define FIO_ReadFile(f,b,n) ((int)fread(b,1,n,f))
 static int FIO_WriteFile(FILE *f, void *b, size_t n)
 {

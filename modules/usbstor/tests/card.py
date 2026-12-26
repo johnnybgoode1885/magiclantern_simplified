@@ -78,6 +78,23 @@ def exercise():
     fs.rename(path, "/B/TAKES/NEW.RAW")
     path = "/B/TAKES/NEW.RAW"
     assert fs.getattr(path)["st_size"] == len(data)
+    # A size that cannot be read is an error, not an empty file.
+    Path("B:/TAKES/NOSIZE.MOV").write_bytes(b"data")
+    fs.readdir("/B/TAKES", None)
+    fails(errno.ENOENT, fs.getattr, "/B/TAKES/NOSIZE.MOV")
+    Path("B:/TAKES/NOSIZE.MOV").unlink()
+    # Past 4 GB (sparse file).
+    with open("B:/TAKES/BIG.MOV", "wb") as f:
+        f.seek((5 << 30) + 100)
+        f.write(b"end")
+    big = "/B/TAKES/BIG.MOV"
+    fs.readdir("/B/TAKES", None)
+    assert fs.getattr(big)["st_size"] == (5 << 30) + 103
+    assert fs.read(big, 50, (5 << 30) + 100, None) == b"end"
+    fs.backend.cache.clear()
+    assert fs.getattr(big)["st_size"] == (5 << 30) + 103
+    assert fs.getattr(big)["st_mtime"] == fs.getattr(big)["st_mtime"] == fs.mounted
+    Path("B:/TAKES/BIG.MOV").unlink()
     fails(errno.EIO, fs.rmdir, "/B/TAKES")
     fails(errno.EIO, fs.rmdir, path)
     fs.truncate(path, 0)
