@@ -191,6 +191,8 @@ pub const Reader = struct {
     frame_bytes: usize = 0,
     /// MLVI says that the frames are compressed or delta encoded.
     encoded: bool = false,
+    /// The caller only looks at the stored bytes and does not unpack pixels.
+    accept_encoded: bool = false,
 
     /// Offset of videoClass behind the 16-byte block header in MLVI.
     const VIDEO_CLASS_OFFSET: usize = 16;
@@ -336,7 +338,7 @@ pub const Reader = struct {
         const remaining = @as(usize, hdr.block_size) -| BLOCK_HEADER_SIZE;
         if (remaining < Vidf.PAYLOAD_SIZE) return error.TruncatedVidf;
         // The bytes would be read as packed pixels.
-        if (self.encoded) return error.CompressedVideoNotSupported;
+        if (self.encoded and !self.accept_encoded) return error.CompressedVideoNotSupported;
 
         var hdrbuf: [Vidf.PAYLOAD_SIZE]u8 = undefined;
         const n = try self.underlying.readAll(&hdrbuf);

@@ -1149,6 +1149,7 @@ fn runRawStats(allocator: std.mem.Allocator, args: [][:0]u8) !u8 {
     defer file.close();
 
     var reader = mlv.Reader.init(allocator, file.reader().any());
+    reader.accept_encoded = true;
     defer reader.deinit();
 
     const stdout = std.io.getStdOut().writer();
