@@ -26,7 +26,9 @@ def inspect(path):
             raise ValueError('Unsupported raster')
         stream.seek(0)
         # Sound that did not fit any more can be alone in the last piece.
-        info = scan(stream, audio_only=index > 0)
+        info = scan(stream, audio_only=0 < index == count-1)
+        if not info['video'] and not (audio and info['declared_audio']):
+            raise ValueError(f'The camera cannot play {path.name}: no sound information')
         # The local writer may leave audioFrameCount at zero even with PCM.
         if (info['stop'] != 'eof' or info['video'] != info['declared_video']
                 or info['declared_audio'] not in (0, info['audio'])):
