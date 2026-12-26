@@ -245,7 +245,7 @@ static void worker(void *unused){
         /* Let the camera settle first. Then undo a film WB left from before. */
         if((unsigned)get_ms_clock()-started>=WB_START_MS) {
             int i=current();
-            wb_poll(enabled && !wb_camera && i<STOCKS?stocks[i].kelvin:0,i);
+            wb_poll(enabled && !lcd_only && !wb_camera && i<STOCKS?stocks[i].kelvin:0,i);
         }
         msleep(enabled || applied>=0 ? 10:100);
     }
