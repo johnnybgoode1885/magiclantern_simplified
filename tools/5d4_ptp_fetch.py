@@ -206,7 +206,10 @@ def mlv_get(ptp, index, out):
     chunks = (size + MLV_CHUNK_BYTES - 1) // MLV_CHUNK_BYTES if size is not None else 0x10000
     if chunks > 0x10000:
         raise RuntimeError("file too large for the chunk index")
-    with dest.open("xb") as f:
+    if dest.exists():
+        raise FileExistsError(dest)
+    partial = dest.with_name(dest.name + ".part")
+    with partial.open("wb") as f:
         for chunk in range(chunks):
             for attempt in range(3):
                 code, data = ptp.call(RAWUSB_OPCODE, RAWUSB_MLV_CHUNK | index << 16 | chunk)
@@ -224,9 +227,25 @@ def mlv_get(ptp, index, out):
             if len(data) < MLV_CHUNK_BYTES:
                 break
     print(file=sys.stderr)
-    if size is not None and dest.stat().st_size != size:
-        raise RuntimeError(f"size mismatch: {dest.stat().st_size} != {size}")
+    if size is not None and partial.stat().st_size != size:
+        raise RuntimeError(f"size mismatch: {partial.stat().st_size} != {size}")
+    publish(partial, dest)
     return dest
+
+
+def publish(partial, dest):
+    """Give a complete download its final name, without replacing a file."""
+    import os
+    try:
+        os.link(partial, dest)
+    except FileExistsError:
+        raise
+    except OSError:     # FAT32 and exFAT have no hard links
+        if dest.exists():
+            raise FileExistsError(dest) from None
+        os.rename(partial, dest)
+    else:
+        partial.unlink()
 
 
 def files_copy(path, size, out):
@@ -311,8 +330,7 @@ def copy_stream(fs, path, size, out):
             raise RuntimeError("incomplete file")
         f.flush()
         os.fsync(fd)
-        os.link(partial, dest)
-        partial.unlink()
+        publish(partial, dest)
     elapsed = time.monotonic() - start
     print(f"Files: {size-offset} bytes in {elapsed:.2f}s, {(size-offset)/elapsed/1e6:.2f} MB/s, "
           f"local SHA256 {digest.hexdigest()}", file=sys.stderr)
@@ -393,10 +411,17 @@ def main():
             o = match[-1]
             a.out.mkdir(parents=True, exist_ok=True)
             dest = a.out / o["name"]
-            with dest.open("xb") as f:
+            if dest.exists():
+                raise FileExistsError(dest)
+            partial = dest.with_name(dest.name + ".part")
+            with partial.open("wb") as f:
                 code, _ = ptp.call(0x1009, o["handle"], sink=f.write)
             if code != 0x2001:
-                sys.exit(f"GetObject: {code:#06x}")
+                sys.exit(f"GetObject: {code:#06x}. The incomplete file is {partial}")
+            # PTP cannot give sizes of 4 GB and more.
+            if o["size"] != 0xffffffff and partial.stat().st_size != o["size"]:
+                sys.exit(f"Got {partial.stat().st_size} of {o['size']} bytes. The incomplete file is {partial}")
+            publish(partial, dest)
             print(f"{dest} {dest.stat().st_size} bytes (camera says {o['size']})")
     finally:
         if ptp is not None:
