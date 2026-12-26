@@ -2232,7 +2232,12 @@ void get_spot_yuv_ex(int size_dxb, int dx, int dy, int* Y, int* U, int* V, int d
     int ycb = os.y0 + os.y_ex/2 + dy;
     int xcl = BM2LV_X(xcb);
     int ycl = BM2LV_Y(ycb);
-    int dxl = BM2LV_DX(size_dxb);
+    /* some cameras have half the rows, e.g. 1100D */
+    const int x1 = MAX(xcl - BM2LV_DX(size_dxb), 0);
+    const int x2 = MIN(xcl + BM2LV_DX(size_dxb), MIN((int)width, vram->width) - 1);
+    const int y1 = MAX(ycl - BM2LV_DY(size_dxb), 0);
+    const int y2 = MIN(ycl + BM2LV_DY(size_dxb), vram->height - 1);
+    if (x1 > x2 || y1 > y2) return;
 
     if (erase)
     {
@@ -2255,9 +2260,9 @@ void get_spot_yuv_ex(int size_dxb, int dx, int dy, int* Y, int* U, int* V, int d
     int32_t su = 0, sv = 0; // Y is unsigned, U and V are signed
     int nu = 0, nv = 0;     // a row may have one more U than V, or the other way
     // Sum the values around the center
-    for( y = ycl - dxl ; y <= ycl + dxl ; y++ )
+    for( y = y1 ; y <= y2 ; y++ )
     {
-        for( x = xcl - dxl ; x <= xcl + dxl ; x++ )
+        for( x = x1 ; x <= x2 ; x++ )
         {
             uint16_t p = vr[ x + y * width ];
             sy += (p >> 8) & 0xFF;
@@ -2265,8 +2270,7 @@ void get_spot_yuv_ex(int size_dxb, int dx, int dy, int* Y, int* U, int* V, int d
         }
     }
 
-    const int dx1_two_plus1 = (2 * dxl + 1);
-    sy /= dx1_two_plus1 * dx1_two_plus1;
+    sy /= (x2 - x1 + 1) * (y2 - y1 + 1);
     su /= MAX(nu, 1);
     sv /= MAX(nv, 1);
 
@@ -2481,15 +2485,19 @@ static void spotmeter_step()
     
     int xcl = BM2LV_X(xcb);
     int ycl = BM2LV_Y(ycb);
-    int dxl = BM2LV_DX(dxb);
+    const int x1 = MAX(xcl - BM2LV_DX(dxb), 0);
+    const int x2 = MIN(xcl + BM2LV_DX(dxb), MIN((int)width, vram->width) - 1);
+    const int y1 = MAX(ycl - BM2LV_DY(dxb), 0);
+    const int y2 = MIN(ycl + BM2LV_DY(dxb), vram->height - 1);
+    if (x1 > x2 || y1 > y2) return;
     
     unsigned sy = 0;
     int32_t su = 0, sv = 0; // Y is unsigned, U and V are signed
     int nu = 0, nv = 0;     // a row may have one more U than V, or the other way
     // Sum the values around the center
-    for( y = ycl - dxl ; y <= ycl + dxl ; y++ )
+    for( y = y1 ; y <= y2 ; y++ )
     {
-        for( x = xcl - dxl ; x <= xcl + dxl ; x++ )
+        for( x = x1 ; x <= x2 ; x++ )
         {
             uint16_t p = vr[ x + y * width ];
             sy += (p >> 8) & 0xFF;
@@ -2497,8 +2505,7 @@ static void spotmeter_step()
         }
     }
 
-    const int two_dx1_plus1 = (2 * dxl + 1);
-    sy /= two_dx1_plus1 * two_dx1_plus1;
+    sy /= (x2 - x1 + 1) * (y2 - y1 + 1);
     su /= MAX(nu, 1);
     sv /= MAX(nv, 1);
 
