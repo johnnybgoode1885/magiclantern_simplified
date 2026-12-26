@@ -454,7 +454,7 @@ typedef struct {
     uint8_t starts;     /* that function starts a task or opens a submenu */
     uint8_t action;     /* shown as an action or submenu */
     uint8_t hidden, draws;          /* draws: a function of its module makes the text */
-    uint8_t own, modules, raw;      /* in the MCP menu, the module manager, the RAW video menu */
+    uint8_t own, modules;           /* in the MCP menu, the module manager */
     uint8_t mark;       /* SCRIPT_SET_ from menu.h: 0 auto, 1 yes, 2 no */
 } mcp_menu_item;
 int mcp_menu_own(const void *priv);         /* one of the MCP menu's own variables */

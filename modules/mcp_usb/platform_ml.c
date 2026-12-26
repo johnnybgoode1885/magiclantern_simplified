@@ -1947,7 +1947,6 @@ int plat_ml_menu_next(mcp_menu_item *it)
     it->draws = e->update != 0;
     it->own = menu_in(m, "MCP") || mcp_menu_own(e->priv);
     it->modules = menu_in(m, "Modules") || menu_in(m, "Modules debug");
-    it->raw = menu_in(m, "RAW video") || strcmp(e->name, "RAW video") == 0;
     it->mark = e->script_set;
     return 1;
 }

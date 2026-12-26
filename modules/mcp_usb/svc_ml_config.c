@@ -27,6 +27,10 @@ static const char *const menu_allow[][2] = {
     {"RAW video", "RAW card"},
     {"RAW video", "Frame rate"},
     {"RAW video", "4K on two cards"},
+    {"RAW video", "HDR+ output"},
+    {"Slate and markers", "Scene"},
+    {"Slate and markers", "Shot"},
+    {"Focus Peak", "Threshold"},
     {"HDR+ / Night Sight", "Shots"},
     {"HDR+ / Night Sight", "Method"},
 };
@@ -39,9 +43,6 @@ static const char *const menu_deny[][3] = {
     {NULL, "Force style for REC", "changes a stored Canon setting"},
     {NULL, "HDR video", "changes stored Canon settings"},
     {NULL, "TG MMIO reads", "reads camera hardware directly"},
-    {"Film simulation", "Engine", "may change Canon's white balance"},
-    {"Film simulation", "Stock", "may change Canon's white balance"},
-    {"Film simulation", "White balance", "may change Canon's white balance"},
     {"Ramping options", "Enabled", "changes Canon's exposure settings"},
     {NULL, "Custom file prefix", "changes Canon's file names"},
 };
@@ -85,6 +86,23 @@ static int menu_find(const char *menu, const char *entry, mcp_menu_item *it)
     while (plat_ml_menu_next(&now))
         if (strcmp(now.menu, menu) == 0 && strcmp(now.name, entry) == 0) { *it = now; n++; }
     return n;
+}
+
+/* Why this value cannot be set now, or 0. */
+static const char *menu_value_block(const mcp_menu_item *it, int want)
+{
+    int split = !strcmp(it->name, "4K on two cards") || !strcmp(it->name, "Two-card RAW");
+    if (want && ((split && plat_ml_config("raw.video.enabled")) ||
+                 (!strcmp(it->menu, "Movie") && !strcmp(it->name, "RAW video") && plat_ml_config("raw4k2c.enabled"))))
+        return "turn off the other RAW recorder first";
+    return 0;
+}
+
+/* Checked first: ML steps an entry with a function through its other values until one fits. */
+static int menu_value_ok(const mcp_menu_item *it, int want)
+{
+    if (!strcmp(it->menu, "RAW video") && !strcmp(it->name, "1080p format") && want > 2 && want != 6) return 0;
+    return !it->number || it->max <= it->min || (want >= it->min && want <= it->max);
 }
 
 #define MENU_CHOICES 32
@@ -159,7 +177,10 @@ static int ml_menu_list(const jobject *args, mcp_out *r, mcp_err *err)
         why = mcp_menu_why(&it, count);
         /* Text functions of entries without a number, and of the refused ones here, may draw on the screen. */
         if (count == 1 && !it.modules && (!it.draws || (it.number && !menu_denied(&it))) &&
-            plat_ml_menu_text(it.menu, it.name, text, sizeof(text)) == 0) shown = text;
+            plat_ml_menu_text(it.menu, it.name, text, sizeof(text)) == 0) {
+            shown = text;
+            menu_find(it.menu, it.name, &it);   /* the text function may have changed number and range */
+        }
         mcp_out_init(&o, part, sizeof(part));
         menu_put(&o, &it, shown, why);
         if (o.err) {        /* choices too long for one entry */
@@ -230,16 +251,16 @@ static int ml_menu(const char *name, const jobject *args, mcp_out *r, mcp_err *e
             mcp_err_set(err, "UNSUPPORTED", refused, 0, "not_applied");
             return -1;
         }
-        if (it.raw && plat_ml_menu_recording()) {
+        if (plat_ml_menu_recording()) {
             mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "a clip is recording or saving; stop it first", 1, "not_applied");
             return -1;
         }
-        if (want && it.raw && ((strcmp(entry, "4K on two cards") == 0 && plat_ml_config("raw.video.enabled")) ||
-                               (strcmp(entry, "RAW video") == 0 && plat_ml_config("raw4k2c.enabled")))) {
-            mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "turn off the other RAW recorder first", 0, "not_applied");
+        if ((refused = menu_value_block(&it, want))) {
+            mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", refused, 0, "not_applied");
             return -1;
         }
-        if (!it.handler && it.number && it.max > it.min && (want < it.min || want > it.max)) {
+        /* RAW video / Resolution picks its number and range for the movie mode in its text function. */
+        if (plat_ml_menu_text(menu, entry, text, sizeof(text)) < 0 || !menu_find(menu, entry, &it) || !menu_value_ok(&it, want)) {
             mcp_err_set(err, "INVALID_ARGUMENT", "value is outside the range of this menu entry", 0, "not_applied");
             return -1;
         }
@@ -252,6 +273,7 @@ static int ml_menu(const char *name, const jobject *args, mcp_out *r, mcp_err *e
     }
     /* Asked for by name, so its text function runs even if it may draw; never with a double name. */
     rc = count == 1 ? plat_ml_menu_text(menu, entry, text, sizeof(text)) : -1;
+    if (rc == 0) menu_find(menu, entry, &it);
     mcp_write_ok_prefix(r);
     menu_put(r, &it, rc < 0 ? 0 : text, refused);
     mcp_write_ok_suffix(r);
