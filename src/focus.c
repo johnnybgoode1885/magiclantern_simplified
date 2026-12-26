@@ -376,7 +376,7 @@ static void focus_stack_ensure_preconditions()
         {
             if (focus_stack_check_stop()) return;
             exit_play_qr_mode();
-            focus_stack_check_stop();
+            if (focus_stack_check_stop()) return;
             if (!lv) force_liveview();
             if (lv) break;
             NotifyBoxHide();
