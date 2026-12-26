@@ -16,21 +16,6 @@ static uint32_t told_files;
 int __recording, __recording_custom, shooting_mode, lv, ml_movie, irq_off;
 static int menus, right_camera = 1;
 int is_camera(const char *m, const char *f) { return right_camera && !strcmp(m, "5D4") && !strcmp(f, "1.3.3"); }
-
-static unsigned fixture_mark(unsigned addr)
-{
-    switch (addr) {
-        case 0xfe4130cc: return 0xabc00u;
-        case 0xfe4001f0: return 0xabc01u;
-        case 0xfe400164: return 0xabc02u;
-        case 0xfe401e10: return 0xabc03u;
-        case 0xfe5e2598: return 0xabc04u;
-        case 0xfe5e25a0: return 0xabc05u;
-        case 0xfe5e3084: return 0xabc06u;
-        case 0xfe387284: return 0xabc07u;
-        default: abort();
-    }
-}
 void menu_add(const char *t, struct menu_entry *e, int n) { menus += !strcmp(t, "Movie") && e && n == 1; }
 void menu_remove(const char *t, struct menu_entry *e, int n) { menus -= !strcmp(t, "Movie") && e && n == 1; }
 #define CHECK(x) do { if (!(x)) { printf("line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
@@ -91,7 +76,8 @@ static uint32_t record(uint32_t end, uint64_t card)
     told_files = 99;
     if (ENDSLOT == OURS_END) ended(7, REC + 0x88, rolls + 1);
     else { CHECK(ENDSLOT == CANON_ENDED && !long_movies); CALL_ENDED(7, REC + 0x88, rolls + 1); }
-    CHECK(told_files == (long_movies ? 1 : rolls + 1));     /* no 4 GB message */
+    /* no 4 GB message, except when Canon started the new files itself */
+    CHECK(told_files == (long_movies && card == EXFAT ? 1 : rolls + 1));
     __recording = 0;
     return stop;
 }
@@ -158,4 +144,19 @@ int main(void)
     CHECK(strlen(long_mov_menu[0].help) <= 65 && strlen(long_mov_menu[0].help2) <= 65);
     puts("long_mov: all tests passed");
     return 0;
+}
+
+static unsigned fixture_mark(unsigned addr)
+{
+    switch (addr) {
+        case 0xfe4130cc: return 0xabc00u;
+        case 0xfe4001f0: return 0xabc01u;
+        case 0xfe400164: return 0xabc02u;
+        case 0xfe401e10: return 0xabc03u;
+        case 0xfe5e2598: return 0xabc04u;
+        case 0xfe5e25a0: return 0xabc05u;
+        case 0xfe5e3084: return 0xabc06u;
+        case 0xfe387284: return 0xabc07u;
+        default: abort();
+    }
 }
