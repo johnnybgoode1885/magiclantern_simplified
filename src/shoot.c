@@ -6105,8 +6105,8 @@ shoot_task( void* unused )
                 get_afframe_pos(os.x_ex, os.y_ex, &xcb, &ycb);
                 xcb += os.x0;
                 ycb += os.y0;
-                xcb = COERCE(xcb, os.x0 + (int)detect_size, os.x_max - (int)motion_detect_size );
-                ycb = COERCE(ycb, os.y0 + (int)detect_size, os.y_max - (int)motion_detect_size );
+                xcb = COERCE(xcb, os.x0 + detect_size, os.x_max - detect_size - 1);
+                ycb = COERCE(ycb, os.y0 + detect_size, os.y_max - detect_size - 1);
              }
 
             if (motion_detect_trigger == 0)
