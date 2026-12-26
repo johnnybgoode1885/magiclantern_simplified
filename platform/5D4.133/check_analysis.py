@@ -18,18 +18,26 @@ def objects(core=()):
     yield from module_objects()
 
 
-def module_objects():
-    # The 5D4 viewer is copied separately after generic module packaging.
-    for line in [*(PORT / 'modules.included').read_text().splitlines(), 'edmac', 'rawbench']:
+def module_products():
+    products = {}
+    for line in (PORT / 'modules.included').read_text().splitlines():
         name = line.partition('#')[0].strip()
-        if not name:
-            continue
-        folder = MODULES / name
-        if name == 'edmac':
-            folder = MODULES / 'dev_tools/edmac_5d4'
-        elif not folder.is_dir():
-            folder = MODULES / 'raw_video' / name
-        sources = list((folder / ('build_5d4' if name == 'mlv_lite' else 'build')).rglob('*.d'))
+        if name:
+            folder = MODULES / name
+            if not folder.is_dir():
+                folder = MODULES / 'raw_video' / name
+            products[name] = folder / 'build' / (name + '.mo')
+    for rel in (PORT / 'modules.5d4').read_text().split():
+        path = MODULES / rel
+        if path.stem in products:
+            sys.exit(f'Duplicate module {path.stem}')
+        products[path.stem] = path
+    return products
+
+
+def module_objects():
+    for name, product in module_products().items():
+        sources = list(product.parent.rglob('*.d'))
         if not sources:
             sys.exit(f'No analyzed objects found for {name}')
         yield from (source.with_suffix('.o') for source in sources)

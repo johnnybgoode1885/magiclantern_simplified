@@ -1,10 +1,9 @@
 # Module names in this file will be included in the cam magiclantern.zip
+# See modules.5d4 for additional modules and camera-specific variants.
 bench
 file_man
-mlv_lite
 mfconf
 filmlook
-rawusb
 adv_int
 arkanoid
 lua
@@ -12,4 +11,3 @@ autoexpo
 deflick
 dot_tune
 img_name
-cardfmt

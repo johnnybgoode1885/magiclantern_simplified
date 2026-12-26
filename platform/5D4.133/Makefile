@@ -38,25 +38,22 @@ endif
 # When the original capture workspace is present, verify the actual dumps.
 # Standalone source distributions still check the pinned stub inventory.
 RESEARCH_5D4 ?=
-VIEWER_DIR = $(MODULES_DIR)/dev_tools/edmac_5d4
-RAWBENCH_DIR = $(MODULES_DIR)/rawbench
-MLV_LITE_DIR = $(MODULES_DIR)/raw_video/mlv_lite
+# Separate builds keep the shared module set and other camera packages intact.
+# This manifest is also the source of truth for the package and analyzer checks.
+PORT_MODULES := $(shell cat modules.5d4)
+.PHONY: $(PORT_MODULES)
+$(PORT_MODULES): | $(BUILD_DIR)
+	$(MAKE) -C $(MODULES_DIR)/$(dir $(@D)) $(if $(filter silent/%,$@),SILENT_5D4=1 BUILD_DIR=build_5d4) $(if $(filter raw_video/mlv_lite/%,$@),MLV_5D4=1 BUILD_DIR=build_5d4)
 ENABLED_MODULES = adv_int arkanoid bench edmac file_man filmlook lua mfconf mlv_lite
-zip_contents:: | $(BUILD_DIR)
+zip_contents:: $(PORT_MODULES) | $(BUILD_DIR)
 	# Remove stale copies from incremental builds. Neither has a 5D4 backend.
 	rm -f $(ZIP_MODULES_DIR)/crop_rec.mo $(ZIP_MODULES_DIR)/dual_iso.mo
-	$(MAKE) -C $(VIEWER_DIR)
-	$(MAKE) -C $(RAWBENCH_DIR)
-	$(MAKE) -C $(MLV_LITE_DIR) MLV_5D4=1 BUILD_DIR=build_5d4
-	$(CP) $(MLV_LITE_DIR)/build_5d4/mlv_lite.mo $(CAM_MODULES_DIR)/
-	$(CP) $(MLV_LITE_DIR)/build_5d4/mlv_lite.mo $(ZIP_MODULES_DIR)/
-	$(CP) $(RAWBENCH_DIR)/build/rawbench.mo $(CAM_MODULES_DIR)/
-	$(CP) $(RAWBENCH_DIR)/build/rawbench.mo $(ZIP_MODULES_DIR)/
+	$(CP) $(addprefix $(MODULES_DIR)/,$(PORT_MODULES)) $(CAM_MODULES_DIR)/
+	$(CP) $(addprefix $(MODULES_DIR)/,$(PORT_MODULES)) $(ZIP_MODULES_DIR)/
+	rm -f $(ZIP_MODULES_DIR)/silent.hid $(ZIP_MODULES_DIR)/raw4k2c.mo
 ifeq ($(ML_ANALYZE),1)
 	$(PYTHON3) check_analysis.py $(filter %.o,$(ML_OBJS) $(ML_REBOOT_OBJ))
 endif
-	$(CP) $(VIEWER_DIR)/build/edmac.mo $(CAM_MODULES_DIR)/
-	$(CP) $(VIEWER_DIR)/build/edmac.mo $(ZIP_MODULES_DIR)/
 	mkdir -p $(ZIP_DIR)/ML/SETTINGS
 	@for mod in $(ENABLED_MODULES); do \
 	    rm -f $(ZIP_MODULES_DIR)/$$mod.hid && \

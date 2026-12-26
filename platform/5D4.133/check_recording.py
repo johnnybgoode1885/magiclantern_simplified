@@ -44,7 +44,13 @@ enum { NONE, CANON, RAW };
 static int now = 100000, raw_on, raw_card, running, wanted, presses, proxy, menu;
 static int lock_ms, locked_until; /* Canon holds its UI lock while it stops */
 static int start_at, ignore, warm = 1000, drain, end_at, old_mlite;
-static int video_mode_resolution, video_mode_fps = 25;
+static int video_mode_resolution, video_mode_fps = 25, split_on;
+static unsigned generation;
+static char finished[32];
+static unsigned receipt(char *out, unsigned cap) {
+    if (out && cap) snprintf(out, cap, "%s", finished);
+    return generation;
+}
 static struct card_info { int file_number; const char *drive_letter; } card = { 100, "B" };
 static char files[32][64];
 static int nfiles;
@@ -53,9 +59,14 @@ static int nfiles;
 #define RECORDING_RAW (running == RAW)
 static struct card_info *get_shooting_card(void) { return &card; }
 static const char *get_dcim_dir(void) { return "B:/DCIM/100EOS5D"; }
+static int menu_get_value_from_script(const char *m,const char *e) {
+    assert(!strcmp(m,"RAW video") && !strcmp(e,"Canon video"));
+    return proxy;
+}
 static int get_config_var(const char *k) {
+    if (!strcmp(k,"raw.5d4.lossless")) return 0;
     if (!strcmp(k, "raw.video.enabled")) return raw_on;
-    if (!strcmp(k, "raw4k2c.enabled")) return 0; /* two-card module not loaded */
+    if (!strcmp(k, "raw4k2c.enabled")) return split_on;
     assert(!strcmp(k, "raw.5d4.card"));
     return raw_card;
 }
@@ -107,7 +118,8 @@ static void msleep(int ms) {
     now += ms;
     if (start_at && now >= start_at) {
         start_at = 0;
-        if (raw_on && !proxy) { running = RAW; wanted = 1; raw_file(); } else running = CANON;
+        if (split_on) { generation++; finished[0] = 0; running = RAW; wanted = 1; }
+        else if (raw_on && !proxy) { running = RAW; wanted = 1; raw_file(); } else running = CANON;
     }
     if (end_at && now >= end_at) { end_at = 0; running = NONE; }
 }
@@ -146,10 +158,10 @@ int main(void) {
     ignore = 0; running = NONE; movie_posts = 0;
 
     /* ML RAW across midnight. An old clip already has the first name. */
-    raw_on = 1; now = 108000; locked_until = 0; presses = 0; warm = 1500;
+    raw_card = 1; raw_on = 1; now = 108000; locked_until = 0; presses = 0; warm = 1500;
     assert(plat_video_backend_block(CANON) && !plat_video_backend_block(RAW));
     video_mode_fps = 24; assert(plat_video_backend_block(RAW)); video_mode_fps = 25;
-    raw_card = 1; assert(plat_video_backend_block(RAW)); raw_card = 0;
+    raw_card = 0; assert(plat_video_backend_block(RAW)); raw_card = 1;
     create("R235959.MLV"); create("R000000.MLV"); create("R000002.MLV");
     assert(!plat_video_start() && plat_video_recorder() == MOVIE_REC_RAW && presses == 1);
     drain = 3000;
@@ -181,14 +193,44 @@ int main(void) {
 
     /* The switch is on but Canon's recorder ran: use the file counter. */
     fresh(); proxy = 1;
+    assert(!plat_video_backend_block(CANON) && plat_video_backend_block(RAW));
+    video_mode_resolution = 3;
+    assert(!plat_video_backend_block(CANON) && plat_video_backend_block(RAW));
     assert(!plat_video_start() && plat_video_recorder() == MOVIE_REC_CANON && !plat_video_stop());
     snprintf(want, sizeof(want), "/DCIM/100EOS5D/IMG_%04d.MOV", card.file_number);
     clip_is(want);
     /* No recording at all: no clip, even with an older one present. */
-    proxy = 0; fresh(); ignore = 1;
+    proxy = 0; video_mode_resolution = 0; fresh(); ignore = 1;
     assert(plat_video_start() == 1); now += 8000;
     assert(plat_video_start_poll() < 0);
     clip_is("");
+    /* Split RAW requires the matching optional module, 4K25 and no other owner. */
+    fresh(); split_on = 1; raw_on = 0;
+    assert(plat_video_backend_block(RAW) && plat_video_backend_block(CANON));
+    video_mode_resolution = 3;
+    assert(plat_video_backend_block(RAW) && plat_video_start() < 0 && presses == 0);
+    split_receipt = receipt;
+    video_mode_fps = 24; assert(plat_video_backend_block(RAW)); video_mode_fps = 25;
+    raw_on = 1;
+    assert(plat_video_backend_block(CANON) && plat_video_backend_block(RAW));
+    assert(plat_video_start() < 0 && presses == 0);
+    raw_on = 0;
+    assert(plat_video_backend_block(CANON) && !plat_video_backend_block(RAW));
+    assert(!plat_video_start() && presses == 1);
+    drain = 8000;
+    assert(plat_video_stop() < 0 && plat_video_saving() && presses == 2);
+    assert(plat_video_stop() < 0 && presses == 2);
+    clip_is("");
+    msleep(8000);
+    strcpy(finished, "A:/RAW4K/S012300.MLV");
+    strcpy(files[nfiles++], finished);
+    assert(!plat_video_stop() && presses == 2);
+    clip_is("/RAW4K/S012300.MLV");
+    /* A later take cannot be attributed to a prior start. */
+    fresh(); drain = 0;
+    assert(!plat_video_start()); generation++;
+    strcpy(finished, "A:/RAW4K/S012300.MLV");
+    assert(!plat_video_stop()); clip_is("");
     return 0;
 }
 """)
@@ -544,6 +586,8 @@ int main(void)
     start = lj.index('            uint32_t irq = cli();', lj.index('/* Never revive'))
     trigger = lj[start:lj.index('            lj_auto_mode=0;', start)]
     proxy=src[src.index('static int fhd_canon_proxy'):src.index('static void raw4k_task(void)\n{')]
+    ui=(modules / 'raw_video/mlv_lite/clip_info_ui.h').read_text()
+    marker=ui[ui.index('static int clip_mark_key'):ui.index('static MENU_SELECT_FUNC(slate_number)')]
     key=src[src.index('#define RAW_5D4_REC_BUTTON'):src.index('void mlv_lite_5d4_update(')]
     race=src[src.index('        if (ml_rec_request && (!raw4k_enabled'):src.index('        if ((ml_rec_request==RAW_TEST_CAPTURE')]
     assert 'RECORDING_H264_STARTED && movie_is_fhd25() && fhd_canon_proxy()' in src
@@ -554,6 +598,8 @@ int main(void)
 #define NotifyBox(...) ((void)0)
 #define rp_request(remote) assert(!(remote) && locked && !ml_rec_request)
 static int fhd=1, menu, raw4k_enabled=1, lv=1, RECORDING_H264;
+#define RAW_USB_ONLY 6
+static int usb_pending;
 static int raw_canon_video, raw_lossless, ml_rec_request, session_active, ml_only;
 static int lj_engine_dead, fhd_retiring, history_choice, timer_choice, loss_choice;
 static int inject_at, injected, locked;
@@ -573,10 +619,22 @@ static int commit_history(void)
     } while (0);
     return 0;
 }
-""" + proxy + key + """
+#define COUNT(a) (sizeof(a)/sizeof((a)[0]))
+#define RECORDING_H264_STARTED RECORDING_H264
+#define get_us_clock() 42
+static int raw_5d4_marker, marks;
+static void clip_mark(uint64_t us) { assert(us==42); marks++; }
+""" + marker + proxy + key + """
 #define rec() mlv_lite_5d4_keypress(RAW_5D4_REC_BUTTON)
 int main(void)
 {
+    session_active=ml_only=ml_rec_request=1;
+    assert(mlv_lite_5d4_keypress(0x21) && !marks);
+    raw_5d4_marker=1;
+    assert(!mlv_lite_5d4_keypress(0x21) && marks==1 && ml_rec_request==1);
+    ml_rec_request=RAW_ARMED;
+    assert(mlv_lite_5d4_keypress(0x21) && marks==1);
+    session_active=ml_only=ml_rec_request=raw_5d4_marker=0;
     raw_canon_video=1;
     lj_engine_dead=1;
     assert(rec() && !ml_rec_request);
@@ -624,6 +682,8 @@ def startup():
     src = (modules / 'raw_video/mlv_lite/fhd_lj.h').read_text()
     prepare = src[src.index('static int lj_start_requested(void)\n{'):src.index('static void record_lj_session')]
     run(common + """
+#define usb_running 0
+#define usb_emit(...) 0
 #include <string.h>
 #define MAX(a,b) ((a)>(b)?(a):(b))
 #define SIZE (16u<<20)
@@ -725,7 +785,7 @@ def audio_alignment():
 #include <string.h>
 typedef int mlv_audf_hdr_t;
 struct output { int ok; };
-static unsigned lj_aud_base=1, out_audio_ch=LJ_AUD_CH, out_audio_ch_dead, lj_aud_started_write;
+static unsigned lj_aud_base=1, out_audio_ch=1, out_audio_ch_dead, lj_aud_started_write;
 static unsigned lj_aud_t0_valid=1, lj_aud_cbs=4, lj_aud_t0=1000000, lj_aud_rpos;
 static unsigned lj_aud_err, lj_aud_skip_left, stops, writes, fail;
 static int lj_aud_offset_us, lj_aud_zero[4];
@@ -769,14 +829,14 @@ def audio_endpoint():
     folder = modules / 'raw_video/mlv_lite'
     src = (folder / 'fhd_lj.h').read_text()
     code = src[src.index('static int lj_aud_write('):src.index('static void lj_save_log(')]
-    defs = '\n'.join(re.findall(r'^#define LJ_(?:QMAX|RUN_MAX|AUD_(?:RATE|CH|BPS|CAP|BUF|BATCH)) .*$', src, re.M))
+    defs = '\n'.join(re.findall(r'^#define LJ_(?:QMAX|RUN_MAX|AUD_(?:RATE|CH|BPS|CAP|BUF|RESERVE|BATCH)) .*$', src, re.M))
     run(common + defs + '\n' + f'#include "{folder / "pcm_monitor.h"}"\n#include "{folder / "clip_time.h"}"\n' + r"""
 #include <string.h>
 #define MIN(a,b) ((a)<(b)?(a):(b))
 #define get_ms_clock() 0
 typedef struct { uint32_t word[6]; } mlv_audf_hdr_t;
 struct output { int ok; };
-static struct pcm_monitor sound_meter;
+static struct pcm_monitor sound_meter,sound_right;
 static struct { unsigned period,frames,last; } clip;
 static struct { unsigned tick; } lj_q[LJ_QMAX];
 static unsigned lj_qhead,lj_qtail,lj_aud_wpos,lj_aud_rpos,lj_aud_drop,lj_aud_gap;
@@ -784,12 +844,12 @@ static unsigned lj_aud_base=1,out_audio_ch=1,out_audio_ch_dead,lj_aud_started_wr
 static unsigned lj_aud_t0_valid=1,lj_aud_t0,lj_aud_skip_left,lj_aud_take,lj_aud_cbs;
 static unsigned lj_aud_err,lj_aud_bytes_out,waits,deliver;
 static int lj_aud_offset_us;
-static uint8_t ring[64+LJ_AUD_CAP],lj_aud_zero[64+LJ_AUD_BPS/2];
+static uint8_t ring[0x180000],lj_aud_zero[64+96000];
 static uint8_t *lj_aud_ptr(unsigned pos){return ring+64+pos%LJ_AUD_CAP;}
 static void lj_aud_stop(void){lj_aud_take=0;}
 static void msleep(unsigned ms){
     assert(ms==10 && lj_aud_take);
-    if (++waits==deliver) lj_aud_wpos+=48000;
+    if (++waits==deliver) lj_aud_wpos+=LJ_AUD_BPS/2;
 }
 static int lj_aud_emit(struct output *o,mlv_audf_hdr_t *h,unsigned n,uint64_t *sum){
     assert(o->ok && n && !(n%4));
@@ -805,12 +865,13 @@ static int lj_aud_emit(struct output *o,mlv_audf_hdr_t *h,unsigned n,uint64_t *s
 static void trial(unsigned frames,unsigned before,unsigned after,unsigned delay,unsigned start){
     struct output out={1};
     uint64_t sum=0;
-    unsigned bytes=frames*3840;
+    unsigned bytes=frames*3840*LJ_AUD_CH;
+    before*=LJ_AUD_CH; after*=LJ_AUD_CH;
     lj_aud_started_write=lj_aud_bytes_out=lj_aud_err=lj_aud_skip_left=waits=0;
     lj_aud_take=1; lj_aud_cbs=10; deliver=delay==60?0:delay;
     lj_aud_t0=start-1000000u;
     lj_aud_rpos=before;
-    lj_aud_wpos=96000+after;
+    lj_aud_wpos=LJ_AUD_BPS+after;
     clip.period=40000;
     clip.frames=1;
     clip.last=start;
@@ -827,7 +888,7 @@ static void trial(unsigned frames,unsigned before,unsigned after,unsigned delay,
     assert(!lj_aud_take && waits==delay);
     assert(lj_aud_write(&out,start,bytes,1,&sum));
     assert(!lj_aud_err && sum==(delay==60?after:bytes));
-    assert(lj_aud_rpos==96000+sum);
+    assert(lj_aud_rpos==LJ_AUD_BPS+sum);
 }
 static void continuous(void){
     struct output out={1};
@@ -845,18 +906,20 @@ static void continuous(void){
         clip.frames=i;
         clip.last=start+(i-1)*clip.period;
         lj_aud_cbs=1+i*40/500;
-        lj_aud_wpos=lj_aud_cbs*48000;
+        lj_aud_wpos=lj_aud_cbs*LJ_AUD_BPS/2;
         assert(lj_aud_wpos-lj_aud_rpos<=LJ_AUD_CAP-64);
         if(i%250<75)continue;
         assert(lj_aud_write(&out,start,lj_aud_limit(start),0,&sum));
-        assert(sum<=i*3840 && !lj_aud_err);
+        assert(sum<=i*3840*LJ_AUD_CH && !lj_aud_err);
     }
-    lj_aud_wpos+=144000;
+    lj_aud_wpos+=3*LJ_AUD_BPS/2;
     lj_aud_finish(start,lj_aud_limit(start));
     assert(lj_aud_write(&out,start,lj_aud_limit(start),1,&sum));
     assert(sum==120*LJ_AUD_BPS && !waits && !lj_aud_take);
 }
 int main(void){
+    for(out_audio_ch=1;out_audio_ch<=2;out_audio_ch++){
+    lj_aud_drop=lj_aud_gap=0;
     continuous();
     trial(75,64000,480000,0,UINT32_MAX-100000);
     trial(110,0,672000,0,0);
@@ -865,14 +928,15 @@ int main(void){
     trial(1,0,0,1,1000000);
     trial(190,96000,740000,0,5000000);
     clip.last=1000001;
-    assert(lj_aud_limit(0)==99840);
+    assert(lj_aud_limit(0)==99840*LJ_AUD_CH);
     /* Past 71.6 minutes the tick has wrapped, the clip has not. */
     for(unsigned i=1;i<=6000;i++) { clip.last=1000001+i*1000000u; lj_aud_limit(0); }
     assert(clip.last==(uint32_t)(1000001+6000000000ull) && lj_aud_limit(0)==(6001000001ull+40000)*LJ_AUD_BPS/1000000/4*4);
     lj_aud_take=1; lj_aud_gap=1; waits=0;
     lj_aud_finish(0,99840);
     assert(!waits && !lj_aud_take);
-    puts("PCM endpoint: blocked writer, PRE, late/missing callback, gap, ring and clock wrap passed");
+    }
+    puts("Mono/stereo PCM endpoint: blocked writer, PRE, late/missing callback, gap, ring and clock wrap passed");
 }
 """)
 
@@ -921,10 +985,13 @@ def audio_split():
     src = (folder / 'fhd_lj.h').read_text()
     defs = '\n'.join(re.findall(r'^#define (?:FILE_LIMIT|LJ_AUD_RATE|LJ_AUD_CH|LJ_AUD_BPS) .*$', core+'\n'+src, re.M))
     lifecycle = core[core.index('struct output {'):core.index('/* fileCount is byte 26')]
+    lifecycle = lifecycle[:lifecycle.index('static void write_marks(')] + lifecycle[lifecycle.index('static void close_chunk('):]
     emit = src[src.index('static int lj_aud_emit('):src.index('/* Write queued audio.')]
     cover = core[core.index("static void cover_torn_block("):core.index("/* The frame's VIDF header")]
     count = re.search(r'int count = out\.chunk [^;]+;', src)[0]
     run(common + f'#include "{folder / "fhd_lj_decisions.h"}"\n' + defs + r"""
+#define usb_running 0
+#define usb_emit(...) 0
 #include <string.h>
 typedef struct {
     char type[4];
@@ -935,7 +1002,7 @@ typedef struct {
 typedef struct { char type[4]; uint32_t blockSize; uint64_t timestamp; } mlv_hdr_t;
 static int repair_count, repair_result=16, fail_seek;
 static uint32_t repaired;
-static unsigned lj_aud_bytes_out, lj_aud_frames, lj_aud_err, mlv_stop_flags;
+static unsigned out_audio_ch=1, lj_aud_bytes_out, lj_aud_frames, lj_aud_err, mlv_stop_flags;
 static uint64_t write_bytes, audio_block_bytes;
 static int exists[2], short_write, fail_header, headers[2], notices;
 static unsigned char retained[2][1024];
@@ -1112,6 +1179,7 @@ def split_final_status():
     run(common + """
 #include <string.h>
 struct output { int chunk, frames, ok; };
+#define write_marks(out) ((void)(out))
 #define close_chunk(out) ((void)(out))
 #define NotifyBox(ms,msg) ((void)0)
 static unsigned mlv_stop_flags=8, visited, closed, short_at;
@@ -1227,6 +1295,21 @@ int main(void){
 """)
 
 
+def stereo_program():
+    folder = modules/'raw_video/mlv_lite'
+    src = (folder/'fhd_lj.h').read_text()
+    defs = '\n'.join(re.findall(r'^#define LJ_AUD_.*$', src, re.M))
+    audio = src[src.index('static inline uint8_t *lj_aud_ptr'):src.index('static void lj_save_log(')]
+    audio = audio.replace('(uint8_t *)((lj_aud_base + 64u + count % LJ_AUD_CAP) | 0x40000000)',
+                          'ring+lj_aud_base+64u+count%LJ_AUD_CAP')
+    audio = audio.replace('(void *)(uintptr_t)(src | 0x40000000)', '((uint8_t *)dma)+src')
+    audio = "#define usb_running 0\n#define usb_emit(...) 0\n" + audio
+    audio = audio.replace('#include "lj_stereo.h"', (folder/'lj_stereo.h').read_text())
+    test = (folder/'tests/lj_stereo.c').read_text()
+    test = test.replace('#include "pcm_monitor.h"', f'#include "{folder / "pcm_monitor.h"}"')
+    return common + defs + '\n' + test.replace('#include "audio_parts.h"', audio)
+
+
 def audio_drain():
     src = (modules / 'raw_video/mlv_lite/fhd_lj.h').read_text()
     callbacks = src[src.index('static volatile unsigned lj_aud_inflight;'):src.index('static void lj_aud_stop_cb')]
@@ -1262,12 +1345,13 @@ def audio_gap():
     src = (modules / 'raw_video/mlv_lite/fhd_lj.h').read_text()
     code = src[src.index('/* src 0: silence */'):src.index('static volatile uint32_t lj_aud_take')]
     code += src[src.index('static void lj_aud_receive('):src.index('/* Close admission before draining')]
-    code = code.replace('(void *)(src | 0x40000000)', '(source + src)')
+    code = code.replace('(void *)(uintptr_t)(src | 0x40000000)', '(source + src)')
     run(common + r"""
 #include <string.h>
 #define MIN(a,b) ((a)<(b)?(a):(b))
 #define LJ_AUD_CAP 1024u
 #define LJ_AUD_BPS 192u
+#define LJ_AUD_CH 2u
 static uint8_t ring[LJ_AUD_CAP], source[65536];
 static uint8_t *lj_aud_ptr(unsigned p) { return ring+p%LJ_AUD_CAP; }
 static unsigned lj_aud_wpos, lj_aud_rpos, lj_aud_drop, lj_aud_gap, lj_aud_cbs, lj_aud_t0_valid;
@@ -1302,11 +1386,11 @@ int main(void) {
 def audio_transition():
     src=(modules/'raw_video/mlv_lite/fhd_lj.h').read_text()
     init=src[src.index('static int lj_aud_start(void)'):src.index('    int (*music_mode)')]
-    reserve=src[src.index('    lj_aud_base = 0;'):src.index('    lj_alloc_area = 0;')]
+    reserve=src[src.index('    lj_aud_base = 0;'):src.index('    /* The first-job grants')]
     settle=src[src.index('    uint32_t audio_start=rp_now();'):src.index('    uint32_t lead_start=')]
     settle+=src[src.index('    if (audio_active)'):src.index('    rp_mark(RP_AUDIO)')]
     assert src.index('int audio_active =') < src.index('int primed = lj_prime_ring()') < src.index('    if (audio_active)')
-    buf=re.search(r'^#define LJ_AUD_BUF .*$',src,re.M)[0]
+    buf='\n'.join(re.findall(r'^#define LJ_AUD_(?:CH|BUF|RESERVE) .*$',src,re.M))
     run(common+buf+"""
 #define rp_now() 0u
 #define rp_elapsed(tag,start) ((void)(start))
@@ -1317,8 +1401,10 @@ static unsigned lj_aud_wpos, lj_aud_rpos, lj_aud_drop, lj_aud_gap, lj_aud_stop_s
 static unsigned lj_aud_bytes_in, lj_aud_t0, lj_aud_t0_valid, lj_aud_skip_left;
 static unsigned lj_aud_frames, lj_aud_started_write, lj_aud_err, lj_aud_bytes_out;
 static unsigned lj_aud_offset_us, out_audio_ch_dead, out_audio_ch, sound_display=1;
-static unsigned lj_area_start[1]={4096}, lj_area_end[1], ticks, callbacks, cancel;
-static struct pcm_monitor { unsigned enabled; } sound_meter;
+static unsigned lj_area_start[2]={4096,1u<<26}, lj_area_end[2], ticks, callbacks, cancel;
+static struct pcm_monitor { unsigned enabled; } sound_meter,sound_right;
+static unsigned sound_channels,lj_nareas=1;
+#define stereo_begin() 0
 #define get_ms_clock() ticks
 #define lj_start_requested() (!cancel || ticks<cancel)
 static void msleep(unsigned ms) {
@@ -1368,6 +1454,12 @@ int main(void)
     lj_prewrite=0; lj_aud_inflight=1;
     take(1,0,2,0);
     assert(ticks==40 && lj_aud_cbs==2);
+    lj_nareas=2;lj_area_end[1]=110u<<20;
+    take(2,0,0,0);
+    assert(lj_aud_base==(110u<<20)-2*LJ_AUD_BUF && lj_area_end[0]==(20u<<20));
+    lj_nareas=1;
+    take(2,0,0,0);
+    assert(lj_aud_base==(20u<<20)-2*LJ_AUD_BUF);
     puts("LJ92: persistent audio stream, silent pool, RAM, cancel, timeout and reuse passed");
 }
 """)
@@ -1444,6 +1536,7 @@ def writer_limit():
     start = src.index('int wrote_ok = 0;', src.index('/* v16: drain'))
     body = src[start:src.index('if (out.chunk != chunk)',start)]
     run(common + """
+#define disk 1
 #define RESERVE_BYTES (8ull<<20)
 #define get_us_clock() 0u
 #define lj_hb_mark() ((void)0)
@@ -1738,7 +1831,7 @@ int main(void)
 def request_guard(src):
     return """
 #define REMOTE_TAKE_REQUEST 2
-static int session_active, inject_rec, locked, profiles;
+static int session_active, inject_rec, locked, profiles, usb_pending;
 static uint32_t cli(void)
 {
     assert(!locked);
@@ -1936,6 +2029,20 @@ common = '#include <stdint.h>\n#include <stdio.h>\n#include <assert.h>\n'
 if __name__ == '__main__':
     formatter = Path(__file__).resolve().parent / 'tests' / 'unsigned_host.c'
     run(f'#include "{formatter}"\n')
+    run(common + f'#include "{modules / "raw_video/mlv_lite/take_tools.h"}"\n' + """
+int main(void) {
+    assert(take_audio(0,0,0,0,32)==TA_OFF);
+    assert(take_audio(1,400,0,0,128)==TA_MISSING);
+    assert(take_audio(1,400,400,0,0)==TA_MATCH);
+    assert(take_audio(1,400,400,0,1)==TA_PAD);
+    assert(take_audio(1,400,400,1,0)==TA_INCOMPLETE);
+    assert(take_audio(1,400,396,0,0)==TA_INCOMPLETE);
+    assert(take_audio(1,400,400,0,256)==TA_INCOMPLETE);
+    assert(take_kbps(6150000000ULL,0,100000000)==61500);
+    assert(take_kbps(1,0,0)==0);
+    puts("Clip throughput, PCM length, silence, gaps and dropped callbacks passed");
+}
+""")
     recorder_stack()
     movie_button()
     dma_ownership()
@@ -1962,6 +2069,7 @@ if __name__ == '__main__':
     uncompressed_short_write()
     audio_drain()
     audio_gap()
+    run(stereo_program())
     heartbeat()
     writer_intervals()
     writer_limit()
