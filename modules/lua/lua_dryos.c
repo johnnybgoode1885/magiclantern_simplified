@@ -323,7 +323,10 @@ static int luaCB_dryos_newindex(lua_State * L)
 
         if (prefix_key)
         {
-            file_prefix_reset(prefix_key);
+            if (!file_prefix_reset(prefix_key))
+            {
+                return luaL_error(L, "the camera did not reset the file prefix");
+            }
             prefix_key = 0;
         }
 
