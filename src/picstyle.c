@@ -390,6 +390,30 @@ PICSTYLE_GET_PARAM_FROM_CURRENT_DUMMY(sharpness_fineness)
 PICSTYLE_GET_PARAM_FROM_CURRENT_DUMMY(sharpness_threshold)
 #endif
 
+#ifdef CONFIG_5D4_133
+/* Stage a private copy. Only a property delivery may update the readback. */
+int ml_5d4_style_edit(int field, int value)
+{
+    unsigned i = lens_info.picstyle;
+    struct picstyle_settings_prop_struct next;
+    extern int ml_5d4_control_write(unsigned, const void *, unsigned);
+    if (i >= NUM_PICSTYLES || get_picstyle_ID(i) != lens_info.raw_picstyle ||
+        picstyle_settings_prop_sizes[i] != sizeof(next) || (i == MONO && field >= 2))
+        return -1;
+    next = picstyle_settings[i];
+    switch (field) {
+        case 0: next.contrast = value; break;
+        case 1: next.sharpness = value; break;
+        case 2: next.saturation = value; break;
+        case 3: next.color_tone = value; break;
+        default: return -1;
+    }
+    int rc = ml_5d4_control_write(get_picstyle_prop_ID(i), &next, sizeof(next));
+    if (rc) return rc;
+    return lens_info.picstyle == i && !memcmp(&next, &picstyle_settings[i], sizeof(next)) ? 0 : -3;
+}
+#endif
+
 // set parameter in active picture style
 // Does prop_request_change() on PROP_PICSTYLE_SETTINGS_STANDARD and friends.
 #define PICSTYLE_SET_PARAM_IN_CURRENT(param,lo,hi) \

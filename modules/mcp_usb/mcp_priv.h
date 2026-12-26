@@ -413,6 +413,7 @@ int movie_start_result(int recording, int since_post_ms);
 enum { MOVIE_REC_NONE = 0, MOVIE_REC_CANON = 1, MOVIE_REC_RAW = 2 };
 const char *movie_backend_block(int want, int raw_on, int fhd25, int uhd25, int other_card);
 int movie_raw_stop_action(int recording, int rec_age_ms, int posts, int since_post_ms, int still_wanted);
+int movie_split_clip(const char *logical);
 int movie_raw_name(char *out, int cap, int second_of_day, int number);
 /* Which recorder runs now, and why the wanted one cannot start (or NULL). */
 int plat_video_recorder(void);
@@ -428,11 +429,11 @@ int plat_display_observed(void);
 int plat_autosleep_timeout(int *seconds);
 int plat_movie_observed(int *movie, int *resolution, int *fps);
 int plat_focus_af(int timeout_ms, int *confirmed, int *waited_ms, int *applied_ms);
-/* Moves the focus motor. size 1..3. done receives the steps the camera reported
- * finished. 0 all done, -1 nothing sent, -2 stopped early. */
+/* size 1..3. done counts sent requests, confirmed counts replies.
+ * 0 all sent, -1 none sent, -2 interrupted, -3 time budget reached. */
 int plat_focus_drive(int near, int steps, int size, int *done, int *confirmed);
 const char *plat_focus_drive_block(void);
-extern volatile int mcp_focus_done_events;
+extern volatile unsigned mcp_focus_done_events;
 int plat_powersave(int prohibit);
 int plat_raw_frame_size(void);
 int plat_playback_active(void);
@@ -464,7 +465,7 @@ int plat_ml_menu_write(const char *menu, const char *entry, int value);     /* 1
 int plat_ml_menu_recording(void);
 int plat_ml_config(const char *key);     /* a saved ML setting, 0 when its module is absent */
 const char *mcp_menu_why(const mcp_menu_item *it, int same_name);   /* 0 = a host may set it */
-enum { ML_RUN_MAKE, ML_RUN_STOP, ML_RUN_PRECAPTURE, ML_RUN_HDR, ML_RUN_HDR_CANCEL };
+enum { ML_RUN_MAKE, ML_RUN_STOP, ML_RUN_PRECAPTURE, ML_RUN_HDR, ML_RUN_HDR_CANCEL, ML_RUN_HFR };
 const char *plat_ml_menu_run(int action);   /* 0 = done, else why it was refused */
 /* Dot-Tune module; below 0 = reason, see plat_afma_reason */
 #define MCP_AFMA_SCORES 41

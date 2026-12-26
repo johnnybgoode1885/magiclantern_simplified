@@ -3,6 +3,16 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
+#include <time.h>
+
+extern void plat_delay_ms(int ms);
+
+static int64_t monotonic_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
 
 extern void plat_host_reset_fs(void);
 
@@ -32,10 +42,15 @@ int main(void)
         uint8_t out[70000];
         uint32_t out_len = 0, rc = 0;
         uint32_t in_len;
+        int64_t start = monotonic_ms();
         if (read_full(hdr, sizeof(hdr)) < 0) break;
         in_len = hdr[6];
         if (in_len > sizeof(in)) break;
         if (in_len && read_full(in, in_len) < 0) break;
+        /* Account for the operator's idle time between packets. Otherwise
+         * the virtual clock can rate-limit even a very slow GUI session. */
+        int64_t idle = monotonic_ms() - start;
+        if (idle > 0) plat_delay_ms(idle > 60000 ? 60000 : (int)idle);
         mcp_wire(hdr[0], hdr[1], hdr[2], hdr[3], hdr[4], in, in_len, out, sizeof(out), &out_len, &rc);
         mcp_worker_poll();
         {

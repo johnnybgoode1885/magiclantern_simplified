@@ -12,7 +12,7 @@ Simulator and host tests are **not** hardware evidence. Do not mark a gate `pass
 | H12 | blocked | host tests cover signed staging, mismatch rejection, commit and rollback; the body run still needs sacrificial media |
 | H02, H09, H10, H13, H14 | pass | one body run each on 5D4 1.3.3; H13 covers keep-awake, restart finalization and the UNSUPPORTED standby/wake replies |
 | H03 | partial | passed on the SD card; the CF slot was empty, so the second medium is untested |
-| H04 | pass | allow-listed Canon settings changed and read back; `exposure_compensation` and `drive` stay read-only |
+| H04 | pass | historical pass for the previous allowlist only. Separate 5D4.133 runs confirmed all 12 new setters and restoration, including AI Focus to One Shot and back with the lens on AF |
 | H06 | pass | single photo and burst confirmed by the saved file and card space; `photo_bracket` stays unavailable |
 | H08 | partial | snapshot and stream steps passed in movie mode at 25 fps; Live View JPEG is unmapped in other modes |
 | H15 | partial | read-only 600 s soak passed on a body; the capture soak (`--soak-capture N`) and the normal-camera check are open |

@@ -618,16 +618,16 @@ int plat_fs_exists(const char *native)
 void *plat_alloc(uint32_t n) { return __mem_malloc(n, 0, "mcp", 0); }
 void plat_free(void *p) { __mem_free(p); }
 
-int plat_setting_count(void) { return 23; }
+static const char *const setting_keys[] = {
+    "iso", "aperture", "shutter", "exposure_compensation", "wb_kelvin", "drive", "af_mode", "metering",
+    "picture_style", "picture_style_contrast", "picture_style_sharpness", "picture_style_saturation", "picture_style_color_tone",
+    "wb_mode", "wb_shift_gm", "wb_shift_ba",
+    "image_quality", "movie_audio", "file_destination", "exposure_simulation", "clock", "movie_format",
+    "high_frame_rate", "movie_servo_af"
+};
+int plat_setting_count(void) { return sizeof(setting_keys) / sizeof(setting_keys[0]); }
 int plat_setting_desc(int i, char *key, int kcap, char *group, int gcap, char *type, int tcap, int *writable)
 {
-    static const char *keys[] = {
-        "iso", "aperture", "shutter", "exposure_compensation", "wb_kelvin", "drive", "af_mode", "metering",
-        "picture_style", "picture_style_contrast", "picture_style_sharpness", "picture_style_saturation", "picture_style_color_tone",
-        "wb_mode", "wb_shift_gm", "wb_shift_ba",
-        "image_quality", "movie_audio", "file_destination", "exposure_simulation", "clock", "movie_format",
-        "high_frame_rate", "movie_servo_af"
-    };
     static const char *groups[] = {
         "exposure", "exposure", "exposure", "exposure", "wb", "drive", "af", "exposure",
         "picture", "picture", "picture", "picture", "picture",
@@ -640,15 +640,14 @@ int plat_setting_desc(int i, char *key, int kcap, char *group, int gcap, char *t
         "string", "integer", "integer",
         "string", "string", "string", "integer", "string", "string", "string", "string"
     };
-    /* PROP_AE and PROP_DRIVE are not in the 5D4 prop_write_allow list, so
-     * exposure_compensation and drive are read-only here. */
-    static const int wr[] = {1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 1, 0, 0, 1, 1, 1};
-    if (i < 0 || i >= 24) return -1;
-    strncpy(key, keys[i], (size_t)kcap - 1);
+    _Static_assert(sizeof(groups) == sizeof(setting_keys) && sizeof(types) == sizeof(setting_keys),
+                   "inconsistent Canon setting descriptors");
+    if (i < 0 || i >= plat_setting_count()) return -1;
+    strncpy(key, setting_keys[i], (size_t)kcap - 1);
     strncpy(group, groups[i], (size_t)gcap - 1);
     strncpy(type, types[i], (size_t)tcap - 1);
     key[kcap - 1] = group[gcap - 1] = type[tcap - 1] = 0;
-    *writable = wr[i];
+    *writable = 1;
     return 0;
 }
 
@@ -911,6 +910,43 @@ static int put_bounded(char *value, int vcap, int v, int lo, int hi)
     return 0;
 }
 
+extern int ml_5d4_control_write(unsigned, const void *, unsigned);
+extern int ml_5d4_expsim_raw(void);
+extern int ml_5d4_style_edit(int, int);
+static int canon_style_edit(int field, int v)
+{
+    return RECORDING ? -1 : ml_5d4_style_edit(field,v);
+}
+
+static int canon_scalar(unsigned prop, int32_t v)
+{
+    if (RECORDING) return -1;
+    return ml_5d4_control_write(prop, &v, prop == PROP_AF_MODE ? 2 : 4);
+}
+
+/* Canon's local-time menu path at FE6816FC..FE681716 and FE682714.
+ * Preserve the current zone and DST, without changing either property. */
+static int canon_set_rtc(struct tm *t)
+{
+    static const uint8_t set[] = {0x1c,0xb5,0xcd,0xe9,0,0x23,0x0b,0x46,2,0x46,1,0x21,0,0x20,0xff,0xf7,0x8d,0xff,0x1c,0xbd};
+    static const uint8_t zone_code[] = {0x4a,0x48,0x80,0x30,0x80,0x68,0x08,0xe4};
+    static const uint8_t dst_code[] = {0x43,0x48,0x80,0x30,0xc0,0x68,0x15,0xe4};
+    static const uint8_t offset_code[] = {0x7c,0xb5,0,0x25,4,0x46,1,0xa8};
+    _Static_assert(sizeof(*t)==40, "Canon calendar ABI");
+    if (RECORDING || !rom_matches(0xfe5f3d80,set,sizeof(set)) ||
+        !rom_matches(0xfe4b160e,zone_code,sizeof(zone_code)) ||
+        !rom_matches(0xfe4b1628,dst_code,sizeof(dst_code)) ||
+        !rom_matches(0xfe5f4522,offset_code,sizeof(offset_code))) return -1;
+    int zone = ((int (*)(void))0xfe4b160f)();
+    int dst = ((int (*)(void))0xfe4b1629)();
+    if (dst != 0 && dst != 1) return -1;
+    int offset = ((int (*)(int))0xfe5f4523)(zone);
+    int rc = ((int (*)(struct tm *,int,int,int))0xfe5f3d81)(t,zone,offset,dst);
+    return rc ? MCP_SETTING_UNKNOWN : 0;
+}
+
+#include "canon_extra.h"
+
 int plat_setting_get(const char *key, char *value, int vcap)
 {
     mcp_out o;
@@ -953,7 +989,7 @@ int plat_setting_get(const char *key, char *value, int vcap)
         value[vcap - 1] = 0;
         return 0;
     }
-    if (strcmp(key, "exposure_simulation") == 0) return put_bounded(value, vcap, get_expsim(), -999999, 999999);
+    if (strcmp(key, "exposure_simulation") == 0) return put_bounded(value, vcap, ml_5d4_expsim_raw(), 0, 3);
     if (strcmp(key, "movie_format") == 0) {
         uint32_t block[MCP_MOVIE_WORDS];
         if (movie_delivered(block) < 0) return -1;
@@ -996,10 +1032,10 @@ int plat_setting_get(const char *key, char *value, int vcap)
         return value[0] ? 0 : -1;
     }
     if (strcmp(key, "drive") == 0) { mcp_put_i32(&o, drive_mode); return 0; }
-    if (strcmp(key, "af_mode") == 0) { mcp_put_i32(&o, af_mode); return 0; }
+    if (strcmp(key, "af_mode") == 0) { mcp_put_i32(&o, (af_mode >> 8) & 255); return 0; }
     if (strcmp(key, "metering") == 0) { mcp_put_i32(&o, metering_mode); return 0; }
     if (strcmp(key, "picture_style") == 0) {
-        const char *nm = picstyle_get_current_name();
+        const char *nm = canon_style_name(lens_info.raw_picstyle);
         if (!nm || !nm[0]) return -1;
         strncpy(value, nm, (size_t)vcap - 1);
         value[vcap - 1] = 0;
@@ -1021,6 +1057,8 @@ static int card_set(const char *value);
 int plat_setting_set(const char *key, const char *value)
 {
     int32_t v = 0;
+    int extra = canon_extra_set(key, value);
+    if (extra != 1) return extra;
     if (strcmp(key, "movie_format") == 0) return movie_format_set(value);
     if (strcmp(key, "high_frame_rate") == 0) return hfr_set(value);
     if (strcmp(key, "movie_servo_af") == 0) return servo_set(value);
@@ -1441,21 +1479,33 @@ int plat_video_recorder(void)
     return MOVIE_REC_NONE;
 }
 
+/* raw4k2c publishes its CF filename only after closing the two card files.
+ * The weak function pointer is zero when that optional module is absent. */
+extern unsigned raw4k2c_last_clip(char *, unsigned) __attribute__((weak));
+static unsigned (*volatile split_receipt)(char *, unsigned) = raw4k2c_last_clip;
+static int split_requested;
+static unsigned split_before, split_started;
+
 const char *plat_video_backend_block(int want)
 {
-    /* Without mlv_lite the lookup returns 0, and Canon has the button. HDR
-     * movies are not visible here (the core exports no flag); Canon records
-     * those, which the check of the running recorder catches. */
-    /* raw4k2c.mo (4K RAW on two cards) is optional. When on, it takes the
-     * button at 4K 25p, unless ML RAW video is on too. */
-    if (get_config_var("raw4k2c.enabled") && !get_config_var("raw.video.enabled") &&
-        video_mode_resolution == 3 && video_mode_fps == 25)
+    int raw_on = get_config_var("raw.video.enabled");
+    if (get_config_var("raw4k2c.enabled")) {
+        if (raw_on) return "choose either RAW video or two-card RAW";
+        if (!split_receipt) return "two-card RAW needs a matching recorder module";
+        if (video_mode_resolution != 3 || video_mode_fps != 25)
+            return "two-card RAW needs the 4K 25p movie size";
         return want == MOVIE_REC_RAW ? 0 :
-               "4K RAW on two cards is on and would take the record button; turn it off or use backend ml_raw";
-    return movie_backend_block(want, get_config_var("raw.video.enabled") ? 1 : 0,
+               "two-card RAW would take the record button; turn it off or use backend ml_raw";
+    }
+    if (raw_on && video_mode_resolution == 0 && video_mode_fps == 25 &&
+        get_config_var("raw.5d4.lossless") == 0 &&
+        menu_get_value_from_script("RAW video", "Canon video") == 1)
+        return want == MOVIE_REC_CANON ? 0 : "16-bit plus Canon uses the Canon backend";
+    return movie_backend_block(want, raw_on,
                                video_mode_resolution == 0 && video_mode_fps == 25,
                                video_mode_resolution == 3 && video_mode_fps == 25,
-                               get_config_var("raw.5d4.card") ? 1 : 0);
+                               /* mlv_lite index 0 requests the other slot, 1 follows Canon. */
+                               get_config_var("raw.5d4.card") == 0);
 }
 
 /* mlv_lite's status query (modules/usbplus/remote.h). It changes nothing.
@@ -1466,6 +1516,7 @@ static int movie_raw_wanted(void)
 {
     struct { unsigned action, accepted, enabled, format, verify, sound, pending, busy; } r;
     memset(&r, 0, sizeof(r));
+    if (split_requested) return 0; /* Never repeat a stop on the other recorder. */
     r.action = 32; /* REMOTE_STATUS */
     ml_notify_cbr("5d4_raw_test", &r);
     return r.accepted && r.pending;
@@ -1524,6 +1575,15 @@ static void movie_find_clip(void)
     struct card_info *card = get_shooting_card();
     int i;
     video_last_clip[0] = 0;
+    if (split_requested) {
+        char native[32] = {0};
+        if (RECORDING || !split_started || !split_receipt ||
+            split_receipt(native, sizeof(native)) != split_started ||
+            strncmp(native, "A:", 2) || !movie_split_clip(native + 2) || !movie_raw_exists(native))
+            return;
+        strcpy(video_last_clip, native + 2);
+        return;
+    }
     if (movie_raw_second >= 0) {
         for (i = 0; i < MOVIE_RAW_SECONDS; i++) {
             char native[96];
@@ -1555,7 +1615,13 @@ int plat_video_start(void)
     if (block && block[0]) return -1;
     if (RECORDING) return -1;
     movie_raw_second = -1;
-    if (get_config_var("raw.video.enabled")) movie_raw_note();
+    split_requested = get_config_var("raw4k2c.enabled") != 0;
+    split_started = 0;
+    if (split_requested) {
+        char unused[32];
+        if (plat_video_backend_block(MOVIE_REC_RAW)) return -1;
+        split_before = split_receipt(unused, sizeof(unused));
+    } else if (get_config_var("raw.video.enabled")) movie_raw_note();
     card = get_shooting_card();
     video_file_before = card ? card->file_number : -1;
     video_last_clip[0] = 0;
@@ -1577,7 +1643,15 @@ int plat_video_start_poll(void)
         movie_awaiting_start = 0;
         if (!movie_confirm_ms) movie_confirm_ms = (uint32_t)plat_now_ms();
         /* Canon's recorder ran after all: its clip follows the file counter. */
-        if (RECORDING_H264) movie_raw_second = -1;
+        if (RECORDING_H264) {
+            movie_raw_second = -1;
+            split_requested = 0;
+        } else if (split_requested && split_receipt && !split_started) {
+            char unused[32];
+            unsigned current = split_receipt(unused, sizeof(unused));
+            unsigned next = split_before + 1u;
+            if (current == (next ? next : 1u)) split_started = current;
+        }
         return 0;
     }
     if (!movie_awaiting_start) return -1;
@@ -1629,7 +1703,7 @@ int plat_video_stop(void)
     movie_awaiting_start = 0;
     movie_confirm_ms = 0;
     waited = 0;
-    while (movie_raw_second < 0 && card && video_file_before >= 0 &&
+    while (!split_requested && movie_raw_second < 0 && card && video_file_before >= 0 &&
            card->file_number == video_file_before && waited < 3000) {
         msleep(50);
         waited += 50;
@@ -1787,7 +1861,8 @@ int plat_focus_drive(int near, int steps, int size, int *done, int *confirmed)
     if (!prop_request_rom_ok() || !rom_matches(LENS_DRIVE_CODE, code, sizeof(code)) ||
         !rom_matches(LENS_DRIVE_LITERAL, literal, sizeof(literal))) return -1;
     for (i = 0; i < steps; i++) {
-        int seen = mcp_focus_done_events, t0;
+        unsigned seen = mcp_focus_done_events;
+        int t0;
         if (!focus_drive_ready()) return i ? -2 : -1;
         if (get_ms_clock() - begin > 5000) return -3;
         canon_prop_request(CANON_PROP_LENS_DRIVE, (near ? 0u : 0x8000u) + (unsigned)size);
@@ -1979,8 +2054,16 @@ static struct { char tag[8]; int (*volatile run)(int); } creative = { "LONGEXP",
 /* silent.mo: hdrplus_run(1) merges the last burst, hdrplus_run(0) cancels. 1 = done, 0 = refused. */
 extern int hdrplus_run(int) __attribute__((weak));
 static struct { char tag[8]; int (*volatile run)(int); } hdrplus = { "HDRPLUS", hdrplus_run };
+extern int hfr_clip_run(void) __attribute__((weak));
+static int (*volatile hfr_start)(void) = hfr_clip_run;
 const char *plat_ml_menu_run(int action)
 {
+    if (action == ML_RUN_HFR) {
+        if (!hfr_start) return "load hfr_clip first";
+        if (RECORDING || get_config_var("raw.video.enabled") || get_config_var("raw4k2c.enabled") ||
+            !hfr_start()) return "use idle HFR movie Live View with both RAW switches off";
+        return 0;
+    }
     if (action == ML_RUN_HDR || action == ML_RUN_HDR_CANCEL) {
         int (*run)(int) = hdrplus.run;
         if (!run) return "the HDR+ module with a merge command is not loaded";

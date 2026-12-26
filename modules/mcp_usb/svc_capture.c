@@ -1,4 +1,5 @@
 #include "mcp_priv.h"
+#include "canon_ae.h"
 
 /* Shutter count usable as capture evidence; 0 when the body updates it late. */
 static int shot_count(int *count)
@@ -24,7 +25,7 @@ static int saved_file_bytes(const char *logical, uint32_t *size)
     if (plat_setting_get("file_destination", dest, (int)sizeof(dest)) < 0 || !dest[0]) {
         dest[0] = 's'; dest[1] = 'd'; dest[2] = 0;
     }
-    drive = plat_drive_letter(dest);
+    drive = plat_drive_letter(movie_split_clip(logical) ? "cf" : dest);
     if (drive < 'A' || drive > 'Z') return -1;
     n = 0;
     while (logical[n]) n++;
@@ -519,9 +520,12 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
             mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "current exposure compensation is not readable", 1, "not_applied");
             return -1;
         }
+        char mode[16], exposure[16], selector[24];
+        int limit = plat_lv_on() || plat_mode_get(mode, sizeof(mode), exposure, sizeof(exposure),
+                    selector, sizeof(selector)) < 0 || strcmp(mode, "photo") ? 24 : 40;
         for (k = 0; k < n; k++) {
             int64_t target = (int64_t)ev_base + offsets[k];
-            if (target < -2147483648LL || target > 2147483647LL) {
+            if (!canon_ae_valid(target, limit)) {
                 mcp_err_set(err, "OUT_OF_RANGE", "bracket offset moves exposure compensation out of range", 0, "not_applied");
                 return -1;
             }
@@ -555,7 +559,10 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
             file[0] = 0;
             mcp_out_init(&vo, val, sizeof(val));
             mcp_put_i32(&vo, (int32_t)((int64_t)ev_base + offsets[k]));
-            if (plat_setting_set("exposure_compensation", val) < 0) {
+            char observed[16];
+            if (plat_setting_set("exposure_compensation", val) < 0 ||
+                plat_setting_get("exposure_compensation", observed, sizeof(observed)) < 0 ||
+                strcmp(observed, val)) {
                 mcp_putc(&fo, ']');
                 bracket_stop(err, files, shot, n, cur, restore, 1);
                 return -1;
@@ -756,8 +763,23 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
         const char *label = NULL;
         if (json_get_str(args, "backend", backend, sizeof(backend), 0, err) < 0) return -1;
         mcp_write_ok_prefix(r);
-        if (backend[0] && strcmp(backend, "ml_raw") == 0 && !plat_is_fake()) {
-            mcp_puts(r, "{\"formats\":[],\"reason\":\"ML RAW formats are advertised only after pipeline validation\"}");
+        if (backend[0] && strcmp(backend, "ml_raw") == 0) {
+            /* Build capabilities. Presence and readiness depend on loaded modules. */
+            static const char *const formats[] = {
+                "{\"mode\":\"High speed RAW clip\",\"size\":[[2256,764]],\"bits\":[14],\"fps\":[100,119.88],\"audio\":[\"off\"],\"route\":\"ml_menu_run hfr_clip\",\"destination\":\"card\",\"requires\":\"Optional hfr_clip module and Canon HFR\"}",
+                "{\"mode\":\"USB only\",\"source\":\"full-hd\",\"size\":[[2232,1261]],\"bits\":[14],\"fps\":[25],\"codec\":\"LJ92\",\"audio\":[\"mono\"],\"route\":\"rawusb\",\"destination\":\"PC\",\"requires\":\"Guarded core and paired rawusb and mlv_lite\"}",
+                "{\"mode\":\"Full HD lossless\",\"source\":\"full-hd\",\"size\":[[2232,1261],[1920,1080],[1280,720],[2232,936]],\"bits\":[14,12,10],\"fps\":[25],\"codec\":\"LJ92\",\"audio\":[\"off\",\"mono\",\"stereo\"],\"route\":\"ml_raw\",\"destination\":\"card or card and PC\",\"requires\":\"10-bit and stereo experimental\"}",
+                "{\"mode\":\"Full HD plain\",\"source\":\"full-hd\",\"size\":[[1824,774]],\"bits\":[16],\"fps\":[25,12.5],\"route\":\"ml_raw\",\"destination\":\"card\",\"requires\":\"Use canon for simultaneous Canon recording\"}",
+                "{\"mode\":\"4K RAW12\",\"source\":\"4k\",\"size\":[[4104,2166],[2560,1440],[1920,1080],[1280,720],[4096,2160],[2064,2160]],\"bits\":[12],\"fps\":[25,12.5],\"route\":\"canon\",\"destination\":\"card\",\"requires\":\"Canon movie alongside RAW. HDR+ needs buffered 25p\"}",
+                "{\"mode\":\"Two-card RAW\",\"source\":\"4k\",\"size\":[[2304,1296]],\"bits\":[14],\"fps\":[25],\"audio\":[\"off\"],\"route\":\"ml_raw\",\"destination\":\"CF and SD\",\"requires\":\"Two-card RAW on and ordinary RAW off\"}",
+                "{\"mode\":\"Direct USB\",\"source\":\"full-hd\",\"size\":[[1824,774]],\"bits\":[16],\"fps\":[25],\"audio\":[\"off\"],\"route\":\"rawusb\",\"destination\":\"PC\",\"requires\":\"Ordinary RAW off\"}"
+            };
+            mcp_puts(r, "{\"observed\":false,\"formats\":[");
+            for (unsigned i=0; i<sizeof(formats)/sizeof(formats[0]); i++) {
+                if (i) mcp_putc(r, ',');
+                mcp_puts(r,formats[i]);
+            }
+            mcp_puts(r, "],\"reason\":\"5D4 build options. Check enabled modules and current movie mode before recording.\"}");
             mcp_write_ok_suffix(r);
             return 0;
         }
@@ -770,6 +792,7 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
         if (resolution == 0) label = "full-hd";
         else if (resolution == 1) label = "720p";
         else if (resolution == 2) label = "480p";
+        else if (resolution == 3) label = "4k";
         mcp_puts(r, "{\"formats\":[{\"backend\":\"canon\",\"resolution\":");
         mcp_put_i32(r, resolution);
         mcp_puts(r, ",\"fps\":");

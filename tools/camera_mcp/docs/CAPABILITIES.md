@@ -10,13 +10,13 @@ ISO/AE Canon units are `raw_iso` / `raw_ae` until a verified conversion exists. 
 | Native PTP vendor opcode `0xA1EC` | implemented | module `mcpusb.mo` |
 | Host MCP stdio bridge | implemented | `camera-mcp --backend fake\|usb` |
 | Wire HELLO/SUBMIT/FETCH/ACK/bulk/POLL/CANCEL/GOODBYE | implemented | versioned in `protocol/wire.md` |
-| Tool schemas | implemented | 120 tools; generated `protocol/tools.schema.json` |
+| Tool schemas | implemented | 127 tools; generated `protocol/tools.schema.json` |
 | Filesystem CRUD (ordinary files) | host tested; body H03 pass on SD (CF not present) | journaled overwrite; protected paths refused; weak etag from size/mtime/ends |
-| Canon setting get/set (allowlisted) | host tested; body H04 pass | picture style, clock, `exposure_compensation` and `drive` read-only (`PROP_AE` / `PROP_DRIVE` not allow-listed) |
+| Canon settings | 24 write handlers, mode dependent | [Values and restrictions](USAGE.md#canon-settings). 5D4.133 body confirmed all 12 additions and restoration. Photo AF requires the lens on AF. |
 | Movie format (`movie_format`) | host tested; QEMU path tested with a modelled MPU reply; hardware: 4K 25 MJPEG ↔ FHD 25 ALL-I set, read back and restored in stills mode with Live View off (other pairs, movie mode and NTSC unrun) | e.g. `fhd-25-all-i`; MOV 4K MJPEG and FHD ALL-I/IPB in the current video system, from a listed format only; 24.00p only from 24.00p; stills mode with Live View off or movie mode with Live View (stills Live View refused); `BUSY` while an earlier change is undelivered; persistent Canon property; H07 unrun |
 | High Frame Rate (`high_frame_rate`) | host tested; not yet run on the camera | Canon menu call FE4B14AA, PROP 0x80040070 |
 | Photo / burst / focus stack | host tested; body H06 pass for single photo and burst | under-confirmed shutter → `partial`; `job_cancel` cannot rewrite finished jobs; `photo_bracket` refused (no validated exposure setter) |
-| Video start/stop / max duration | host tested; body start did not begin recording | 5D4 port leaves `CONFIG_MOVIE` unset, so `movie_start` is a no-op. The loaded module reports `IO_ERROR`; the tree now reports `UNSUPPORTED`. Enable and validate Canon movie start on this port |
+| Video start/stop / max duration | host tested | 5D4 uses the REC button path. Earlier H07 results cover the previous implementation. Repeat H07 with the combined build. |
 | Live View enable/disable/frame/stream | host tested; body H08 steps pass in movie mode at 25 fps | frames are not mapped in other modes; full-frame heap blob up to 2 MiB when geometry exceeds 64 KiB stage |
 | Owned RAM CRUD | host tested; body H09 pass | |
 | Sensors / watch | host tested; body H10 pass | long ids rejected; watch expires; `shutter_count` lags within a session |
@@ -48,9 +48,9 @@ See [FEATURES.md](FEATURES.md) for the full operator request map and [SIDECHANNE
 | Boot confirm after install | host tested; body H12 unrun | requires `INSTALLED_PENDING_BOOT`, a new boot id, and a matching running build | depends on H12 |
 | ML settings import apply / live reload | `UNSUPPORTED` | not proven safe | validated import path + H11 |
 | Canon settings factory reset | `UNSUPPORTED` | defaults not validated | allowlisted reset + H04 |
-| Camera mode set (still/movie selector) | body: `PHYSICAL_ACTION_REQUIRED`; fake: succeeds | physical switch on camera; host sim toggles state | local action; H05 |
+| Camera mode set (still/movie selector) | experimental | close menus before switching | H05 |
 | Autosleep setter | `UNSUPPORTED` | property not on 5D4 write allowlist | allowlist evidence + H13 |
-| ML RAW recording | `UNSUPPORTED` on hardware | pipeline not validated | ML RAW control proof + H07 |
+| ML RAW recording | experimental | select exactly one recorder. Split RAW requires 4K25 and both cards | H07 |
 | Video format catalog | partial | `movie_format` refuses HD 100/119.88, MP4, IPB Light, HDR and time-lapse; unlisted blocks read as `raw:` words | body evidence per mode + H07 |
 | Photo `timeout_ms` wait | reported unused | does not fire a second shutter | optional AF/shutter wait + H06 |
 | Stream `timeout_ms` wait | waits for frame interval only | does not invent a later `after_seq`; waits up to timeout for the pull interval | H08 |

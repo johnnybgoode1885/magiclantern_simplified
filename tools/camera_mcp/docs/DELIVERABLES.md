@@ -8,7 +8,7 @@ Required artifacts from the design document:
 | Target bindings | `platform_ml.c`, 5D4.133 stubs via ML | host/sim |
 | Host MCP bridge | `tools/camera_mcp/camera-mcp` | host tested |
 | Versioned wire spec | `protocol/wire.md` | done |
-| Tool schemas | `protocol/tools.schema.json` (120 tools) | done |
+| Tool schemas | `protocol/tools.schema.json` (127 tools) | done |
 | Fake camera backend | `platform_host.c` + `mcp_sim` | host tested |
 | Test vectors | `protocol/test_vectors/` | done |
 | CI tests | `tools/camera_mcp/ci.sh` | green |

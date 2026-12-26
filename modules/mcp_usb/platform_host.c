@@ -36,6 +36,25 @@ static int fake_actuations = 1000;
 static int fake_remaining = 250;
 static int fake_kelvin = 5200;
 static int fake_drive;
+static int fake_af_mode;
+static int fake_metering = 3;
+static int fake_audio = 2; /* Canon sound mode: 1 off, 2 auto, 3 manual */
+static int fake_expsim;
+/* Set clock, held fixed so the readback is exact; 0 reads the host's local time. */
+static int fake_rtc_set;
+static struct tm fake_rtc;
+/* Picture styles in src/picstyle.c order for 5D4 (NUM_PICSTYLES 11). */
+#define FAKE_STYLES 11
+static const char *const fake_style_names[FAKE_STYLES] = {
+    "Auto", "Standard", "Portrait", "Landscape", "Fine Detail", "Neutral", "Faithful",
+    "Monochrome", "UserDef1", "UserDef2", "UserDef3"
+};
+#define FAKE_STYLE_MONO 7
+static int fake_style = 1;
+static int fake_ps_contrast[FAKE_STYLES];
+static int fake_ps_sharpness[FAKE_STYLES] = {3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3};
+static int fake_ps_saturation[FAKE_STYLES];
+static int fake_ps_color_tone[FAKE_STYLES];
 static char fake_wb_mode[16] = "auto";
 static int fake_wb_gm;
 static int fake_wb_ba;
@@ -611,31 +630,34 @@ int fake_movie_pending = 0;
 int fake_movie_hdr = 0;
 int fake_hfr = 0;
 
-int plat_setting_count(void) { return 21; }
+static const char *const setting_keys[] = {
+    "iso", "aperture", "shutter", "exposure_compensation", "wb_kelvin", "drive", "af_mode", "metering",
+    "picture_style", "picture_style_contrast", "picture_style_sharpness", "picture_style_saturation", "picture_style_color_tone",
+    "wb_mode", "wb_shift_gm", "wb_shift_ba",
+    "image_quality", "movie_audio", "file_destination", "exposure_simulation", "clock", "movie_format",
+    "high_frame_rate", "movie_servo_af"
+};
+int plat_setting_count(void) { return sizeof(setting_keys) / sizeof(setting_keys[0]); }
 int plat_setting_desc(int i, char *key, int kcap, char *group, int gcap, char *type, int tcap, int *writable)
 {
-    static const char *keys[] = {
-        "iso", "aperture", "shutter", "exposure_compensation", "wb_kelvin", "drive",
-        "picture_style", "picture_style_contrast", "picture_style_sharpness", "picture_style_saturation", "picture_style_color_tone",
-        "wb_mode", "wb_shift_gm", "wb_shift_ba",
-        "image_quality", "movie_audio", "file_destination", "exposure_simulation", "clock", "movie_format",
-        "high_frame_rate", "movie_servo_af"
-    };
     static const char *groups[] = {
-        "exposure", "exposure", "exposure", "exposure", "wb", "drive",
+        "exposure", "exposure", "exposure", "exposure", "wb", "drive", "af", "exposure",
         "picture", "picture", "picture", "picture", "picture",
         "wb", "wb", "wb",
         "image", "audio", "card", "exposure", "clock", "movie", "movie", "af"
     };
     static const char *types[] = {
-        "integer", "integer", "integer", "integer", "integer", "integer",
+        "integer", "integer", "integer", "integer", "integer", "integer", "integer", "integer",
         "string", "integer", "integer", "integer", "integer",
         "string", "integer", "integer",
         "string", "string", "string", "integer", "string", "string", "string", "string"
     };
-    static const int wr[] = {1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 1, 0, 0, 1, 1, 1};
-    if (i < 0 || i >= 22) return -1;
-    strncpy(key, keys[i], (size_t)kcap - 1);
+    static const int wr[] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+    _Static_assert(sizeof(groups) == sizeof(setting_keys) && sizeof(types) == sizeof(setting_keys) &&
+                   sizeof(wr) / sizeof(wr[0]) == sizeof(setting_keys) / sizeof(setting_keys[0]),
+                   "inconsistent Canon setting descriptors");
+    if (i < 0 || i >= plat_setting_count()) return -1;
+    strncpy(key, setting_keys[i], (size_t)kcap - 1);
     strncpy(group, groups[i], (size_t)gcap - 1);
     strncpy(type, types[i], (size_t)tcap - 1);
     key[kcap - 1] = group[gcap - 1] = type[tcap - 1] = 0;
@@ -655,24 +677,35 @@ int plat_setting_get(const char *key, char *value, int vcap)
     if (strcmp(key, "exposure_compensation") == 0) { mcp_put_i32(&o, fake_ae); return 0; }
     if (strcmp(key, "wb_kelvin") == 0) { mcp_put_i32(&o, fake_kelvin); return 0; }
     if (strcmp(key, "drive") == 0) { mcp_put_i32(&o, fake_drive); return 0; }
-    if (strcmp(key, "picture_style") == 0) { strncpy(value, "Standard", (size_t)vcap - 1); value[vcap - 1] = 0; return 0; }
-    if (strcmp(key, "picture_style_contrast") == 0) { mcp_puts(&o, "0"); return 0; }
-    if (strcmp(key, "picture_style_sharpness") == 0) { mcp_puts(&o, "3"); return 0; }
-    if (strcmp(key, "picture_style_saturation") == 0) { mcp_puts(&o, "0"); return 0; }
-    if (strcmp(key, "picture_style_color_tone") == 0) { mcp_puts(&o, "0"); return 0; }
+    if (strcmp(key, "af_mode") == 0) { mcp_put_i32(&o, fake_af_mode); return 0; }
+    if (strcmp(key, "metering") == 0) { mcp_put_i32(&o, fake_metering); return 0; }
+    if (strcmp(key, "picture_style") == 0) { strncpy(value, fake_style_names[fake_style], (size_t)vcap - 1); value[vcap - 1] = 0; return 0; }
+    if (strcmp(key, "picture_style_contrast") == 0) { mcp_put_i32(&o, fake_ps_contrast[fake_style]); return 0; }
+    if (strcmp(key, "picture_style_sharpness") == 0) { mcp_put_i32(&o, fake_ps_sharpness[fake_style]); return 0; }
+    /* Monochrome has filter and toning effects instead; ML shows these as N/A. */
+    if (strcmp(key, "picture_style_saturation") == 0) {
+        if (fake_style == FAKE_STYLE_MONO) return -1;
+        mcp_put_i32(&o, fake_ps_saturation[fake_style]);
+        return 0;
+    }
+    if (strcmp(key, "picture_style_color_tone") == 0) {
+        if (fake_style == FAKE_STYLE_MONO) return -1;
+        mcp_put_i32(&o, fake_ps_color_tone[fake_style]);
+        return 0;
+    }
     if (strcmp(key, "wb_mode") == 0) { strncpy(value, fake_wb_mode, (size_t)vcap - 1); value[vcap - 1] = 0; return 0; }
     if (strcmp(key, "wb_shift_gm") == 0) { mcp_put_i32(&o, fake_wb_gm); return 0; }
     if (strcmp(key, "wb_shift_ba") == 0) { mcp_put_i32(&o, fake_wb_ba); return 0; }
     if (strcmp(key, "image_quality") == 0) { strncpy(value, fake_quality_jpeg ? "raw+large-fine" : "raw", (size_t)vcap - 1); value[vcap - 1] = 0; return 0; }
-    if (strcmp(key, "movie_audio") == 0) { strncpy(value, "on", (size_t)vcap - 1); value[vcap - 1] = 0; return 0; }
+    if (strcmp(key, "movie_audio") == 0) { strncpy(value, fake_audio == 1 ? "off" : "on", (size_t)vcap - 1); value[vcap - 1] = 0; return 0; }
     if (strcmp(key, "file_destination") == 0) { strncpy(value, fake_card_cf ? "cf" : "sd", (size_t)vcap - 1); value[vcap - 1] = 0; return 0; }
-    if (strcmp(key, "exposure_simulation") == 0) { mcp_puts(&o, "0"); return 0; }
+    if (strcmp(key, "exposure_simulation") == 0) { mcp_put_i32(&o, fake_expsim); return 0; }
     if (strcmp(key, "movie_format") == 0) return mcp_movie_format_name(fake_movie_block, value, vcap);
     if (strcmp(key, "high_frame_rate") == 0) { mcp_puts(&o, fake_hfr ? "on" : "off"); return 0; }
     if (strcmp(key, "movie_servo_af") == 0) { mcp_puts(&o, fake_servo ? "on" : "off"); return 0; }
     if (strcmp(key, "clock") == 0) {
         time_t t = time(NULL);
-        struct tm *now = localtime(&t);
+        struct tm *now = fake_rtc_set ? &fake_rtc : localtime(&t);
         if (!now || now->tm_year + 1900 < 2020) return -1;
         mcp_out_init(&o, value, vcap);
         mcp_put_i32(&o, now->tm_year + 1900);
@@ -746,6 +779,51 @@ int plat_setting_set(const char *key, const char *value)
         fake_servo = want;
         return 0;
     }
+    /* Mirrors canon_extra.h: no Canon control write while recording. */
+    if (plat_is_recording() &&
+        (strcmp(key, "movie_audio") == 0 || strcmp(key, "picture_style") == 0 || strcmp(key, "clock") == 0 ||
+         strcmp(key, "exposure_compensation") == 0 || strcmp(key, "drive") == 0 || strcmp(key, "af_mode") == 0 ||
+         strcmp(key, "metering") == 0 || strcmp(key, "exposure_simulation") == 0 ||
+         strncmp(key, "picture_style_", 14) == 0)) return -1;
+    if (strcmp(key, "movie_audio") == 0) {
+        /* Movie mode only. Canon's sound mode: 1 off, 2 auto, 3 manual; "on" keeps manual. */
+        int want = mcp_on_off(value);
+        if (want < 0 || strcmp(fake_mode, "video") != 0) return -1;
+        fake_audio = !want ? 1 : fake_audio == 3 ? 3 : 2;
+        return 0;
+    }
+    if (strcmp(key, "picture_style") == 0) {
+        int i;
+        for (i = 0; i < FAKE_STYLES; i++)
+            if (strcmp(value, fake_style_names[i]) == 0) break;
+        if (i == FAKE_STYLES) return -1;
+        fake_style = i;
+        return 0;
+    }
+    if (strcmp(key, "clock") == 0) {
+        /* Exactly YYYY-MM-DDTHH:MM:SS, local time, 2020..2099. */
+        static const char shape[] = "dddd-dd-ddTdd:dd:dd";
+        static const int mdays[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+        struct tm t;
+        int i, y, mo, d, h, mi, s, dim;
+        for (i = 0; shape[i]; i++) {
+            if (shape[i] == 'd' ? (value[i] < '0' || value[i] > '9') : value[i] != shape[i]) return -1;
+        }
+        if (value[i]) return -1;
+#define DIG2(p) ((value[p] - '0') * 10 + (value[(p) + 1] - '0'))
+        y = DIG2(0) * 100 + DIG2(2);
+        mo = DIG2(5); d = DIG2(8); h = DIG2(11); mi = DIG2(14); s = DIG2(17);
+#undef DIG2
+        if (y < 2020 || y > 2099 || mo < 1 || mo > 12 || h > 23 || mi > 59 || s > 59) return -1;
+        dim = mdays[mo - 1] + (mo == 2 && y % 4 == 0); /* every 4th year is leap in 2020..2099 */
+        if (d < 1 || d > dim) return -1;
+        memset(&t, 0, sizeof(t));
+        t.tm_year = y - 1900; t.tm_mon = mo - 1; t.tm_mday = d;
+        t.tm_hour = h; t.tm_min = mi; t.tm_sec = s;
+        fake_rtc = t;
+        fake_rtc_set = 1;
+        return 0;
+    }
     if (strcmp(key, "wb_mode") != 0 && mcp_parse_i32(value, &v) < 0) return -1;
     if (strcmp(key, "iso") == 0) {
         if (v != 0 && (v < 50 || v > 102400)) return -1;
@@ -753,9 +831,43 @@ int plat_setting_set(const char *key, const char *value)
         return 0;
     }
     if (strcmp(key, "exposure_compensation") == 0) {
-        if (v < -40 || v > 40) return -1;
+        /* Eighths of a stop on Canon's third and half stops: +/-3 EV in Live View
+         * or movie mode, +/-5 EV through the viewfinder. */
+        int limit = fake_lv || strcmp(fake_mode, "video") == 0 ? 24 : 40, r;
+        if (v < -limit || v > limit) return -1;
+        r = (v < 0 ? -v : v) % 8;
+        if (r != 0 && r != 3 && r != 4 && r != 5) return -1;
         fake_ae = v;
         return 0;
+    }
+    if (strcmp(key, "af_mode") == 0) {
+        if (v < 0 || v > 2 || strcmp(fake_mode, "video") == 0) return -1;
+        fake_af_mode = v;
+        return 0;
+    }
+    if (strcmp(key, "metering") == 0) {
+        if (v != 1 && v != 3 && v != 4 && v != 5) return -1;
+        fake_metering = v;
+        return 0;
+    }
+    if (strcmp(key, "exposure_simulation") == 0) {
+        if ((v != 0 && v != 1 && v != 3) || strcmp(fake_mode, "video") == 0) return -1;
+        fake_expsim = v;
+        return 0;
+    }
+    {
+        /* Sliders of the active style: sharpness 0..7, the others -4..4. */
+        int *slot = strcmp(key, "picture_style_sharpness") == 0 ? fake_ps_sharpness :
+                    strcmp(key, "picture_style_contrast") == 0 ? fake_ps_contrast :
+                    strcmp(key, "picture_style_saturation") == 0 ? fake_ps_saturation :
+                    strcmp(key, "picture_style_color_tone") == 0 ? fake_ps_color_tone : NULL;
+        if (slot) {
+            int lo = slot == fake_ps_sharpness ? 0 : -4, hi = slot == fake_ps_sharpness ? 7 : 4;
+            if (v < lo || v > hi) return -1;
+            if ((slot == fake_ps_saturation || slot == fake_ps_color_tone) && fake_style == FAKE_STYLE_MONO) return -1;
+            slot[fake_style] = v;
+            return 0;
+        }
     }
     if (strcmp(key, "aperture") == 0) {
         if (v < 100 || v > 3200) return -1;
@@ -773,7 +885,11 @@ int plat_setting_set(const char *key, const char *value)
         strncpy(fake_wb_mode, "kelvin", sizeof(fake_wb_mode) - 1);
         return 0;
     }
-    if (strcmp(key, "drive") == 0) { fake_drive = v; return 0; }
+    if (strcmp(key, "drive") == 0) {
+        if (v != 0 && v != 4 && v != 5 && v != 19 && v != 20 && v != 16 && v != 17) return -1;
+        fake_drive = v;
+        return 0;
+    }
     if (strcmp(key, "wb_mode") == 0) {
         if (strcmp(value, "auto") && strcmp(value, "sunny") && strcmp(value, "cloudy") &&
             strcmp(value, "tungsten") && strcmp(value, "fluorescent") && strcmp(value, "flash") &&
@@ -1018,7 +1134,7 @@ int plat_focus_af(int timeout_ms, int *confirmed, int *waited_ms, int *applied_m
     if (applied_ms) *applied_ms = 0;
     return 0;
 }
-volatile int mcp_focus_done_events;
+volatile unsigned mcp_focus_done_events;
 const char *plat_focus_drive_block(void) { return "focus drive needs Live View, the lens on AF, and no recording"; }
 int plat_focus_drive(int near, int steps, int size, int *done, int *confirmed)
 {
@@ -1157,6 +1273,7 @@ static int host_make;
 const char *plat_ml_menu_run(int action)
 {
     static int host_hdr;
+    if (action == ML_RUN_HFR) return "HFR clip requires the camera";
     if (action == ML_RUN_PRECAPTURE) return "ML RAW is not recording";
     if (action == ML_RUN_HDR || action == ML_RUN_HDR_CANCEL) {
         if (host_hdr == (action == ML_RUN_HDR)) return host_hdr ? "the camera is busy or a merge is already running" : "no merge is running";

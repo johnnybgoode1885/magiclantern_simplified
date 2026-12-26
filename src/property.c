@@ -503,6 +503,36 @@ ok:
 }
 
 #if defined(CONFIG_5D4_133) && defined(CONFIG_PROP_REQUEST_CHANGE)
+/* Keep the general ML write whitelist unchanged. Only the MCP adapter uses
+ * these values, after validating the mode and the Canon menu domain. */
+int ml_5d4_control_write(unsigned property, const void *data, unsigned len)
+{
+    unsigned expected;
+    switch (property) {
+        case PROP_AF_MODE: expected = 2; break;
+        case PROP_AE: case PROP_DRIVE: case PROP_METERING_MODE:
+        case PROP_MOVIE_SOUND_RECORD: case PROP_LIVE_VIEW_VIEWTYPE:
+        case PROP_PICTURE_STYLE: expected = 4; break;
+        case PROP_PICSTYLE_SETTINGS_AUTO: case PROP_PICSTYLE_SETTINGS_STANDARD:
+        case PROP_PICSTYLE_SETTINGS_PORTRAIT: case PROP_PICSTYLE_SETTINGS_LANDSCAPE:
+        case PROP_PICSTYLE_SETTINGS_NEUTRAL: case PROP_PICSTYLE_SETTINGS_FAITHFUL:
+        case PROP_PICSTYLE_SETTINGS_MONOCHROME: case PROP_PICSTYLE_SETTINGS_FINEDETAIL:
+        case PROP_PICSTYLE_SETTINGS_USERDEF1: case PROP_PICSTYLE_SETTINGS_USERDEF2:
+        case PROP_PICSTYLE_SETTINGS_USERDEF3: expected = 32; break;
+        default: return -1;
+    }
+    if (!data || len != expected || prop_get_prop_len(property) != expected ||
+        streq(get_current_task_name(), "PropMgr")) return -1;
+    extern void _prop_request_change(unsigned, const void *, size_t);
+    prop_reset_ack(property);
+    _prop_request_change(property, data, len);
+    for (int i = 0; i < 40; i++) {
+        msleep(20);
+        if (prop_get_ack(property)) return 0;
+    }
+    return -3; /* outcome unknown */
+}
+
 /* This event need not have been delivered since boot. The ordinary
  * property writer still denies PROP_REBOOT. The only permitted request
  * here is the fixed word used at FE772ED2, FE77C1C6 and FE7B1364.
