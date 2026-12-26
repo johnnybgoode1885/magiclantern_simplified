@@ -191,6 +191,13 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
                           !strcmp(key,"wb_kelvin") || !strcmp(key,"wb_mode") ||
                           !strcmp(key,"wb_shift_gm") || !strcmp(key,"wb_shift_ba");
             mcp_puts(r, runtime ? "\"runtime\"" : "\"canon-property\"");
+            {
+                int lo, hi;
+                if (strcmp(key, "aperture") == 0 && plat_aperture_range(&lo, &hi) == 0) {
+                    mcp_puts(r, ",\"min\":"); mcp_put_i32(r, lo);
+                    mcp_puts(r, ",\"max\":"); mcp_put_i32(r, hi);
+                }
+            }
             mcp_puts(r, ",\"availability\":\"experimental\",\"backend\":\"ml\"}");
             emitted++;
         }

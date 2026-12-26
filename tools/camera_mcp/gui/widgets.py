@@ -24,9 +24,16 @@ QPushButton#primary {background:#78e3cc;color:#0d2324;font-weight:700;border:0;p
 QPushButton#primary:hover {background:#a0f5df}
 QPushButton#record {background:#ff665d;color:#241516;border:0;font-weight:700;padding:12px 20px}
 QPushButton#record:hover {background:#ff8a80}
-QPushButton:disabled,QPushButton#record:disabled,QComboBox:disabled,QSpinBox:disabled,QLineEdit:disabled {
+QPushButton:disabled,QPushButton#record:disabled,QPushButton#primary:disabled,QComboBox:disabled,QSpinBox:disabled,QLineEdit:disabled {
  color:#8793a5;background:#1b212a;border-color:#2b3542}
 QPushButton:focus,QLineEdit:focus,QComboBox:focus,QSpinBox:focus {border:1px solid #78e3cc}
+QPushButton#step {padding:4px 6px;font-size:12px}
+QPushButton#step:checked {background:#2d6b63;color:#d9fff6;border-color:#78e3cc}
+QToolTip {background:#202932;color:#e4e9f1;border:1px solid #55657a;padding:5px}
+QTreeWidget {background:#151b23;border:1px solid #2b3542;border-radius:6px;outline:0}
+QTreeWidget::item {padding:3px 2px}
+QTreeWidget QComboBox, QTreeWidget QSpinBox, QTreeWidget QPushButton {min-height:16px;padding:2px 8px;border-radius:4px}
+QPlainTextEdit {background:#151b23;border:1px solid #2b3542;border-radius:6px}
 QTabWidget::pane {border-top:1px solid #334050}
 QTabBar::tab {padding:12px 10px;color:#aab6c6;border-bottom:2px solid transparent}
 QTabBar::tab:selected {border-bottom:2px solid #75e3cc;color:#83ebd6}
@@ -48,9 +55,12 @@ def label(text, role="", wrap=False):
     return w
 
 
-def button(text, action, role=""):
+def button(text, action, role="", *, tip, tool=None):
+    """tip explains the button. tool is the MCP command behind it, so the access mode can lock it."""
     b = QPushButton(text)
     b.setObjectName(role)
+    b.setToolTip(tip)
+    b.tool = tool
     b.clicked.connect(lambda: action())
     return b
 
@@ -98,11 +108,19 @@ class Page(QScrollArea):
     def hint(self, text):
         self.box.addWidget(label(text, "muted", True))
 
-    def field(self, title, control, action):
+    def field(self, title, control, action, tip, tool):
+        """A list acts when a value is picked. A number waits for Set."""
         name = label(title)
         name.setFixedWidth(100)
+        name.setToolTip(tip)
         control.setAccessibleName(title)
-        apply = button("Set", action)
+        control.setToolTip(tip)
+        control.tool = tool
+        if isinstance(control, QComboBox):
+            control.activated.connect(lambda _: action())
+            self.line(name, control)
+            return
+        apply = button("Set", action, tip="Send this number to the camera", tool=tool)
         apply.setFixedWidth(60)
         apply.setAccessibleName("Set " + title)
         self.line(name, control, apply)

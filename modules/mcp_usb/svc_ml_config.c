@@ -33,6 +33,9 @@ static const char *const menu_allow[][2] = {
     {"Focus Peak", "Threshold"},
     {"HDR+ / Night Sight", "Shots"},
     {"HDR+ / Night Sight", "Method"},
+    {"Config options", "Config AutoSave"},
+    {"Config options", "Config preset"},
+    {"Debug", "Show GUI events"},
 };
 /* Plain numbers that other ML code later turns into more than an ML setting; the menu data
  * cannot show that. New modules use SCRIPT_SET_NO instead.

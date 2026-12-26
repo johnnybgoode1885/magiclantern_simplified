@@ -131,6 +131,8 @@ static void ensure_seed(void)
 
 int plat_now_ms(void) { return clock_ms++; }
 int plat_task_max(void) { return 2; }
+int plat_cpu_percent(int *percent) { *percent = 37; return 0; }
+int plat_aperture_range(int *min, int *max) { *min = 200; *max = 2200; return 0; }
 int fake_asserts = -1, fake_crashes;
 void plat_fault_counts(int *canon, int *ml) { *canon = fake_asserts; *ml = fake_crashes; }
 /* rawusb.mo stand-in: 0 not loaded, 1 works, 2 busy, 3 stops after the first
@@ -1103,6 +1105,12 @@ int plat_lv_frame(uint8_t *buf, int cap, int *len, int *w, int *h, char *fmt, in
     fmt[fcap - 1] = 0;
     if (pitch) *pitch = row;
     return 0;
+}
+uint8_t host_ram[256];
+const uint8_t *plat_main_ram(uint32_t address, uint32_t length)
+{
+    if (address < 0x4000 || address - 0x4000 > sizeof(host_ram) || length > sizeof(host_ram) - (address - 0x4000)) return 0;
+    return host_ram + (address - 0x4000);
 }
 int plat_display_set(int enabled) { fake_display = enabled; return 0; }
 int plat_display_observed(void) { return fake_display ? 1 : 0; }

@@ -83,6 +83,53 @@ int plat_task_max(void)
     return (int)task_max;
 }
 
+int plat_aperture_range(int *min, int *max)
+{
+    if (!lens_info.raw_aperture_min || lens_info.raw_aperture_max < lens_info.raw_aperture_min) return -1;
+    *min = lens_info.raw_aperture_min;
+    *max = lens_info.raw_aperture_max;
+    return 0;
+}
+
+/* 0xf57ff06f is ISB, which this compiler target does not name.
+ * Main CPU load. Canon's idle loop sleeps with WFI, which stops the cycle counter, so the cycles counted
+ * between two calls are the busy time. The clock is 266 MHz (measured). The counter wraps after 16 s. */
+#define CPU_MHZ 266u
+static uint32_t cpu_cycles(void)
+{
+    uint32_t v;
+    __asm__ volatile(".word 0xf57ff06f\n mrc p15, 0, %0, c9, c13, 0" : "=r"(v));
+    return v;
+}
+static void cpu_counter_on(void)
+{
+    uint32_t v;
+    __asm__ volatile("mrc p15, 0, %0, c9, c12, 0" : "=r"(v));
+    v = (v | 1u) & ~8u;             /* on, every cycle */
+    __asm__ volatile("mcr p15, 0, %0, c9, c12, 0\n mcr p15, 0, %1, c9, c12, 1\n .word 0xf57ff06f"
+                     : : "r"(v), "r"(0x80000000u));
+}
+int plat_cpu_percent(int *percent)
+{
+    static uint32_t cycles, us;
+    static int started;
+    uint32_t c, t, busy, passed;
+    cpu_counter_on();
+    c = cpu_cycles();
+    t = (uint32_t)get_us_clock();
+    busy = c - cycles;
+    passed = t - us;
+    if (!started || passed < 100000 || passed > 15000000) {
+        if (started && passed < 100000) return -1;
+        started = 1; cycles = c; us = t;
+        return -1;
+    }
+    cycles = c; us = t;
+    busy /= CPU_MHZ;                /* microseconds */
+    *percent = busy >= passed ? 100 : (int)(busy / (passed / 100u));
+    return 0;
+}
+
 int plat_task_at(int id, char *name, int ncap, uint32_t *pri, uint32_t *state, uint32_t *wait_id)
 {
     struct mcp_task_attr attr;
@@ -1743,14 +1790,20 @@ int plat_lv_frame(uint8_t *buf, int cap, int *len, int *w, int *h, char *fmt, in
     if (pitch_out) *pitch_out = pitch;
     return 0;
 }
+/* 1 GB of RAM. The first 16 KB are the CPU's own memory. Registers and ROM lie elsewhere. */
+const uint8_t *plat_main_ram(uint32_t address, uint32_t length)
+{
+    if (address < 0x4000 || address >= 0x40000000u || length > 0x40000000u - address) return 0;
+    return (const uint8_t *)address;
+}
 int plat_display_set(int enabled)
 {
-    if (enabled) {
-        display_on();
-        set_backlight_level(1);
-    } else {
-        display_off();
-    }
+    /* ML's display_on() and display_off() are empty on this camera. These are Canon's
+     * GUILock_TurnOnDisplay and GUILock_TurnOffDisplay, which queue the change for Canon's display task. */
+    if (!ML5D4_CHECK(0xfe495f14, 0x294338f1u) ||
+        !ML5D4_CHECK(0xfe496278, 0x877a6d7fu)) return -1;
+    if (display_is_on() != !!enabled) ((void (*)(void))(enabled ? 0xfe495f15 : 0xfe496279))();
+    for (int i = 0; i < 20 && display_is_on() != !!enabled; i++) msleep(50);
     display_enabled = enabled ? 1 : 0;
     return 0;
 }

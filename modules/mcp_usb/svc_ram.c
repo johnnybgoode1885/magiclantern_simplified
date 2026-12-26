@@ -1,5 +1,7 @@
 #include "mcp_priv.h"
 
+#define MAIN_RAM "ram-main"
+
 static mcp_ram *ram_find(uint32_t id, uint32_t gen, mcp_err *err)
 {
     int i;
@@ -468,11 +470,40 @@ int mcp_svc_ram(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
     }
     if (strcmp(name, "ram_regions") == 0) {
         mcp_write_ok_prefix(r);
-        mcp_puts(r, "{\"regions\":[],\"next_cursor\":null,\"reason\":\"no existing RAM region is validated for generic access on this build\"}");
+        mcp_puts(r, "{\"regions\":[{\"region_id\":\"" MAIN_RAM "\",\"name\":\"camera RAM\",\"first\":16384,\"access\":\"read\",\"max_length\":256}],\"next_cursor\":null}");
         mcp_write_ok_suffix(r);
         return 0;
     }
-    if (strcmp(name, "ram_region_read") == 0 || strcmp(name, "ram_region_write") == 0 || strcmp(name, "ram_dump") == 0) {
+    if (strcmp(name, "ram_region_read") == 0) {
+        char region[MCP_ID_MAX];
+        uint32_t offset = 0, length = 0;
+        const uint8_t *from;
+        uint8_t copy[256];
+        if (json_get_str(args, "region_id", region, sizeof(region), 1, err) < 0) return -1;
+        if (json_get_u32(args, "offset", &offset, 1, err) < 0) return -1;
+        if (json_get_u32(args, "length", &length, 1, err) < 0) return -1;
+        if (strcmp(region, MAIN_RAM) != 0) {
+            mcp_err_set(err, "NOT_FOUND", "unknown region, see ram_regions", 0, "not_applied");
+            return -1;
+        }
+        if (!length || length > sizeof(copy) || !(from = plat_main_ram(offset, length))) {
+            mcp_err_set(err, "OUT_OF_RANGE", "1 to 256 bytes from 0x4000 to the end of RAM", 0, "not_applied");
+            return -1;
+        }
+        memcpy(copy, from, length);
+        mcp_hide_grant_key(copy, from, length);
+        mcp_write_ok_prefix(r);
+        mcp_puts(r, "{\"offset\":");
+        mcp_put_u32(r, offset);
+        mcp_puts(r, ",\"length\":");
+        mcp_put_u32(r, length);
+        mcp_puts(r, ",\"hex\":");
+        mcp_put_hex(r, copy, (int)length);
+        mcp_putc(r, '}');
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "ram_region_write") == 0 || strcmp(name, "ram_dump") == 0) {
         mcp_err_set(err, "UNSUPPORTED", "existing RAM region access requires a validated firmware map", 0, "not_applied");
         return -1;
     }

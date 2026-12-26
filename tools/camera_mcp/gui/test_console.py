@@ -1,5 +1,6 @@
 """Offline Qt smoke tests and protocol fixtures. No USB device needed."""
 import os
+import struct
 import sys
 import tempfile
 import time
@@ -14,7 +15,8 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QSettings
 from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
+from . import canon_remote, formats, metrics, ml_menu
 from .main_window import MainWindow
 from .preview import uyvy_to_qimage
 from .recorder import Take, stream, RawUsbSession, SharedPTP, RESERVE
@@ -27,6 +29,40 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "modules/usbplus/tests"))
 import mirror as replay
 import stream_ingest as fixture
+
+
+class CanonBody:
+    """Canon's PTP side of a body: properties, events and one picture."""
+    def __init__(self):
+        self.wire = threading.Lock()
+        self.picture = bytes(range(256)) * 600
+        self.props = {canon_remote.DESTINATION: 2, canon_remote.AE_MODE: 1}
+        self.events = [self.event(canon_remote.CHANGED, *p) for p in self.props.items()] + [
+            self.event(canon_remote.CHOICES, canon_remote.AE_MODE, 3, 2, 1, 2)]
+        self.done, self.silent = [], False
+
+    @staticmethod
+    def event(kind, *words, tail=b""):
+        body = struct.pack(f"<{len(words)}I", *words) + tail
+        return struct.pack("<II", 8 + len(body), kind) + body
+
+    def _command(self, code, params, data_out=None, expect_in=False):
+        if code == canon_remote.SET:
+            _, prop, value = struct.unpack("<III", data_out)
+            self.props[prop] = value
+            self.events.append(self.event(canon_remote.CHANGED, prop, value))
+        elif code == canon_remote.EVENTS:
+            data, self.events = b"".join(self.events) + struct.pack("<II", 8, 0), []
+            return 0x2001, data
+        elif code == canon_remote.RELEASE_OFF and not self.silent:
+            assert self.props[canon_remote.DESTINATION] == canon_remote.TO_PC
+            self.events.append(self.event(canon_remote.TRANSFER, 77, 0, 0, len(self.picture), 0, tail=b"IMG_1.CR2\0"))
+        elif code == canon_remote.PART:
+            _, at, size = params
+            return 0x2001, self.picture[at:at + size]
+        elif code == canon_remote.COMPLETE:
+            self.done.append(params[0])
+        return 0x2001, b""
 
 
 class TestConsole(unittest.TestCase):
@@ -104,68 +140,25 @@ class TestConsole(unittest.TestCase):
         w.refresh.click()
         idle()
         self.assertEqual(w.fields["iso"].currentText(), "400")
-        b = w.browser
-        b.load()
-        idle()
-        self.assertGreater(len(b.rows), 16)
-        b.query.setText("sound")
-        b.read.click()
-        idle()
-        self.assertEqual(b.editor.text(), "1")
-        b.editor.setText("2")
-        b.apply.click()
-        idle()
-        self.assertIn("Observed   2", b.note.text())
-        b.query.setText("post deflicker")
-        b.read.click()
-        idle()
-        self.assertEqual(b.choice.currentText(), "OFF")
-        b.choice.setCurrentIndex(b.choice.findText("ON"))
-        b.apply.click()
-        idle()
-        self.assertIn("Observed   ON", b.note.text())
-        b.query.setText("format card")
-        self.assertIn("starts an action", b.note.text())
-        b.source.setCurrentText("Canon")
-        b.load()
-        idle()
-        self.assertEqual(len(b.rows), 24)
-        self.assertTrue(all(r["writable"] for r in b.rows))
-        for key, val in [("movie_audio", "off"), ("exposure_compensation", "-5"),
-                         ("drive", "19"), ("af_mode", "1"), ("metering", "4"),
-                         ("exposure_simulation", "3"), ("picture_style", "Neutral"),
-                         ("picture_style_sharpness", "5"), ("picture_style_contrast", "-2"),
-                         ("picture_style_saturation", "3"), ("picture_style_color_tone", "-1"),
-                         ("clock", "2028-02-29T20:22:36")]:
-            if key in ("movie_audio", "picture_style"):
-                time.sleep(1.01)  # separate bursts under the 40 RPC/s limit
-            if key in ("movie_audio", "exposure_compensation"):
-                w.call("camera_mode_set", mode="video" if key == "movie_audio" else "photo")
+        for key, val, mode in [("movie_audio", "off", "video"), ("exposure_compensation", -5, "photo"),
+                               ("drive", 19, None), ("af_mode", 1, None), ("metering", 4, None),
+                               ("exposure_simulation", 3, None), ("picture_style", "Neutral", None),
+                               ("picture_style_sharpness", 5, None), ("picture_style_contrast", -2, None),
+                               ("picture_style_saturation", 3, None), ("picture_style_color_tone", -1, None),
+                               ("wb_kelvin", 5600, None)]:
+            if mode:
+                w.call("camera_mode_set", mode=mode)
                 idle()
-            b.query.setText(key)
-            b.items.setCurrentIndex(next(i for i in range(b.items.count())
-                                         if b.items.itemData(i)["key"] == key))
-            b.read.click()
-            idle()
-            if key == "clock":
-                b.editor.setText(val)
+            field = w.fields[key]
+            if hasattr(field, "findData"):
+                field.setCurrentIndex(field.findData(val))
+                field.activated.emit(field.currentIndex())      # a pick is enough, no Set button
             else:
-                b.choice.setCurrentIndex(b.choice.findData(val))
-            self.assertTrue(b.apply.isEnabled(), key)
-            b.apply.click()
+                field.setValue(val)
+                w.call("canon_settings_set", key=key, value=val)
             idle()
-            self.assertIn("Observed   " + val, b.note.text(), key)
-        b.query.setText("kelvin")
-        b.read.click()
-        idle()
-        b.editor.setText("5600")
-        b.apply.click()
-        idle()
-        self.assertIn("Observed   5600", b.note.text())
-        b.source.setCurrentText("ML config")
-        b.load()
-        idle()
-        self.assertTrue(b.rows)
+            self.assertIn(f"confirmed {val}", w.history.toPlainText().splitlines()[-1], key)
+            self.assertEqual(field.currentData() if hasattr(field, "findData") else field.value(), val)
         w.photo.click()
         idle()
         self.assertIn("succeeded", w.history.toPlainText())
@@ -197,6 +190,226 @@ class TestConsole(unittest.TestCase):
             w.backend.setCurrentIndex(i)
             self.app.processEvents()
             self.assertGreater(w.routes.count(), 0)
+
+    def window(self, mode="control"):
+        w = MainWindow("fake", mode)
+        self.addCleanup(w.close)
+        w.show()
+        w.folder.setText(self.folder)
+        w.connection.click()
+        self.finish(w)
+        return w
+
+    def finish(self, w, until=None):
+        deadline = time.monotonic() + 12
+        while (w.job or until and not until()) and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(.005)
+        self.assertFalse(w.job, w.history.toPlainText())
+        self.assertTrue(not until or until(), w.history.toPlainText())
+
+    def test_every_button_explains_itself(self):
+        w = self.window("debug-ram")
+        w.menus.tree.expandAll()
+        for backend in ("fake", "rawusb"):
+            if backend == "rawusb":
+                w.connection.click()
+                self.finish(w)
+                w.backend.setCurrentIndex(w.backend.findData(backend))
+            for b in w.findChildren(QPushButton):
+                self.assertTrue(b.toolTip().strip(), b.text())
+
+    def test_access_follows_the_mode(self):
+        w = self.window("read-only")
+        iso, memory = w.fields["iso"], w.tabs.count() - 1
+        restart = next(b for b in w.findChildren(QPushButton) if b.text() == "Restart camera…")
+        def look():
+            return iso.isEnabled(), restart.isEnabled(), w.tabs.isTabVisible(memory)
+        self.assertEqual(look(), (False, False, False))
+        self.assertIn("Needs Control access", iso.toolTip())
+        self.assertIn("Needs Reset access", restart.toolTip())
+        session = w.session
+        for mode, seen in (("control", (True, False, False)), ("destructive", (True, True, False)),
+                           ("debug-ram", (True, True, True)), ("read-only", (False, False, False))):
+            w.profile.setCurrentIndex(w.profile.findData(mode))
+            self.assertEqual(look(), seen, mode)
+            self.assertEqual(w.session.profile, mode)
+        self.assertIs(w.session, session)       # no reconnect
+        self.assertNotIn("Control access", w.fields["movie_servo_af"].tip)
+
+    def test_memory(self):
+        w = self.window("debug-ram")
+        m = w.memory
+        m.address.setText("0x4000")
+        m.read()
+        self.finish(w)
+        self.assertTrue(m.view.toPlainText().startswith("00004000  "), m.view.toPlainText())
+        m.address.setText("0x100")
+        m.read()
+        self.finish(w)
+        self.assertIn("runs from 0x4000", w.status.text())
+        time.sleep(1)
+        m.allocate()
+        self.finish(w)
+        self.assertEqual(m.block.count(), 1)
+        m.offset.setText("0x10")
+        m.data.setText("DE AD be ef")
+        m.write()
+        self.finish(w)
+        self.assertTrue(m.view.toPlainText().startswith("00000010  de ad be ef 00"), m.view.toPlainText())
+        for bad in ("DE A", "zz", ""):
+            m.data.setText(bad)
+            m.write()
+            self.assertFalse(w.job)
+        time.sleep(1)
+        m.zero()
+        self.finish(w)
+        m.read_own()
+        self.finish(w)
+        self.assertTrue(m.view.toPlainText().startswith("00000010  00 00"))
+        m.free()
+        self.finish(w)
+        self.assertEqual(m.block.count(), 0)
+        m.tasks()
+        self.finish(w)
+        self.assertIn("mcpusb", m.view.toPlainText())
+
+    def test_ml_menu(self):
+        w = self.window()
+        tree = w.menus
+        self.assertGreater(len(tree.rows), 16)
+        tree.tree.expandAll()
+        item = tree.leaf["Shoot", "Post Deflicker"]
+        editor = tree.tree.itemWidget(item, 1)
+        time.sleep(1)
+        editor.setCurrentIndex(editor.findText("ON"))
+        editor.activated.emit(editor.currentIndex())
+        self.finish(w)
+        self.assertEqual(w.session.invoke("ml_menu_get", menu="Shoot", entry="Post Deflicker")["value"], 1)
+        # A refused value goes back to what the camera has.
+        invoke = w.session.invoke
+        def refuse(name, **args):
+            if name == "ml_menu_set":
+                raise RuntimeError("refused by the camera")
+            return invoke(name, **args)
+        w.session.invoke = refuse
+        editor.setCurrentIndex(editor.findText("OFF"))
+        editor.activated.emit(editor.currentIndex())
+        self.finish(w)
+        w.session.invoke = invoke
+        self.assertEqual(editor.currentText(), "ON")
+        self.assertIn("refused", w.status.text())
+        spin = tree.tree.itemWidget(tree.leaf["Overlay", "Peak threshold"], 1)
+        spin.setValue(20)
+        self.finish(w)
+        self.assertEqual(tree.value("Overlay", "Peak threshold"), 20)
+        blocked = tree.leaf["Prefs", "Format card"]
+        self.assertIsNone(tree.tree.itemWidget(blocked, 1))
+        self.assertIn("tarts an action", blocked.toolTip(0))
+        tree.query.setText("post defl")
+        self.assertIn("1 found", tree.note.text())
+        self.assertFalse(item.isHidden())
+        self.assertTrue(blocked.isHidden())
+
+    def test_menu_values(self):
+        self.assertEqual(ml_menu.named({"min": 1, "max": 2, "choices": ["a", "b"]}), {"a": 1, "b": 2})
+        self.assertEqual(ml_menu.named({"min": 0, "max": 5, "choices": ["a", "b"]}), {})
+        self.assertEqual(ml_menu.named({"value": 3}), {})
+        row = dict(menu="x", entry="y", min=0, max=2, writable=True)
+        self.assertRaisesRegex(ValueError, "0 to 2", ml_menu.write, None, row, 3)
+        self.assertRaisesRegex(ValueError, "Read-only", ml_menu.write, None, dict(row, writable=False), 1)
+
+    def test_format_picker(self):
+        w = self.window()
+        p = w.picker
+        self.assertEqual(p.active, ("Compressed", "4096 × 2160", "25", "MJPEG"))
+        step = lambda i: {b.text(): b.isEnabled() for b in p.groups[i].buttons() if not b.isHidden()}
+        self.assertEqual({k for k, on in step(2).items() if on}, {"25"})        # 50 has no 4K, the rest is NTSC or 24p
+        p.choose(1, "1920 × 1080")
+        self.assertEqual({k for k, on in step(2).items() if on}, {"25", "50"})
+        self.assertEqual(set(step(3)), {"ALL-I", "IPB"})
+        p.choose(3, "IPB")
+        time.sleep(1)
+        mode = w.session.invoke("camera_mode_get")["mode"]
+        p.go.click()
+        self.finish(w)
+        self.assertEqual(w.movie_format, "fhd-25-ipb", w.history.toPlainText())
+        self.assertEqual(w.session.invoke("camera_mode_get")["mode"], mode)
+        self.assertEqual((p.active[3], p.go.isEnabled()), ("IPB", False))
+        # The simulator has no RAW area entry, so give it one.
+        invoke, area = w.session.invoke, {"menu": "RAW video", "entry": "Resolution", "value": 0, "max": 3}
+        def with_area(name, **args):
+            if args.get("entry") == "Resolution":
+                area.update(value=args.get("value", area["value"]))
+                return dict(area)
+            return invoke(name, **args)
+        w.session.invoke = with_area
+        w.menus.show(w.menus.rows + [dict(area, writable=True)])
+        p.choose(0, "RAW lossless")
+        self.assertEqual(p.want, ["RAW lossless", "1920 × 1080", "25", "14-bit"])
+        time.sleep(1)
+        p.go.click()
+        self.finish(w)
+        self.assertEqual(p.active, tuple(p.want), w.history.toPlainText())
+        self.assertEqual(w.movie_format, "fhd-25-ipb")      # already a fitting base
+        self.assertEqual((w.menus.value("Movie", "RAW video"), w.menus.value("RAW video", "1080p format")), (1, 1))
+
+    def test_every_format_is_distinct(self):
+        for key, (canon, menus, _) in formats.FORMATS.items():
+            values = {(m, e): v for m, e, v in menus}
+            self.assertEqual(formats.current(canon, lambda m, e: values.get((m, e), 0)), key)
+        self.assertIsNone(formats.current("fhd-119.88-ipb", lambda m, e: 0))
+
+    def test_lens_limits(self):
+        w = self.window()
+        field = w.fields["aperture"]
+        self.assertEqual((field.itemText(0), field.itemText(field.count() - 1)), ("ƒ/2.0", "ƒ/22"))
+        w.fit_lens(None)
+        self.assertEqual(field.itemText(0), "ƒ/1.0")
+
+    def test_health(self):
+        w = self.window()
+        self.finish(w, lambda: w.health_seen)
+        for text in ("CPU 1", "37 %", "RAM", "CF", "SD", "28 °C"):
+            self.assertIn(text, w.health.text().replace("&nbsp;", " "))
+        m = dict(w.health_seen, cpu_percent=None, clock="2020-01-01T00:00:00")
+        text = [t for t, _, _ in metrics.parts(m)]
+        self.assertIn("CPU 1  –", text)
+        self.assertTrue(next(warn for t, _, warn in metrics.parts(m) if t == "00:00:00"))
+        w.connection.click()
+        self.finish(w)
+        self.assertEqual(w.health.text(), "")
+
+    def test_photo_copied_to_the_pc(self):
+        w = self.window()
+        w.save_to.setCurrentIndex(w.save_to.findData("sd+pc"))
+        w.choose_destination()
+        self.finish(w)
+        self.assertEqual(w.save_to.currentData(), "sd+pc")
+        time.sleep(1)
+        w.photo.click()
+        self.finish(w)
+        w.photo.click()
+        self.finish(w)
+        files = sorted(Path(self.folder).iterdir())
+        self.assertEqual(len(files), 2, w.history.toPlainText())
+        self.assertTrue(all(f.stat().st_size == 7 for f in files))
+
+    def test_photo_straight_to_the_pc(self):
+        tx = CanonBody()
+        remote = canon_remote.CanonRemote(tx)
+        self.assertEqual(remote.programs(), ["Tv", "Av"])
+        files = remote.shoot_to_pc(self.folder, 5)
+        self.assertEqual([Path(f).name for f in files], ["IMG_1.CR2"])
+        self.assertEqual(Path(files[0]).read_bytes(), tx.picture)
+        self.assertEqual(tx.props[canon_remote.DESTINATION], 2)     # back to the card
+        self.assertEqual(tx.done, [77])
+        tx.picture = b""
+        tx.silent = True
+        self.assertRaisesRegex(RuntimeError, "No picture", remote.shoot_to_pc, self.folder, .3)
+        self.assertEqual(tx.props[canon_remote.DESTINATION], 2)
+        remote.put_program("Av")
+        self.assertEqual(tx.props[canon_remote.AE_MODE], 2)
 
     def camera(self):
         s = Controller("fake", "control")

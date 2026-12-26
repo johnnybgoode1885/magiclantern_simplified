@@ -15,6 +15,13 @@ void mcp_clear_grant_key(void)
     for (unsigned i = 0; i < sizeof(grant_key); i++) p[i] = 0;
 }
 
+/* Blank the key in a copy of memory that is about to leave the camera. */
+void mcp_hide_grant_key(uint8_t *copy, const uint8_t *from, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++)
+        if ((uintptr_t)from + i - (uintptr_t)grant_key < sizeof(grant_key)) copy[i] = 0;
+}
+
 void mcp_load_grant_key(void)
 {
     mcp_clear_grant_key();

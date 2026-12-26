@@ -10,13 +10,17 @@ from PySide6.QtCore import QProcess, QSettings, QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLineEdit, QTabWidget, QPlainTextEdit, QFileDialog, QMessageBox, QSizePolicy)
+from . import access, metrics
+from .canon_remote import CanonRemote, copy_from_card
+from .formats import apply as apply_format
+from .ml_menu import read_menus
 from .panels import Panels
 from .preview import mcp_image, uyvy_to_qimage
 from .rawusb_session import RawUsbSession, SharedPTP, stream
 from .recorder import Take, RESERVE
 from .scopes import display_scope
-from .settings import Controller
-from .usb_setup import UsbSetup
+from .settings import Controller, exposure_choices
+from .usb_setup import MENUS, UsbSetup
 from .widgets import STYLE, button, combo, label, make_monitor, row
 
 
@@ -27,11 +31,13 @@ class MainWindow(QMainWindow, Panels):
         self.io = ThreadPoolExecutor(max_workers=1, thread_name_prefix="camera")
         self.job = self.preview_job = self.session = self.take = self.card_id = None
         self.started = self.next_frame = self.next_disk = 0
-        self.fast_session = None
+        self.fast_session = self.health_job = self.remote = self.lens = self.cards = None
+        self.next_health = self.next_cards = 0
+        self.health_seen = None
         self.live = False
         self.rate = 0
         self.prefs = QSettings("MagicLantern", "5D4 Console")
-        self.setup = None
+        self.setup = self.programs = self.movie_format = None
         self.setWindowTitle("5D IV   /   Camera console")
         self.resize(1280, 810)
         self.setStyleSheet(STYLE)
@@ -43,17 +49,26 @@ class MainWindow(QMainWindow, Panels):
         self.backend = combo({"rawusb": "rawusb", "MCP USB": "usb", "Simulator": "fake"})
         self.backend.setFixedWidth(136)
         self.backend.setCurrentIndex(self.backend.findData(backend))
-        self.profile = combo(["read-only","control","destructive","maintenance","debug-ram"])
+        self.backend.setToolTip("rawusb: fastest preview and RAW to the PC\nMCP USB: all camera and ML settings\n"
+                                "Simulator: try the panel without a camera")
+        self.profile = combo({title: mode for title, (mode, _) in access.MODES.items()})
+        for i, (_, tip) in enumerate(access.MODES.values()):
+            self.profile.setItemData(i, tip, Qt.ToolTipRole)
         self.profile.setFixedWidth(138)
-        self.profile.setCurrentText(profile)
-        self.connection = button("Connect", self.connect_camera, "primary")
+        self.profile.setAccessibleName("Access")
+        self.profile.setCurrentIndex(self.profile.findData(profile))
+        self.connection = button("Connect", self.connect_camera, "primary", tip="Connect to the camera or disconnect")
         self.connection.setMinimumWidth(max(128, self.connection.fontMetrics().horizontalAdvance("Disconnect") + 42))
         self.badge = label("OFFLINE", "badge")
         self.badge.setFixedWidth(118)
         self.badge.setAlignment(Qt.AlignCenter)
-        self.refresh = button("Refresh", self.refresh_camera)
+        self.refresh = button("Refresh", self.refresh_camera, tip="Read all camera settings again")
         layout.addLayout(row(label("5D IV", "brand"), label(" /   CAMERA CONSOLE", "muted"),
                              None, self.badge, self.backend, self.profile, self.connection, self.refresh))
+        self.health = label("", "muted", True)
+        self.health.setTextFormat(Qt.RichText)
+        self.health.setAccessibleName("Camera health")
+        layout.addWidget(self.health)
         body = QHBoxLayout()
         body.setSpacing(20)
         layout.addLayout(body, 1)
@@ -64,19 +79,21 @@ class MainWindow(QMainWindow, Panels):
         self.tabs.setFixedWidth(368)
         body.addWidget(self.tabs)
         self.monitor, renderer = make_monitor(software)
-        self.fast = button("Fast USB", lambda: None)
-        self.fast.setToolTip("Preview via rawusb Webcam instead of the 2 fps MCP stream")
+        self.fast = button("Fast USB", lambda: None,
+                           tip="Smooth preview through the camera’s webcam stream, about 25 fps instead of 2.\n"
+                               "Needs movie Live View. Choose it before you press Preview.")
         self.fast.setCheckable(True)
-        self.preview = button("Preview", self.toggle_preview)
-        grid = button("Grid", self.toggle_grid)
+        self.preview = button("Preview", self.toggle_preview, tip="Show the Live View picture here")
+        grid = button("Grid", self.toggle_grid, tip="Draw thirds over the picture")
         grid.setCheckable(True)
-        scopes = button("Scopes", self.toggle_scopes)
-        scopes.setToolTip("Histogram, clipped areas in red stripes, and the sound level while recording to the PC")
+        scopes = button("Scopes", self.toggle_scopes,
+                        tip="Histogram, clipped areas in red stripes, and the sound level while recording to the PC")
         scopes.setCheckable(True)
         scopes.setChecked(True)
         self.source = label("STANDBY", "section")
         self.resolution = label(renderer, "muted")
-        self.photo = button("Take photo", lambda: self.call("photo_capture", destination="card", autofocus=False))
+        self.photo = button("Take photo", self.take_photo, tool="photo_capture",
+                            tip="Take one picture without autofocus. Camera, Photos, Save to chooses where it goes.")
         left.addLayout(row(self.source, self.resolution, None, grid, scopes, self.fast, self.preview, self.photo))
         left.addWidget(self.monitor, 1)
         self.info = label("No camera data", "muted", True)
@@ -85,28 +102,25 @@ class MainWindow(QMainWindow, Panels):
         self.routes.setFixedWidth(252)
         self.routes.setAccessibleName("Recording destination")
         self.clock = label("00:00:00", "time")
-        self.rec = button("Arm mirror", self.record, "record")
+        self.rec = button("Arm mirror", self.record, "record", tip="Start or stop recording to the destination on the left")
         self.rec.setMinimumWidth(146)
         left.addLayout(row(self.routes, None, self.clock, self.rec))
         self.guide = label("", "muted", True)
         self.guide.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        self.setup_iso = combo([])
-        self.setup_iso.setFixedWidth(128)
-        self.setup_iso.setAccessibleName("ISO for USB recording")
-        self.prepare = button("Set up camera", self.prepare_usb)
-        self.prepare.setToolTip("1080p25 movie Live View, ML RAW 14-bit lossless and a fixed ISO. "
-                                "Restore puts your settings back.")
-        left.addLayout(row(self.guide, self.setup_iso, self.prepare))
+        self.prepare = button("Set up camera", self.prepare_usb,
+                              tip="1080p25 movie Live View and ML RAW 14-bit lossless. Your ISO stays, "
+                                  "Auto becomes ISO 800.\nRestore puts your settings back.")
+        left.addLayout(row(self.guide, self.prepare))
         self.folder = QLineEdit(self.prefs.value("folder", str(Path.home())))
         self.folder.setAccessibleName("PC output folder")
         self.free = label("", "muted")
-        self.browse = button("Browse…", self.choose_folder)
-        self.reveal = button("Folder", self.reveal_folder)
+        self.browse = button("Browse…", self.choose_folder, tip="Choose the PC folder for recordings and photos")
+        self.reveal = button("Folder", self.reveal_folder, tip="Open this folder in the file manager")
         left.addLayout(row(self.folder, self.browse, self.reveal, self.free))
         self.stats_label = label("No take yet", "muted", True)
         self.stats_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        self.convert = button("RAW to MLV…", self.convert_raw)
-        self.open_app = button("MLV App…", self.open_mlv)
+        self.convert = button("RAW to MLV…", self.convert_raw, tip="Check a direct RAW recording and save it as an MLV file")
+        self.open_app = button("MLV App…", self.open_mlv, tip="Open an MLV recording in MLV App")
         left.addLayout(row(self.stats_label, self.convert, self.open_app))
         self.status = label("Choose a connection above.", "", True)
         self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -116,13 +130,13 @@ class MainWindow(QMainWindow, Panels):
         self.history.setMaximumBlockCount(1500)
         self.history.setMaximumHeight(158)
         self.history.hide()
-        self.log_toggle = button("Activity", self.toggle_log)
+        self.log_toggle = button("Activity", self.toggle_log, tip="Show or hide the full log")
         layout.addLayout(row(self.status, self.log_toggle))
         layout.addWidget(self.history)
         self.backend.currentIndexChanged.connect(self.rebuild)
         self.routes.currentIndexChanged.connect(self.configure)
         self.routes.currentIndexChanged.connect(self.disk)
-        self.profile.currentIndexChanged.connect(self.configure)
+        self.profile.currentIndexChanged.connect(self.change_access)
         self.folder.textChanged.connect(self.disk)
         self.rebuild()
         self.timer = QTimer(self)
@@ -135,9 +149,10 @@ class MainWindow(QMainWindow, Panels):
         route = self.routes.currentData()
         online = bool(self.session)
         idle = not self.job and not self.card_id
-        writable = raw or self.profile.currentText() != "read-only"
+        writable = raw or self.mode() != "read-only"
         self.backend.setEnabled(not online and idle)
-        self.profile.setEnabled(not online and idle)
+        self.profile.setEnabled(idle)
+        self.profile.setToolTip(access.MODES[self.profile.currentText()][1] + "\nYou can switch while connected.")
         self.connection.setEnabled(idle)
         self.connection.setText("Disconnect" if online else "Connect")
         self.tabs.setEnabled(online and idle)
@@ -151,13 +166,10 @@ class MainWindow(QMainWindow, Panels):
         self.convert.setEnabled(idle)
         self.open_app.setEnabled(idle)
         for w in (self.folder, self.browse):
-            w.setEnabled(idle and route in ("usb_only","mirror","direct"))
+            w.setEnabled(idle)
         if raw and hasattr(self, "limit"):
             self.limit.setEnabled(route == "direct")
-        setup = route == "usb_only" and not raw and writable
-        self.setup_iso.setVisible(setup)
-        self.prepare.setVisible(setup)
-        self.setup_iso.setEnabled(online and idle and not self.setup)
+        self.prepare.setVisible(route == "usb_only" and not raw and writable)
         self.prepare.setEnabled(online and idle)
         self.prepare.setText("Restore camera" if self.setup else "Set up camera")
         if route == "usb_only":
@@ -180,7 +192,7 @@ class MainWindow(QMainWindow, Panels):
             msg = ("Canon MOV on card · Also records ML RAW when single-card 4K or 16-bit + Canon is enabled."
                    if route == "canon" else "Card recording · 1080p25 ML RAW or two-card 2304 × 1296. Select settings in Video.")
         if not writable:
-            msg = "Read-only · Disconnect and choose control for shooting. " + msg
+            msg = "View only. Choose Control above to shoot and change settings."
         self.guide.setText(msg)
         active = bool(self.take or self.card_id)
         self.rec.setEnabled((online and idle and writable) or
@@ -192,6 +204,58 @@ class MainWindow(QMainWindow, Panels):
         else:
             title = "●   Arm mirror" if route == "mirror" and raw else "●   Record"
         self.rec.setText(title)
+        self.apply_access()
+
+    def mode(self):
+        return self.profile.currentData()
+
+    def apply_access(self):
+        """Grey out what this access mode does not allow, and say which one does."""
+        if self.backend.currentData() == "rawusb":
+            return
+        mode = self.mode()
+        for w in self.tabs.findChildren(QWidget):
+            tool = getattr(w, "tool", None)
+            if not tool or w is getattr(self.picker, "go", None):
+                continue
+            if not hasattr(w, "tip"):
+                w.tip = w.toolTip()
+            ok = access.allowed(mode, tool)
+            program = w is self.fields.get("program") and self.programs == []
+            w.setEnabled(ok and not program)
+            w.setToolTip(f"{w.tip}\nNeeds {access.needed(tool)} access, chosen at the top" if not ok else
+                         "This camera sets the program with its mode dial. Turn the dial, then press Refresh." if program
+                         else w.tip)
+        if self.picker:
+            self.picker.locked = not access.allowed(mode, "canon_settings_set")
+            self.picker.redraw()
+        if self.memory:
+            self.tabs.setTabVisible(self.tabs.count() - 1, access.allowed(mode, "ram_read"))
+
+    def change_access(self):
+        if self.session and self.mode() != "read-only" and not self.key_ready():
+            self.profile.blockSignals(True)
+            self.profile.setCurrentIndex(self.profile.findData(self.session.profile))
+            self.profile.blockSignals(False)
+        if isinstance(self.session, Controller):
+            was, self.session.profile = self.session.profile, self.mode()
+            if was != self.mode():
+                self.log("Access: " + self.profile.currentText())
+            if not self.setup:
+                self.find_setup()
+        self.configure()
+
+    def key_ready(self):
+        """Changes over USB are signed with the operator key."""
+        if self.backend.currentData() != "usb" or os.getenv("CAMERA_MCP_GRANT_KEY_FILE"):
+            return True
+        key, _ = QFileDialog.getOpenFileName(self, "Choose the operator grant key for this session")
+        if not key:
+            self.log("Changes need the paired operator key. View only works without it.", True)
+            return False
+        os.environ["CAMERA_MCP_GRANT_KEY_FILE"] = key
+        self.chose_key = True
+        return True
 
     def log(self, text, error=False):
         text = str(text)
@@ -227,24 +291,49 @@ class MainWindow(QMainWindow, Panels):
             self.submit("Disconnect", self.leave, self.disconnected)
             return
         backend = self.backend.currentData()
-        if backend == "usb" and self.profile.currentText() != "read-only" and not os.getenv("CAMERA_MCP_GRANT_KEY_FILE"):
-            key, _ = QFileDialog.getOpenFileName(self, "Choose the operator grant key for this session")
-            if not key:
-                self.log("Control needs the paired operator key. Select read-only to inspect without it.", True)
-                return
-            os.environ["CAMERA_MCP_GRANT_KEY_FILE"] = key
-            self.chose_key = True
-        s = RawUsbSession() if backend == "rawusb" else Controller(
-            backend, self.profile.currentText(), self.device, self.path)
+        if self.mode() != "read-only" and not self.key_ready():
+            return
+        s = RawUsbSession() if backend == "rawusb" else Controller(backend, self.mode(), self.device, self.path)
         def ready(state):
             self.session = s
+            self.next_health = self.next_cards = 0
+            self.remote = CanonRemote(s.tx) if backend == "usb" else None
             self.badge.setText("SIMULATOR" if backend == "fake" else "CONNECTED")
             self.monitor.caption = "Monitor ready"
             self.monitor.detail = "Start preview in movie Live View"
             self.monitor.update()
             self.telemetry(state)
             self.find_setup()
+            if self.menus:
+                self.load_rest()
         self.submit("Connect", s.connect if backend=="rawusb" else s.open, ready)
+
+    def load_rest(self):
+        """The ML menus, and the exposure programs this body lets a PC choose."""
+        call, remote = self.paced, self.remote
+        def work():
+            rows = read_menus(call)
+            try:
+                return rows, remote.programs() if remote else None
+            except RuntimeError:
+                return rows, None
+        def done(result):
+            rows, self.programs = result
+            self.menus.show(rows)
+            self.menu_changed()
+        self.submit("Read ML menus", work, done)
+
+    def paced(self, name, **args):
+        return self.session.paced(name, **args)
+
+    def menu_changed(self, row=None):
+        """Keep the format picker in step with the ML menus."""
+        self.picker.observe(self.movie_format, self.menus.value)
+
+    def menus_moved(self, changed):
+        for item in changed:
+            self.menus.update(*item)
+        self.menu_changed()
 
     def setup_key(self):
         return "usb_setup/" + ("fake" if self.backend.currentData() == "fake" else
@@ -262,7 +351,7 @@ class MainWindow(QMainWindow, Panels):
 
     def find_setup(self):
         """A panel that was killed after a setup can still restore the camera."""
-        if isinstance(self.session, Controller) and self.profile.currentText() != "read-only":
+        if isinstance(self.session, Controller) and self.mode() != "read-only":
             before = self.prefs.value(self.setup_key())
             if before:
                 self.setup = self.usb_setup(json.loads(before))
@@ -270,23 +359,30 @@ class MainWindow(QMainWindow, Panels):
 
     def prepare_usb(self):
         self.pause()
+        call = self.paced
+        def menus():
+            return [(m, e, call("ml_menu_get", menu=m, entry=e)["value"]) for m, e, _ in MENUS]
         if self.setup:
-            def restored(state):
+            def restored(result):
                 self.setup = None
-                self.telemetry(state)
+                self.telemetry(result[0])
+                self.menus_moved(result[1])
                 self.log("Your camera settings are back")
-            self.submit("Restore camera", self.setup.restore, restored)
+            old = self.setup
+            self.submit("Restore camera", lambda: (old.restore(), menus()), restored)
             return
-        iso = self.setup_iso.currentData()
+        iso = None if self.fields["iso"].currentData() else exposure_choices(
+            self.backend.currentData() == "fake")["iso"]["800"]
         setup = self.usb_setup()
         def work():
             try:
-                return setup.prepare(iso)
+                return setup.prepare(iso), menus()
             finally:
                 # A failed setup that could not be undone can still be restored by hand.
                 self.setup = setup if setup.before else None
-        def ready(state):
-            self.telemetry(state)
+        def ready(result):
+            self.telemetry(result[0])
+            self.menus_moved(result[1])
             self.log("Ready to record to the PC")
         self.submit("Set up camera", work, ready)
 
@@ -300,9 +396,11 @@ class MainWindow(QMainWindow, Panels):
 
     def disconnected(self, result):
         self.setup = None
-        if self.browser:
-            self.browser.reset()
-        self.session = None
+        self.session = self.remote = self.lens = self.cards = self.programs = self.health_seen = None
+        if self.menus:
+            self.menus.show([])
+        self.health.clear()
+        self.health.setToolTip("")
         if getattr(self, "chose_key", False):
             os.environ.pop("CAMERA_MCP_GRANT_KEY_FILE", None)
             self.chose_key = False
@@ -314,19 +412,27 @@ class MainWindow(QMainWindow, Panels):
 
     def telemetry(self, state):
         if "settings" in state:
+            self.fit_lens(state.get("lens"))
+            self.movie_format = state["settings"].get("movie_format")
+            self.menu_changed()
             observed = []
             for key, v in state["settings"].items():
                 w = self.fields.get(key)
                 if w is None or v is None:
                     continue
+                if w is self.save_to:
+                    self.show_destination(v)
+                    continue
                 if hasattr(w, "findData"):
-                    i = w.findData(int(v) if str(v).isdigit() else v)
+                    i = w.findData(int(v) if str(v).lstrip("-").isdigit() else v)
                     w.setCurrentIndex(i)
                     v = w.currentText() if i >= 0 else f"code {v}"
                 else:
                     w.setValue(int(v))
-                if key in ("iso","shutter","aperture","wb_kelvin","movie_format","program"):
+                if key in ("iso","shutter","aperture","wb_kelvin","program"):
                     observed.append(("ISO " if key == "iso" else "") + str(v) + (" K" if key=="wb_kelvin" else ""))
+            if self.movie_format:
+                observed.append(self.movie_format)
             info = [state["mode"].upper(), "LV " + state["liveview"], *observed]
         else:
             info = [state["mode"].upper(), "Movie" if state["movie_mode"] else "Photo",
@@ -334,30 +440,124 @@ class MainWindow(QMainWindow, Panels):
                     f'ISO {state["iso"]}', f'ƒ/{state["aperture"]/10:g}', f'{state["kelvin"]} K']
         self.info.setText("    ·    ".join(info + [f'Battery {state.get("battery_bars","?")} bars']))
 
+    def fit_lens(self, limits):
+        """Offer only the apertures of the attached lens."""
+        if limits == self.lens:
+            return
+        self.lens = limits
+        w = self.fields["aperture"]
+        choices = exposure_choices(self.backend.currentData() == "fake")["aperture"]
+        w.blockSignals(True)
+        w.clear()
+        for text, code in choices.items():
+            if not limits or limits[0] <= code <= limits[1]:
+                w.addItem(text, code)
+        w.blockSignals(False)
+
+    def show_destination(self, card):
+        """The card is the camera's setting. The PC part is the panel's own."""
+        pc = self.prefs.value("photo_to_pc", "")
+        kind = "pc" if pc == "only" and self.save_to.findData("pc") >= 0 else card + "+pc" if pc == "copy" else card
+        self.save_to.setCurrentIndex(self.save_to.findData(kind))
+
+    def choose_destination(self):
+        kind = self.save_to.currentData()
+        self.prefs.setValue("photo_to_pc", "only" if kind == "pc" else "copy" if "+" in kind else "")
+        if kind != "pc":
+            self.call("canon_settings_set", key="file_destination", value=kind[:2])
+
+    def take_photo(self):
+        kind, folder = self.save_to.currentData() or "", self.folder.text()
+        if "pc" not in kind:
+            self.call("photo_capture", destination="card", autofocus=False)
+            return
+        if not Path(folder).expanduser().is_dir():
+            self.log("Choose a PC folder first", True)
+            return
+        self.pause()
+        s, remote, both = self.session, self.remote, "+" in (self.fields["image_quality"].currentText())
+        def work():
+            if kind == "pc":
+                if s.paced("camera_state")["activity"] != "idle":
+                    raise RuntimeError("Stop recording and close the camera menus first")
+                return remote.shoot_to_pc(folder)
+            path = s.paced("photo_capture", destination="card", autofocus=False)["file"]
+            paths = [path]
+            if both:
+                stem = path.rsplit(".", 1)[0]
+                paths = [stem + ".CR2", stem + ".JPG"]
+            return [copy_from_card(s, kind[:2], p, folder) for p in paths]
+        self.submit("Take photo", work, lambda files: self.log("Saved " + ", ".join(files)))
+
+    def set_program(self, name):
+        s, remote = self.session, self.remote
+        if not remote:
+            self.call("camera_exposure_mode_set", mode=name)
+            return
+        def work():
+            allowed, error = remote.programs(), None
+            if name in allowed:
+                try:
+                    remote.put_program(name)
+                except RuntimeError as e:
+                    error = e
+            return allowed, error, s.inspect()
+        def done(result):
+            self.programs, error, state = result
+            self.telemetry(state)
+            now = state["settings"]["program"]
+            if now != name:
+                self.log(error or "This camera sets the program with its mode dial", True)
+            else:
+                self.log("Program " + now)
+        self.submit("Program", work, done)
+
+    def use_format(self, key):
+        self.pause()
+        s = self.session
+        def done(result):
+            state, changed = result
+            self.telemetry(state)
+            self.menus_moved(changed)
+            self.log("Format: " + " · ".join(key))
+        self.submit("Set format", lambda: apply_format(s, key), done)
+
     def refresh_camera(self):
         s = self.session
         self.submit("Read camera", s.refresh_state if isinstance(s, RawUsbSession) else s.inspect, self.telemetry)
 
     def call(self, name, **args):
         s = self.session
+        title = name.replace("_", " ").capitalize()
         if name in ("camera_mode_set","liveview_disable","camera_restart","photo_capture","photo_burst"):
             self.pause()
         def done(data):
             if name == "canon_settings_set":
                 self.log(f'{args["key"]} · confirmed {data.get("observed")}')
-            else:
+            elif not access.LEVEL[name]:
                 self.details(data)
+            else:
+                self.history.appendPlainText(json.dumps(data, ensure_ascii=False, indent=2))
+                self.log(title + (f' · {data["file"]}' if data.get("file") else " · done"))
         def command():
-            result = s.invoke(name, **args)
-            if name in ("canon_settings_set","camera_exposure_mode_set","camera_mode_set","liveview_enable","liveview_disable"):
-                return result, s.inspect()
-            return result, None
-        def completed(pair):
-            result, state = pair
+            changes = name in ("canon_settings_set","camera_exposure_mode_set","camera_mode_set",
+                               "liveview_enable","liveview_disable")
+            try:
+                result, error = s.paced(name, **args), None
+            except RuntimeError as e:
+                if not changes:
+                    raise
+                result, error = None, e     # read back what the camera really has
+            return result, error, s.inspect() if changes else None
+        def completed(answer):
+            result, error, state = answer
             if state:
                 self.telemetry(state)
-            done(result)
-        self.submit(name.replace("_", " ").capitalize(), command, completed)
+            if error:
+                self.log(error, True)
+            else:
+                done(result)
+        self.submit(title, command, completed)
 
     def toggle_grid(self):
         self.monitor.grid = not self.monitor.grid
@@ -392,7 +592,7 @@ class MainWindow(QMainWindow, Panels):
             self.next_frame = 0
         if isinstance(self.session, RawUsbSession):
             self.submit("Webcam", lambda: self.session.set_mode("webcam"), begin)
-        elif self.backend.currentData()=="usb" and self.fast.isChecked() and self.profile.currentText()!="read-only":
+        elif self.backend.currentData()=="usb" and self.fast.isChecked() and self.mode()!="read-only":
             def connect_fast():
                 s = RawUsbSession()
                 s.ptp = SharedPTP(self.session.tx)
@@ -546,6 +746,7 @@ class MainWindow(QMainWindow, Panels):
         if self.live and not self.job and not self.preview_job and now >= self.next_frame:
             self.preview_job = self.io.submit(self.frame, self.fast_session or self.session)
             self.next_frame = now + (0.04 if self.fast_session or isinstance(self.session, RawUsbSession) else 0.51)
+        self.watch_health(now)
         if self.take:
             t = self.take
             self.source.setText(t.phase)
@@ -604,6 +805,29 @@ class MainWindow(QMainWindow, Panels):
                     self.monitor.image = self.monitor.scope = self.monitor.sound = None
                     self.monitor.update()
                 self.configure()
+
+    def watch_health(self, now):
+        if self.health_job and self.health_job.done():
+            f, self.health_job = self.health_job, None
+            if self.session:
+                try:
+                    m = f.result()
+                    self.cards = m["cards"]
+                    self.health_seen = m
+                    text, tip = metrics.html(m)
+                    self.health.setText(text)
+                    self.health.setToolTip(tip)
+                except Exception as error:
+                    self.next_health = now + 10
+                    self.health.setText("Camera values not available")
+                    self.health.setToolTip(str(error))
+        if isinstance(self.session, Controller) and not self.job and not self.health_job and now >= self.next_health:
+            # A card recording keeps the cards busy, so their free space waits until it ends.
+            fresh = self.cards is None or now >= self.next_cards and not self.card_id
+            if fresh:
+                self.next_cards = now + metrics.CARDS_EVERY
+            self.health_job = self.io.submit(metrics.read, self.session.paced, None if fresh else self.cards)
+            self.next_health = now + metrics.EVERY
 
     def closeEvent(self, event):
         if self.card_id and not self.job:

@@ -4,6 +4,7 @@
 #include <string.h>
 #include <stdlib.h>
 
+extern uint8_t host_ram[256];
 extern void plat_host_reset_fs(void);
 extern void plat_host_complete_start(int started);
 extern int plat_host_plant_name(const char *native);
@@ -4905,9 +4906,26 @@ static void test_shoot_pool(void)
     expect(strstr(json, "\"shoot_pool_free\":null") != NULL && strstr(json, "\"shoot_pool_reason\":\"unsupported model\"") != NULL,
            "unsupported model hides the pool");
     rpc_tool(json, sizeof(json), "ram_regions", "{}", NULL);
-    expect(strstr(json, "\"regions\":[]") != NULL, "no region is listed");
-    rpc_tool(json, sizeof(json), "ram_region_read", "{\"region_id\":\"reg-1-1\",\"offset\":0,\"length\":4}", NULL);
-    expect(strstr(json, "UNSUPPORTED") != NULL, "region read stays unsupported");
+    expect(strstr(json, "\"region_id\":\"ram-main\"") != NULL && strstr(json, "\"access\":\"read\"") != NULL, "main RAM is listed read only");
+    host_ram[4] = 0xab; host_ram[255] = 0xcd;
+    rpc_tool(json, sizeof(json), "ram_region_read", "{\"region_id\":\"ram-main\",\"offset\":16388,\"length\":2}", NULL);
+    expect(strstr(json, "\"hex\":\"ab00\"") != NULL, "main RAM is read");
+    rpc_tool(json, sizeof(json), "ram_region_read", "{\"region_id\":\"ram-main\",\"offset\":16639,\"length\":1}", NULL);
+    expect(strstr(json, "\"hex\":\"cd\"") != NULL, "the last byte is read");
+    static const char *const outside[] = {"16639,\"length\":2", "16383,\"length\":1", "16384,\"length\":0",
+        "16384,\"length\":257", "4294967295,\"length\":2", "3221225472,\"length\":4"};
+    for (unsigned k = 0; k < sizeof(outside) / sizeof(outside[0]); k++) {
+        char args[96];
+        snprintf(args, sizeof(args), "{\"region_id\":\"ram-main\",\"offset\":%s}", outside[k]);
+        rpc_tool(json, sizeof(json), "ram_region_read", args, NULL);
+        expect(strstr(json, "OUT_OF_RANGE") != NULL, outside[k]);
+    }
+    rpc_tool(json, sizeof(json), "ram_region_read", "{\"region_id\":\"reg-1-1\",\"offset\":16384,\"length\":4}", NULL);
+    expect(strstr(json, "NOT_FOUND") != NULL, "an unknown region is refused");
+    rpc_tool(json, sizeof(json), "diag_status", "{}", NULL);
+    expect(strstr(json, "\"cpu_percent\":37") != NULL, "CPU load is reported");
+    rpc_tool(json, sizeof(json), "canon_settings_list", "{\"group\":\"exposure\"}", NULL);
+    expect(strstr(json, "\"min\":200,\"max\":2200") != NULL, "the lens range is reported with the aperture");
 
     plat_set_writes_unlocked(1);
     plat_set_profile(4);

@@ -18,7 +18,7 @@ Firmware fingerprint: survey ROM `data/LOGS/ROM1.BIN` SHA-256 `f8c99dda61b9a2777
 | Preview frame | `plat_lv_frame` / geometry | host fake yuv422 (64x48, pitch 128) like the camera; body H08 steps pass in movie 25p | host tested / hardware partial |
 | Photo RAW | no separate mapped buffer | `UNSUPPORTED` for `photo_raw` | host tested |
 | Live View RAW | mapped when available; black/white/CFA null when unknown | report measured fields only | host tested |
-| Existing RAM regions | no validated allowlist | `ram_regions` empty; read/write/dump `UNSUPPORTED` | open |
+| Existing RAM regions | 1 GB of main RAM above the first 16 KB, read only | `ram_region_read` returns up to 256 bytes; write/dump `UNSUPPORTED` | read untested on the body |
 | Owned RAM | in-module alloc/read/write/resize/zero/free | body H09 pass | host tested / hardware pass |
 | Keep-awake | `powersave_prohibit` / `permit` | expires; reported in `power_status`; body H13 pass | host tested / hardware pass |
 | Standby / wake | PauseLiveView is not power standby | `UNSUPPORTED` | host tested / hardware reported |

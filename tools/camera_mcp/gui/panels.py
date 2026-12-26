@@ -1,11 +1,14 @@
-"""Operator controls. Edits stay local until Set is pressed."""
+"""Operator controls. A list changes the camera at once, a number waits for Set."""
 from pathlib import Path
+import time
 from PySide6.QtWidgets import QSpinBox, QLineEdit, QFileDialog
 from .widgets import Page, combo, button, label
-from .usb_setup import DEFAULT_ISO
-from .settings import MOVIE, RAW_FORMATS, AREAS, DCI, exposure_choices
+from .canon_remote import PROGRAMS
+from .formats import Picker
+from .memory import Memory
+from .ml_menu import MenuTree
+from .settings import EXTRA, exposure_choices
 from .rawusb_session import control
-from .catalog import Browser
 
 
 def spin(low, high, value):
@@ -25,7 +28,7 @@ class Panels:
             old = self.tabs.widget(0)
             self.tabs.removeTab(0)
             old.deleteLater()
-        self.browser = None
+        self.menus = self.picker = self.memory = None
         self.fields = {}
         self.routes.clear()
         raw = self.backend.currentData() == "rawusb"
@@ -47,13 +50,7 @@ class Panels:
             self.movie_page()
             self.ml_page()
             self.system_page()
-        self.setup_iso.clear()
-        self.setup_iso.addItem("ISO as set", None)
-        if not raw:
-            for name, code in exposure_choices(fake)["iso"].items():
-                if code:
-                    self.setup_iso.addItem("ISO " + name, code)
-            self.setup_iso.setCurrentIndex(self.setup_iso.findText(DEFAULT_ISO))
+            self.memory = Memory(self, self.page("Memory"))
         self.configure()
 
     def page(self, name):
@@ -61,179 +58,174 @@ class Panels:
         self.tabs.addTab(page, name)
         return page
 
-    def setting(self, page, title, key, choices):
+    def setting(self, page, title, key, choices, tip):
+        """One Canon setting, changed on the camera as soon as a value is picked."""
         c = choices if isinstance(choices, QSpinBox) else combo(choices)
         self.fields[key] = c
-        page.field(title, c, lambda: self.call("canon_settings_set", key=key, value=value(c)))
+        page.field(title, c, lambda: self.call("canon_settings_set", key=key, value=value(c)), tip, "canon_settings_set")
 
     def exposure_page(self, fake):
         p = self.page("Camera")
         p.heading("Shooting mode")
-        p.line(button("Photo", lambda: self.call("camera_mode_set", mode="photo")),
-               button("Movie", lambda: self.call("camera_mode_set", mode="video")),
-               button("LV on", lambda: self.call("liveview_enable")),
-               button("LV off", lambda: self.call("liveview_disable")))
+        p.line(button("Photo", lambda: self.call("camera_mode_set", mode="photo"),
+                      tip="Switch the camera to photo mode", tool="camera_mode_set"),
+               button("Movie", lambda: self.call("camera_mode_set", mode="video"),
+                      tip="Switch the camera to movie mode", tool="camera_mode_set"),
+               button("LV on", lambda: self.call("liveview_enable"),
+                      tip="Open Live View. The mirror goes up and the shutter opens.", tool="liveview_enable"),
+               button("LV off", lambda: self.call("liveview_disable"),
+                      tip="Close Live View. The shutter and the mirror close.", tool="liveview_disable"))
         p.heading("Exposure")
-        mode = combo(["M", "Av", "Tv", "P", "B"])
-        self.fields["program"] = mode
-        p.field("Program", mode, lambda: self.call("camera_exposure_mode_set", mode=mode.currentText()))
+        self.program = combo(list(PROGRAMS))
+        self.fields["program"] = self.program
+        p.field("Program", self.program, lambda: self.set_program(self.program.currentText()),
+                "Exposure program", "camera_exposure_mode_set")
+        tips = {"iso": "ISO, also used by Set up camera", "shutter": "Exposure time",
+                "aperture": "Only what the attached lens offers"}
         for key, choices in exposure_choices(fake).items():
-            self.setting(p, key.upper() if key == "iso" else key.title(), key, choices)
+            self.setting(p, "ISO" if key == "iso" else key.title(), key, choices, tips[key])
+        self.setting(p, "Compensation", "exposure_compensation", EXTRA["exposure_compensation"],
+                     "Exposure compensation. Not used in M with a fixed ISO.")
+        self.setting(p, "Metering", "metering", EXTRA["metering"], "How the camera measures light")
+        self.setting(p, "Simulation", "exposure_simulation", EXTRA["exposure_simulation"],
+                     "Show the real exposure in photo Live View")
+        p.heading("White balance")
         self.setting(p, "Balance", "wb_mode", ["auto", "kelvin", "sunny", "cloudy", "shade",
-                                               "tungsten", "fluorescent", "flash", "custom"])
-        self.setting(p, "Kelvin", "wb_kelvin", spin(1500, 15000, 5200))
-        p.hint("Set writes one Canon setting. Refresh reloads observed values. Lens limits apply.")
+                     "tungsten", "fluorescent", "flash", "custom"], "White balance preset")
+        self.setting(p, "Kelvin", "wb_kelvin", spin(1500, 15000, 5200), "Color temperature for the Kelvin preset")
+        self.setting(p, "Shift G/M", "wb_shift_gm", spin(-9, 9, 0), "Green to magenta correction")
+        self.setting(p, "Shift B/A", "wb_shift_ba", spin(-9, 9, 0), "Blue to amber correction")
         p.heading("Focus")
+        self.setting(p, "AF mode", "af_mode", EXTRA["af_mode"], "Autofocus mode for photos. Needs photo mode.")
         steps = spin(1, 100, 1)
+        steps.setToolTip("Number of motor steps")
         size = combo({"Fine": 1, "Medium": 2, "Coarse": 3})
+        size.setToolTip("Size of one motor step")
         def drive(direction):
             self.call("focus_drive", direction=direction, steps=steps.value(), step_size=size.currentData())
-        p.line(label("Steps"), steps, size, button("Near", lambda: drive("near")), button("Far", lambda: drive("far")))
-        p.line(button("Autofocus", lambda: self.call("focus_autofocus")),
-               button("Half press", lambda: self.call("focus_halfpress", hold_ms=500)))
-        p.heading("Stills")
-        self.setting(p, "Image", "image_quality", ["raw", "raw+large-fine"])
-        self.setting(p, "Save to", "file_destination", ["cf", "sd"])
+        far = "Move the focus motor {}. Needs Live View and the lens switch on AF."
+        p.line(label("Steps"), steps, size,
+               button("Near", lambda: drive("near"), tip=far.format("closer"), tool="focus_drive"),
+               button("Far", lambda: drive("far"), tip=far.format("further away"), tool="focus_drive"))
+        p.line(button("Autofocus", lambda: self.call("focus_autofocus"), tip="Focus once", tool="focus_autofocus"),
+               button("Half press", lambda: self.call("focus_halfpress", hold_ms=500),
+                      tip="Hold the shutter button halfway for half a second. No picture is taken.", tool="focus_halfpress"))
+        p.heading("Photos")
+        self.setting(p, "Image", "image_quality", ["raw", "raw+large-fine"], "RAW, or RAW with a large JPEG")
+        self.save_to = combo({"CF card": "cf", "SD card": "sd", "CF card + PC": "cf+pc", "SD card + PC": "sd+pc",
+                              **({} if fake else {"PC only": "pc"})})
+        self.fields["file_destination"] = self.save_to
+        p.field("Save to", self.save_to, self.choose_destination,
+                "Where Take photo saves. PC folders are chosen below the picture. PC only writes nothing to a card.",
+                "canon_settings_set")
+        self.setting(p, "Drive", "drive", EXTRA["drive"], "Single, continuous, silent or self-timer")
         count = spin(2, 9, 3)
-        p.line(label("Frames"), count, button("Shoot burst", lambda: self.call("photo_burst", count=count.value())))
-        for key in ("gm", "ba"):
-            self.setting(p, "WB shift " + key.upper(), "wb_shift_" + key, spin(-9, 9, 0))
+        count.setToolTip("Pictures in the burst")
+        p.line(label("Frames"), count, button("Shoot burst", lambda: self.call("photo_burst", count=count.value()),
+               tip="Take this many pictures in a row, saved on the card", tool="photo_burst"))
+        p.heading("Picture style")
+        self.setting(p, "Style", "picture_style", EXTRA["picture_style"], "Look of JPEG and Canon video. RAW is not affected.")
+        for key in ("sharpness", "contrast", "saturation", "color_tone"):
+            self.setting(p, key.replace("_", " ").capitalize(), "picture_style_" + key, EXTRA["picture_style_" + key],
+                         "Changes the picture style chosen above")
 
     def movie_page(self):
         p = self.page("Video")
-        p.heading("Canon movie")
-        self.setting(p, "Format", "movie_format", MOVIE)
-        self.setting(p, "Servo AF", "movie_servo_af", ["off", "on"])
-        self.setting(p, "High rate", "high_frame_rate", ["off", "on"])
-        p.line(button("Read format", lambda: self.call("video_formats")),
-               button("REC status", lambda: self.call("video_status")))
-        p.heading("Magic Lantern RAW")
-        p.line(button("Prepare card recording…", self.extended))
-        p.hint("Card preset only. Sets ML RAW 14-bit lossless, Canon’s card and no pre-record. USB only uses existing settings.")
-        def menu(title, entry, options, menu="RAW video"):
-            c = combo(options if isinstance(options,dict) else {k:i for i,k in enumerate(options)})
-            p.field(title, c, lambda: self.call("ml_menu_set", menu=menu, entry=entry, value=c.currentData()))
-        menu("RAW video", "RAW video", ["Off", "On"], "Movie")
-        menu("Dual card", "Two-card RAW", ["Off", "2304 × 1296 · 14-bit"], "Movie")
-        p.hint("For two-card RAW, turn regular RAW off. Use 4K25, both CF and SD, stills RAW, Servo AF off and overlays off. Silent. Select ML RAW → Card.")
-        p.heading("Full HD")
-        menu("1080p25", "1080p format", RAW_FORMATS)
-        p.hint("16-bit uses 1824 × 774. Lossless requires paired modules. Follow the camera’s MENU prompts.")
-        menu("LJ92 audio", "Sound", ["Off", "Mono · 48 kHz", "Stereo · experimental"])
-        p.hint("Restart before switching from mono to stereo. USB only always uses mono.")
-        menu("Plain RAW", "Canon video", ["RAW only", "16-bit + Canon"])
-        p.hint("For 16-bit + Canon or single-card 4K RAW12, use the Canon MOV route. Both recordings write to card.")
-        p.heading("Card geometry")
-        area = combo(AREAS)
-        source = combo(["1080p25 lossless", "4K25 RAW12"])
-        def change_area(index):
-            area.clear()
-            for i, name in enumerate(DCI if index else AREAS):
-                area.addItem(name, i)
-        source.currentIndexChanged.connect(change_area)
-        change_area(0)
-        p.line(label("Area list"), source)
-        p.field("Resolution", area, lambda: self.call("ml_menu_set", menu="RAW video",
-                                                    entry="Resolution", value=area.currentData()))
-        p.hint("Match the area list to the active camera mode. The list only changes the displayed choices.")
-        menu("Frame rate", "Frame rate", ["25 fps", "12.5 fps"])
-        menu("RAW card", "RAW card", ["Other card", "Canon’s card"])
-        menu("Pre-record", "Pre-record", ["Off", "8", "16", "32", "Auto"])
-        menu("Pre trigger", "Pre trigger", ["REC", "Motion", "Focus return", "Lightning"])
-        menu("Standby", "RAW standby", ["Off", "On"])
-        menu("Adaptive", "Adaptive writes", ["Off", "Queue depth", "Ring pressure"])
-        p.heading("4K RAW12")
-        menu("Write mode", "Write while recording", ["Buffered", "Live"])
-        buffers = spin(2, 48, 8)
-        p.field("Buffers", buffers, lambda: self.call("ml_menu_set", menu="RAW video", entry="Frame buffers", value=buffers.value()))
-        menu("HDR+ output", "HDR+ output", ["Off", "Photo · DNG", "Video · MLV"])
-        p.hint("HDR+ needs buffered 4K25, manual exposure and fixed ISO and shutter.")
-        p.heading("High speed RAW clip")
-        p.hint("2256 × 764 · 14-bit · 100 / 119.88 fps · silent. Load hfr_clip and enable Canon HFR. Turn both RAW switches off.")
-        menu("Start", "Start", ["At once", "After 3 seconds", "Half-press"], "High speed RAW clip")
-        p.line(button("Request clip on card…", lambda: self.confirm("Request a high-speed RAW clip on the camera card? Check completion on the camera.",
-                 lambda: self.call("ml_menu_run", action="hfr_clip"))))
-        p.line(button("Read RAW settings", self.read_raw), button("ML modes", lambda: self.call("video_formats", backend="ml_raw")))
+        p.heading("Recording format")
+        self.picker = Picker(self.use_format)
+        p.box.addWidget(self.picker)
+        p.heading("Movie options")
+        self.setting(p, "Servo AF", "movie_servo_af", ["off", "on"], "Continuous autofocus while filming. Needs movie Live View.")
+        self.setting(p, "High rate", "high_frame_rate", ["off", "on"],
+                     "Canon’s 100 or 119.88 fps HD mode. Needs movie Live View.")
+        self.setting(p, "Canon sound", "movie_audio", EXTRA["movie_audio"], "Sound in Canon’s own video. Needs movie mode.")
+        p.heading("RAW options")
+        p.hint("Sound, pre-record, buffers and the other RAW options are in the ML tab.")
+        p.line(button("Show RAW options", lambda: self.show_menu("RAW video"),
+                      tip="Open the ML tab at the RAW video menu"))
+        p.heading("Status")
+        p.line(button("Formats", lambda: self.call("video_formats"), tip="What the camera reports about its movie formats",
+                      tool="video_formats"),
+               button("Recording", lambda: self.call("video_status"), tip="Is the camera recording, and for how long",
+                      tool="video_status"))
+        p.line(button("Stop recording…", lambda: self.confirm("Request a stop for the MCP recording?",
+                      lambda: self.call("video_stop", recording_id="rec-1")),
+                      tip="Stop a card recording this panel lost track of", tool="video_stop"))
 
-    def extended(self):
-        def prepare():
-            s = self.session
-            state = s.inspect()
-            if (state["mode"] != "video" or state["liveview"] != "on" or
-                    state["settings"]["movie_format"] not in ("fhd-25-all-i","fhd-25-ipb")):
-                raise RuntimeError("Select FHD 25p and enable movie Live View first")
-            steps = [("Movie", "RAW video", 1), ("RAW video", "Pre-record", 0),
-                     ("RAW video", "RAW card", 1), ("RAW video", "1080p format", 1),
-                     ("RAW video", "Resolution", 0)]
-            results = {}
-            for menu, entry, index in steps:
-                try:
-                    results[entry] = s.invoke("ml_menu_set", menu=menu, entry=entry, value=index)
-                except Exception as e:
-                    raise RuntimeError(f"{entry}: {e}. Earlier changes may remain. Read RAW settings.") from e
-            return results
-        self.confirm("Enable ML RAW and set 14-bit lossless, 2232 × 1261, Canon’s card and pre-record off? "
-                     "Settings may persist. Follow camera prompts before recording.",
-                     lambda: self.submit("Prepare extended RAW", prepare, self.details))
-
-    def read_raw(self):
-        def inspect():
-            result = {}
-            for entry in ("RAW video", "Two-card RAW", "1080p format", "Resolution",
-                          "Sound", "Canon video", "Frame buffers", "Write while recording", "HDR+ output",
-                          "Frame rate", "RAW card", "Pre-record", "Pre trigger"):
-                item = self.session.call_tool("ml_menu_get", {"menu": "Movie" if entry in ("RAW video", "Two-card RAW") else "RAW video", "entry":entry})
-                result[entry] = item["result"] if item["ok"] else item["error"]
-            return result
-        self.submit("RAW settings", inspect, self.details)
+    def show_menu(self, name):
+        self.tabs.setCurrentWidget(self.ml_tab)
+        self.menus.find(name)
 
     def ml_page(self):
-        p = self.page("ML")
-        self.browser = Browser(self, p)
-        p.heading("Exact menu lookup")
-        menu, entry, number = QLineEdit("Movie"), QLineEdit("RAW video"), spin(-2147483647, 2147483647, 0)
-        p.line(label("Menu"), menu)
-        p.line(label("Entry"), entry)
-        p.line(number, button("Read", lambda: self.call("ml_menu_get", menu=menu.text(), entry=entry.text())),
-               button("Set value", lambda: self.call("ml_menu_set", menu=menu.text(), entry=entry.text(), value=number.value())))
-        p.hint("Enter exact menu and item names. Only entries allowed by the loaded MCP module can change.")
-        action = combo(["precapture_save","hdr_merge","hdr_cancel","creative_make","creative_stop"])
-        p.line(action, button("Run action", lambda: self.call("ml_menu_run", action=action.currentText())))
-        p.heading("ML configuration")
-        p.line(button("Read settings", lambda: self.call("ml_settings_list")),
-               button("ML core", lambda: self.call("ml_core_info")))
-        key = combo(["module.autoload","module.console","battery.drain.rate.rev","card.test","cf.workaround"])
-        val = spin(-2147483647, 2147483647, 0)
-        p.line(key, val)
-        p.line(button("Set in RAM", lambda: self.call("ml_settings_set", key=key.currentText(), value=val.value(), persist=False)),
-               button("Save config…", lambda: self.confirm("Save ML configuration to card?", lambda: self.call("ml_settings_save"))))
+        p = self.ml_tab = self.page("ML")
+        self.menus = MenuTree(self, p)
+        keep = button("Save on card…", lambda: self.confirm("Save the ML configuration to the card now?",
+                      lambda: self.call("ml_settings_save")),
+                      tip="Keep the changes after a restart. ML also saves them itself when the camera is switched off, "
+                          "if Config AutoSave is on.", tool="ml_settings_save")
+        action = combo({"Save pre-capture": "precapture_save", "Cancel HDR+ merge": "hdr_cancel",
+                        "Stop creative picture": "creative_stop"})
+        action.setToolTip("Actions that belong to something already running")
+        p.line(action, button("Run", lambda: self.call("ml_menu_run", action=action.currentData()),
+                              tip="Start the chosen action", tool="ml_menu_run"))
+        p.line(keep, button("ML version", lambda: self.call("ml_core_info"), tip="Running ML build and the one on the card",
+                            tool="ml_core_info"))
         p.heading("Modules")
-        module = QLineEdit("mlv_lite")
-        p.line(module, button("List modules", lambda: self.call("ml_modules_list")))
+        module = combo([])
+        module.setToolTip("Modules on the card. * is on")
+        def fill(result):
+            module.clear()
+            for m in result["modules"]:
+                name = m.get("id") or m.get("module_id") or m.get("name")
+                module.addItem(name + (" *" if m.get("enabled") else ""), name)
+        def listed():
+            call = self.paced
+            def work():
+                rows, args = [], {"limit": 32}
+                for _ in range(16):
+                    page = call("ml_modules_list", **args)
+                    rows += page["modules"]
+                    if not page.get("next_cursor"):
+                        break
+                    args["cursor"] = page["next_cursor"]
+                return {"modules": rows}
+            self.submit("List modules", work, fill)
         def toggle(command):
-            name = module.text().strip()
-            self.confirm(f"{command.title()} {name} at next boot?",
-                         lambda: self.call("ml_module_" + command, module_id=name, apply="next_boot"))
-        p.line(button("Enable…", lambda: toggle("enable")), button("Disable…", lambda: toggle("disable")))
-        p.hint("Changing startup modules requires maintenance access. Use rawusb for ML build or module uploads.")
+            name = module.currentData()
+            if name:
+                self.confirm(f"{command.title()} {name} at next boot?",
+                             lambda: self.call("ml_module_" + command, module_id=name, apply="next_boot"))
+        p.line(module, button("List", listed, tip="Read the modules on the card", tool="ml_modules_list"))
+        p.line(button("Enable…", lambda: toggle("enable"), tip="Load this module at the next start", tool="ml_module_enable"),
+               button("Disable…", lambda: toggle("disable"), tip="Don’t load this module at the next start",
+                      tool="ml_module_disable"))
 
     def system_page(self):
         p = self.page("System")
-        p.heading("Firmware and diagnostics")
-        for title, name in [("Camera firmware", "camera_info"), ("Capabilities", "camera_capabilities"),
-                            ("Canon settings", "canon_settings_list"), ("Live View", "liveview_status"),
-                            ("Power", "power_status"), ("Storage", "fs_volumes"), ("Sensors", "sensors_list"),
-                            ("Jobs", "job_list"), ("Diagnostics", "diag_status"), ("Device log", "diag_logs")]:
-            p.line(button(title, lambda n=name: self.call(n)))
-        p.heading("Recording recovery")
-        p.line(button("Check REC", lambda: self.call("video_status")),
-               button("Stop REC…", lambda: self.confirm("Request a stop for the MCP recording?",
-                                                       lambda: self.call("video_stop", recording_id="rec-1"))))
-        p.heading("Power")
-        p.line(button("Display on", lambda: self.call("power_display_set", enabled=True)),
-               button("Display off", lambda: self.call("power_display_set", enabled=False)))
+        p.heading("Display and power")
+        p.line(button("Display on", lambda: self.call("power_display_set", enabled=True),
+                      tip="Switch the camera’s screen on", tool="power_display_set"),
+               button("Display off", lambda: self.call("power_display_set", enabled=False),
+                      tip="Switch the camera’s screen off. Any camera button turns it back on.", tool="power_display_set"))
         p.line(button("Restart camera…", lambda: self.confirm("Restart the idle camera?",
-                                                           lambda: self.call("camera_restart", active_work="refuse"))))
+                      lambda: self.call("camera_restart", active_work="refuse")),
+                      tip="Restart the camera. Refused while it records.", tool="camera_restart"),
+               button("Set clock to PC", lambda: self.call("canon_settings_set", key="clock",
+                      value=time.strftime("%Y-%m-%dT%H:%M:%S")),
+                      tip="Copy this PC’s date and time to the camera", tool="canon_settings_set"))
+        p.heading("Read")
+        reads = [("Camera and firmware", "camera_info", "Model, firmware and ML build"),
+                 ("Capabilities", "camera_capabilities", "What this ML build can do over USB"),
+                 ("Power", "power_status", "Battery, mains power and sleep state"),
+                 ("Cards", "fs_volumes", "Both cards with size and free space"),
+                 ("Sensors", "sensors_list", "Temperature, battery and other sensors"),
+                 ("Live View", "liveview_status", "Live View state and preview size"),
+                 ("Memory", "ram_info", "Free memory and the picture buffer pool"),
+                 ("Diagnostics", "diag_status", "Memory, temperature and error counts"),
+                 ("Device log", "diag_logs", "Recent messages, and crash logs on the card"),
+                 ("Jobs", "job_list", "Commands the camera ran or is running")]
+        for a, b in zip(reads[::2], reads[1::2]):
+            p.line(*(button(title, lambda n=name: self.call(n), tip=tip, tool=name) for title, name, tip in (a, b)))
 
     def bridge_page(self):
         p = self.page("USB capture")
@@ -245,24 +237,28 @@ class Panels:
         self.limit.setSpecialValueText("Until stopped")
         p.line(label("Frame limit"), self.limit)
         p.heading("USB mode")
-        for name, mode in [("PTP · menu controls", "ptp"), ("Webcam · movie preview", "webcam"), ("RAW video", "raw")]:
-            p.line(button(name, lambda m=mode: self.submit("USB mode", lambda: self.session.set_mode(m), self.telemetry)))
+        for name, mode, tip in [("PTP · menu controls", "ptp", "Normal USB mode for remote commands"),
+                                ("Webcam · movie preview", "webcam", "Fast preview from movie Live View"),
+                                ("RAW video", "raw", "Uncompressed RAW to the PC")]:
+            p.line(button(name, lambda m=mode: self.submit("USB mode", lambda: self.session.set_mode(m), self.telemetry), tip=tip))
         p.hint("Preview uses Webcam. Remote commands select PTP. Switch to MCP USB for manual exposure, photography and card recording.")
         p = self.page("Remote")
         def remote(cmd):
             self.submit(cmd, lambda: self.session.remote(cmd), self.details)
         p.heading("Magic Lantern")
         for title, key in [("Menu","menu"),("Photo LV","photo"),("Sound","sound"),("Verify","verify")]:
-            p.line(label(title), None, button("On", lambda k=key: remote(k+"-on")),
-                   button("Off", lambda k=key: remote(k+"-off")))
-        p.line(button("Recorder status", lambda: remote("status")))
+            p.line(label(title), None, button("On", lambda k=key: remote(k+"-on"), tip=title + " on"),
+                   button("Off", lambda k=key: remote(k+"-off"), tip=title + " off"))
+        p.line(button("Recorder status", lambda: remote("status"), tip="What the ML recorder is doing"))
         p.heading("Bridge")
-        p.line(button("Read camera state", lambda: self.submit("Bridge", self.session.refresh_state, self.details)))
+        p.line(button("Read camera state", lambda: self.submit("Bridge", self.session.refresh_state, self.details),
+                      tip="Mode, exposure and battery as rawusb reports them"))
         p.line(button("Restart camera…", lambda: self.confirm("Restart in idle stills mode?",
-               lambda: self.submit("Restart", lambda: control.restart_camera(self.session._request), self.details))))
+               lambda: self.submit("Restart", lambda: control.restart_camera(self.session._request), self.details)),
+               tip="Restart the camera. It must be in photo mode with Live View off."))
         p.heading("ML software on card")
         p.hint("Choose a trusted ML build ZIP or one .mo module. Leave Live View and back up the card first. This does not flash Canon firmware.")
-        p.line(button("Install on card…", self.upload))
+        p.line(button("Install on card…", self.upload, tip="Copy a trusted ML build or module to the card"))
 
     def upload(self):
         path, _ = QFileDialog.getOpenFileName(self, "Magic Lantern update", "", "ML software (*.mo *.zip)")

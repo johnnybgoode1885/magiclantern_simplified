@@ -288,6 +288,8 @@ int mcp_svc_diag(const char *name, const jobject *args, mcp_out *r, mcp_err *err
 int plat_now_ms(void);
 uint32_t plat_unix_time(void);
 int plat_task_max(void);
+int plat_cpu_percent(int *percent);
+int plat_aperture_range(int *min, int *max);
 /* Asserts and crashes since the camera started. canon is -1 without rawusb.mo, which counts them. */
 void plat_fault_counts(int *canon, int *ml);
 /* Drive letter of the card that holds ML. */
@@ -338,6 +340,7 @@ void plat_set_profile(int p);
 int plat_read_grant_key(uint8_t *dst);
 void mcp_load_grant_key(void);
 void mcp_clear_grant_key(void);
+void mcp_hide_grant_key(uint8_t *copy, const uint8_t *from, uint32_t n);
 const uint8_t *mcp_session_key(void);
 #define MCP_GRANT_KEY_PATH "/ML/SETTINGS/MCP.KEY"
 
@@ -424,6 +427,8 @@ void plat_last_clip(char *out, int cap);
 int plat_lv_enable(void);
 int plat_lv_disable(void);
 int plat_lv_frame(uint8_t *buf, int cap, int *len, int *w, int *h, char *fmt, int fcap, int *truncated, int *pitch);
+/* Canon's main RAM, read only. 0 if the range is not plain memory. */
+const uint8_t *plat_main_ram(uint32_t address, uint32_t length);
 int plat_display_set(int enabled);
 int plat_display_observed(void);
 int plat_autosleep_timeout(int *seconds);

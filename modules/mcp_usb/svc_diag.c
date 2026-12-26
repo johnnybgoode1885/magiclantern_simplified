@@ -37,7 +37,7 @@ static void put_crash_logs(mcp_out *r)
 int mcp_svc_diag(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
 {
     if (strcmp(name, "diag_status") == 0) {
-        int bars = 0, temp = 0, temp_c = 0, tasks = 0, asserts, crashes;
+        int bars = 0, temp = 0, temp_c = 0, tasks = 0, asserts, crashes, load = 0;
         mcp_write_ok_prefix(r);
         mcp_puts(r, "{\"free_heap\":");
         mcp_put_i32(r, plat_free_mem());
@@ -70,7 +70,12 @@ int mcp_svc_diag(const char *name, const jobject *args, mcp_out *r, mcp_err *err
         if (asserts >= 0) mcp_put_i32(r, asserts); else mcp_puts(r, "null");
         mcp_puts(r, ",\"ml_fatal_count\":");
         mcp_put_i32(r, crashes);
-        mcp_puts(r, ",\"cpu_percent\":null,\"cpu_percent_reason\":\"DryOS does not export a validated CPU utilization counter\",\"recording\":");
+        if (plat_cpu_percent(&load) == 0) {
+            mcp_puts(r, ",\"cpu_percent\":");
+            mcp_put_i32(r, load);
+            mcp_puts(r, ",\"cpu_percent_reason\":\"main CPU only, share of time not asleep\"");
+        } else mcp_puts(r, ",\"cpu_percent\":null,\"cpu_percent_reason\":\"no measurement yet, ask again\"");
+        mcp_puts(r, ",\"recording\":");
         mcp_puts(r, plat_is_recording() ? "true" : "false");
         mcp_putc(r, '}');
         mcp_write_ok_suffix(r);
