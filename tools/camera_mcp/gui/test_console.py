@@ -42,7 +42,8 @@ class CanonBody:
         self.props = {canon_remote.DESTINATION: 2, canon_remote.AE_MODE: 1}
         self.events = [self.event(canon_remote.CHANGED, *p) for p in self.props.items()] + [
             self.event(canon_remote.CHOICES, canon_remote.AE_MODE, 3, 2, 1, 2)]
-        self.done, self.silent, self.pressed, self.open, self.broken = [], False, [], [], 0
+        self.done, self.silent, self.pressed, self.open, self.fail = [], False, [], [], 0
+        self.broken = False
         self.largest = 1 << 30
 
     def job(self):
@@ -73,8 +74,8 @@ class CanonBody:
             _, at, size = params
             if size > self.largest:
                 return 0x2019, b""
-            if at and self.broken:
-                self.broken -= 1
+            if at and self.fail:
+                self.fail -= 1
                 return 0x2019, b""
             return 0x2001, self.picture[at:at + size]
         elif code == canon_remote.COMPLETE:
@@ -548,15 +549,29 @@ class TestConsole(unittest.TestCase):
         remote.put_program("Av")
         self.assertEqual(tx.props[canon_remote.AE_MODE], 2)
 
+    def test_pc_only_is_offered(self):
+        w = MainWindow("usb", "control")
+        self.addCleanup(w.close)
+        w.save_to.setCurrentIndex(w.save_to.findData("pc"))
+        self.assertEqual(w.save_to.currentText(), "PC only")
+        w.folder.setText(self.folder)
+        w.session = SimpleNamespace(paced=lambda name, **args: {"activity": "idle"}, close=lambda: None)
+        w.take_photo()
+        self.finish(w)
+        self.assertIn("newer mcpusb", w.status.text())      # never a shot that cannot be checked afterwards
+
     def test_no_picture_job_stays_open(self):
         tx = CanonBody()
         remote = canon_remote.CanonRemote(tx)
         tx.shot(33)                                 # an earlier picture nobody fetched
         self.assertEqual(len(remote.shoot_to_pc(self.folder, tx.job, 5)), 2)
         self.assertEqual((tx.done, tx.open), ([33, 77], []))
-        tx.broken = 1                               # the transfer fails half way
+        tx.fail = 2                                 # a short hiccup half way
+        self.assertEqual(len(remote.shoot_to_pc(self.folder, tx.job, 5)), 1)
+        self.assertEqual((tx.done, tx.open), ([33, 77, 77], []))
+        tx.fail = 4                                 # the transfer keeps failing
         self.assertRaisesRegex(RuntimeError, "busy", remote.shoot_to_pc, self.folder, tx.job, 5)
-        self.assertEqual((tx.open, len(list(Path(self.folder).iterdir()))), ([77], 2))
+        self.assertEqual((tx.open, len(list(Path(self.folder).iterdir()))), ([77], 3))
         tx.shot(99)
         tx.open.remove(99)
         tx.events.clear()

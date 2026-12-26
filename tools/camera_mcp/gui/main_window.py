@@ -532,7 +532,10 @@ class MainWindow(QMainWindow, Panels):
         s, remote, both = self.session, self.remote, "+" in (self.fields["image_quality"].currentText())
         def work():
             if kind == "pc":
-                if s.paced("camera_state")["activity"] != "idle":
+                state = s.paced("camera_state")
+                if "photo_job" not in state:
+                    raise RuntimeError("PC only needs the newer mcpusb module on the camera")
+                if state["activity"] != "idle":
                     raise RuntimeError("Stop recording and close the camera menus first")
                 remote.took.clear()
                 files = remote.shoot_to_pc(folder, lambda: s.paced("camera_state")["photo_job"])

@@ -135,10 +135,18 @@ class CanonRemote:
         return saved + new
 
     def collect(self, folder):
-        """Fetch every waiting file. One that fails stays in the list for the next try."""
-        saved = []
+        """Fetch every waiting file. The camera waits until it has them all, so a failed one is tried
+        again, and stays in the list for the next picture if that does not help."""
+        saved, failed = [], 0
         while self.files:
-            saved.append(self.fetch(*self.files[0], Path(folder)))
+            try:
+                saved.append(self.fetch(*self.files[0], Path(folder)))
+            except RuntimeError:
+                failed += 1
+                if self.tx.broken or failed > 3:
+                    raise
+                time.sleep(.3)
+                continue
             self.files.pop(0)
         return saved
 
