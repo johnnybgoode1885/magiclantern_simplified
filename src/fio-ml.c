@@ -1001,9 +1001,10 @@ my_fprintf(
         buf = malloc(size);
         if (!buf) return -1;
         va_start( ap, fmt );
-        len = ml_vsnprintf( buf, size, fmt, ap );
+        len = ml_vsnprintf( buf, size-1, fmt, ap );
         va_end( ap );
         if (len < size - 2) break;
+        if (size == 65536) { free(buf); return -1; }
     }
 
     int written = FIO_WriteFile( file, buf, len );
