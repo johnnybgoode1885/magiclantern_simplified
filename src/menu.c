@@ -7005,9 +7005,11 @@ int menu_set_str_value_from_script(const char* name, const char* entry_name, cha
     );
 
     /* if the menu item has multiple choices defined, it's easy */
-    if (IS_ML_PTR(entry->priv) && entry->choices)
+    /* (unless it has custom logic, which must run to apply the setting) */
+    if (IS_ML_PTR(entry->priv) && entry->choices &&
+        (!entry->select || entry->select == (void *) menu_open_submenu))
     {
-        for (int i = entry->min; i < entry->max; i++)
+        for (int i = entry->min; i <= entry->max; i++)
         {
             if (streq(value, pickbox_string(entry, i)))
             {
@@ -7059,6 +7061,15 @@ int menu_set_str_value_from_script(const char* name, const char* entry_name, cha
         {
             printf("menu.set('%s', '%s'): matched string (%s)\n", entry_name, value, current);
             goto ok; // success!!
+        }
+
+        /* the display may be decorated; the plain choice name is fine too */
+        if (IS_ML_PTR(entry->priv) && entry->choices &&
+            MENU_CURRENT_VALUE >= entry->min && MENU_CURRENT_VALUE <= entry->max &&
+            streq(value, pickbox_string(entry, MENU_CURRENT_VALUE)))
+        {
+            printf("menu.set('%s', '%s'): matched choice (%s)\n", entry_name, value, current);
+            goto ok;
         }
 
         /* optional argument to allow numeric match? */
