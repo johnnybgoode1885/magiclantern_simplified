@@ -542,6 +542,20 @@ int mcp_reject_unknown_schema(const struct mcp_tool_desc *tool, const jobject *a
     return 0;
 }
 
+/* The RAW recorder's standby looks like a recording. These tools change the camera, so they end it. */
+static int ends_raw_standby(const char *name)
+{
+    static const char *const starts[] = {
+        "canon_", "camera_", "photo_", "shutter_", "mirror_", "lens_", "focus_", "video_", "ml_", "ui_", "power_s",
+        "liveview_enable", "liveview_disable",
+    };
+    unsigned i;
+    if (!strcmp(name, "video_stop")) return 0;
+    for (i = 0; i < sizeof(starts) / sizeof(starts[0]); i++)
+        if (!strncmp(name, starts[i], strlen(starts[i]))) return 1;
+    return 0;
+}
+
 int mcp_policy_check(const struct mcp_tool_desc *tool, const jobject *args, const jobject *env, const char *digest, mcp_err *err)
 {
     char op_id[48];
@@ -614,6 +628,11 @@ int mcp_policy_check(const struct mcp_tool_desc *tool, const jobject *args, cons
         }
     }
     if (tool->read_only) return 0;
+    /* Before the grant is used up, so that the same call can be made again. */
+    if (ends_raw_standby(tool->name) && plat_raw_standby_ending()) {
+        mcp_err_set(err, "BUSY", "RAW standby is ending, try again", 1, "not_applied");
+        return -1;
+    }
     if (json_get_str(env, "op_id", op_id, sizeof(op_id), 1, err) < 0 || !op_id[0] || op_id[0] == ' ') {
         mcp_err_set(err, "APPROVAL_REQUIRED", "mutation requires host-injected op_id", 0, "not_applied");
         return -1;

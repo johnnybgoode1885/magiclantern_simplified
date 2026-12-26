@@ -222,6 +222,12 @@ void plat_state(char *conn, char *mode, char *lvst, char *activity, char *power,
 }
 
 int plat_is_recording(void) { return RECORDING; }
+int plat_raw_standby_ending(void)
+{
+    int busy = 0;
+    ml_notify_cbr("raw_standby_end", &busy);    /* mlv_lite answers; nobody does in older builds */
+    return busy;
+}
 int plat_lv_on(void) { return lv; }
 /* The property is a code, not a level. Canon turns it into its battery picture at FE451800:
  * 2 full (70 % and up), 4 from 50 %, 1 from 20 %, 0 and 5 low, 3 and 6 empty. */

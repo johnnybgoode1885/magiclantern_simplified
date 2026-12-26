@@ -1,6 +1,6 @@
 """Pick a recording format in four steps. Combinations the camera does not offer stay greyed out."""
 from PySide6.QtWidgets import QButtonGroup, QGridLayout, QWidget
-from .usb_setup import UsbSetup
+from .usb_setup import UsbSetup, idle_state
 from .widgets import button, label
 
 STEPS = ("Type", "Resolution", "Frame rate", "Codec")
@@ -62,7 +62,7 @@ def apply(session, key):
     """Runs on the camera thread. Canon's format changes with Live View closed, then the mode comes back."""
     canon, menus, _ = FORMATS[key]
     u = UsbSetup(session)
-    state = u.inspect()
+    state = idle_state(u.invoke)
     if state["activity"] != "idle":
         raise RuntimeError("Stop recording and close the camera menus first")
     if u.canon("high_frame_rate") != "off":

@@ -25,7 +25,7 @@ from .recorder import Take, stream, RawUsbSession, SharedPTP, RESERVE
 from .session import CameraSession
 from camera_mcp.transport import UsbTransport
 from .scopes import SoundMeter, display_scope, raw_scope, FLOOR
-from .usb_setup import UsbSetup
+from .usb_setup import UsbSetup, idle_state
 from .settings import Controller, SHUTTER, APERTURE, ISO
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -673,6 +673,24 @@ class TestConsole(unittest.TestCase):
         u.canon = lambda key: "0" if key == "iso" else "off"
         self.assertRaisesRegex(RuntimeError, "fixed ISO", u.prepare, None)
         self.assertEqual(self.settings(s), before)
+
+    def test_raw_standby_is_ended_first(self):
+        s, asked = Controller("fake", "control"), []
+        ending = {"ok": False, "result": None, "error": {"code": "BUSY", "message": "RAW standby is ending, try again"}}
+        def camera(name, arguments, **kw):
+            asked.append(name)
+            if name == "video_standby_end":
+                return ending if asked.count(name) < 3 else {"ok": True, "error": None, "result": {"standby": False}}
+            return {"ok": True, "error": None, "result": {"activity": "idle" if asked.count("video_standby_end") > 2 else "recording"}}
+        s._call_tool = camera
+        with patch("gui.session.time.sleep"):
+            self.assertEqual(idle_state(s.paced)["activity"], "idle")
+        self.assertEqual(asked, ["camera_state"] + ["video_standby_end"] * 3 + ["camera_state"])
+        def recording(name):                            # an older module does not know the tool
+            if name == "camera_state":
+                return {"activity": "recording"}
+            raise RuntimeError("unknown tool")
+        self.assertEqual(idle_state(recording)["activity"], "recording")
 
     def test_expired_lease_is_renewed_once(self):
         s = self.camera()

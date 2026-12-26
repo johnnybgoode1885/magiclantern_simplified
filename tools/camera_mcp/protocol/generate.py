@@ -142,6 +142,7 @@ add("video_formats", "Report the observed Canon movie mode or the 5D4 ML recordi
 add("video_start", "Start recording after preflight. Success requires confirmed recording state.", obj({"backend": {"type": "string", "enum": ["canon", "ml_raw"]}, "format_id": {"type": "string", "maxLength": 31}, "max_duration_s": U32, "destination": {"type": "string", "maxLength": 31}}, ["backend"]), "W", 1)
 add("video_status", "Return recording state, elapsed time, frames, bytes and warnings.", obj({"recording_id": ID}), "R", 0, idempotent=True)
 add("video_stop", "Stop recording. Success requires recording ended and files closed.", obj({"recording_id": ID}, ["recording_id"]), "W", 1)
+add("video_standby_end", "End the RAW recorder's standby, which looks like a recording, and hold it off for 10 s. BUSY means it is still ending, try again. Tools that change the camera do this by themselves.", obj({}), "W", 1, idempotent=True)
 
 add("liveview_status", "Return effective Live View state, format, frame age and supported dimensions.", obj({}), "R", 0, idempotent=True)
 add("liveview_enable", "Enable Live View and report the actual state.", obj({"display_on": BOOL}), "W", 1)

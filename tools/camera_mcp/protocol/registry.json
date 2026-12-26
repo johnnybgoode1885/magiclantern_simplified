@@ -1724,6 +1724,24 @@
       }
     },
     {
+      "name": "video_standby_end",
+      "description": "End the RAW recorder's standby, which looks like a recording, and hold it off for 10 s. BUSY means it is still ending, try again. Tools that change the camera do this by themselves.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "risk": "W",
+      "profile": 1,
+      "host": false,
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "liveview_status",
       "description": "Return effective Live View state, format, frame age and supported dimensions.",
       "inputSchema": {

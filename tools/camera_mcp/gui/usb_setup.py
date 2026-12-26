@@ -7,6 +7,19 @@ MENUS = (("Movie", "Two-card RAW", 0), ("Movie", "RAW video", 1),
 DEFAULT_ISO = "ISO 800"
 
 
+
+def idle_state(call):
+    """camera_state, after ending a RAW standby, which looks like a recording."""
+    state = call("camera_state")
+    if state["activity"] == "recording":
+        try:
+            call("video_standby_end")
+        except RuntimeError:
+            return state        # an older module, or a real recording over USB
+        state = call("camera_state")
+    return state
+
+
 class UsbSetup:
     """before holds only what was read, so a failed preparation restores just that."""
     def __init__(self, session, before=None, saved=None):
@@ -75,7 +88,7 @@ class UsbSetup:
 
     def prepare(self, iso):
         """iso is a raw code. None keeps a fixed ISO and refuses auto."""
-        state = self.inspect()
+        state = idle_state(self.invoke)
         if state["activity"] != "idle":
             raise RuntimeError("Stop recording and close the camera menus first")
         if self.canon("high_frame_rate") != "off":

@@ -65,6 +65,7 @@ const struct mcp_tool_desc mcp_tools[] = {
     {"video_start", "Start recording after preflight. Success requires confirmed recording state.", "\001\"backend\":{\007string\",\010canon\",\"ml_raw\"]},\"format_id\":\00231},\"max_duration_s\":\0040\0064294967295},\"destination\":\00231}}\003\005backend\"]}", 1, 1, 0, 0, 0, 0},
     {"video_status", "Return recording state, elapsed time, frames, bytes and warnings.", "\001\"recording_id\":\00239}}\003}", 0, 0, 0, 1, 0, 1},
     {"video_stop", "Stop recording. Success requires recording ended and files closed.", "\001\"recording_id\":\00239}}\003\005recording_id\"]}", 1, 1, 0, 0, 0, 0},
+    {"video_standby_end", "End the RAW recorder's standby, which looks like a recording, and hold it off for 10 s. BUSY means it is still ending, try again. Tools that change the camera do this by themselves.", "\001}\003}", 1, 1, 0, 0, 0, 1},
     {"liveview_status", "Return effective Live View state, format, frame age and supported dimensions.", "\001}\003}", 0, 0, 0, 1, 0, 1},
     {"liveview_enable", "Enable Live View and report the actual state.", "\001\"display_on\":{\007boolean\"}}\003}", 1, 1, 0, 0, 0, 0},
     {"liveview_disable", "Disable Live View. Refuses if recording requires Live View.", "\001}\003}", 1, 1, 0, 0, 0, 0},
@@ -149,4 +150,4 @@ const struct mcp_tool_desc mcp_tools[] = {
     {"artifact_upload", "Upload a host artifact into a camera staging upload.", "\001\"artifact_id\":\00264},\"upload_id\":\00239}}\003\005artifact_id\",\"upload_id\"]}", 1, 1, 1, 0, 0, 0},
     {"artifact_release", "Release a cached artifact. Deletes only service-owned temporary objects.", "\001\"artifact_id\":\00264}}\003\005artifact_id\"]}", 1, 1, 1, 0, 0, 0},
 };
-const int mcp_tool_count = 133;
+const int mcp_tool_count = 134;

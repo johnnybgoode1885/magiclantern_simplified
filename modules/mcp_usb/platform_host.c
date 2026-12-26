@@ -224,6 +224,13 @@ void plat_state(char *conn, char *mode, char *lv, char *activity, char *power, i
     *sample_ms = plat_now_ms();
 }
 int plat_is_recording(void) { return fake_recording; }
+int plat_raw_standby_ending(void)
+{
+    /* Failpoints 40 and 41: a RAW standby that needs two more calls to end. */
+    if (mcp_host_failpoint != 40 && mcp_host_failpoint != 41) return 0;
+    mcp_host_failpoint = mcp_host_failpoint == 40 ? 41 : 0;
+    return 1;
+}
 int plat_lv_on(void) { return fake_lv; }
 int plat_battery_bars(int *bars) { *bars = 3; return 0; }
 int plat_photo_job(void) { return 0; }

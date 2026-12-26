@@ -412,6 +412,28 @@ static void ui_call(const char *tool, const char *args, char *json, int cap)
     rpc(req, json, cap);
 }
 
+static void test_raw_standby(void)
+{
+    char json[8192];
+    plat_set_writes_unlocked(1);
+    plat_set_profile(1);
+    mcp_host_failpoint = 40;
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"camera_state\",\"arguments\":{}}}", json, sizeof(json));
+    expect(mcp_host_failpoint == 40, "reading leaves the standby alone");
+    plat_set_profile(0);
+    ui_call("video_standby_end", "{}", json, sizeof(json));
+    expect(mcp_host_failpoint == 40, "read only access leaves the standby alone");
+    plat_set_profile(1);
+    ui_call("camera_mode_set", "{\"mode\":\"photo\"}", json, sizeof(json));
+    expect(strstr(json, "RAW standby is ending") != NULL && strstr(json, "BUSY") != NULL, "a change ends the standby");
+    ui_call("camera_mode_set", "{\"mode\":\"photo\"}", json, sizeof(json));
+    expect(strstr(json, "RAW standby is ending") != NULL, "still ending");
+    ui_call("camera_mode_set", "{\"mode\":\"photo\"}", json, sizeof(json));
+    expect(strstr(json, "isError\":true") == NULL, "then the change goes through");
+    ui_call("video_standby_end", "{}", json, sizeof(json));
+    expect(strstr(json, "\"standby\":false") != NULL, "standby ended");
+}
+
 static void test_ui(void)
 {
     char json[8192], args[64];
@@ -459,7 +481,7 @@ static void test_unavailable(void)
     expect(strstr(json, "APPROVAL_REQUIRED") != NULL || strstr(json, "PERMISSION_DENIED") != NULL || strstr(json, "isError") != NULL, "restart requires a real grant");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/call\",\"params\":{\"name\":\"artifact_info\",\"arguments\":{\"artifact_id\":\"art-1-1\"}}}", json, sizeof(json));
     expect(strstr(json, "UNSUPPORTED") != NULL && strstr(json, "\"host\":true") == NULL, "the camera does not invent an artifact record");
-    rpc("{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"tools/call\",\"params\":{\"name\":\"camera_capabilities\",\"arguments\":{\"cursor\":\"121\",\"limit\":4}}}", json, sizeof(json));
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"tools/call\",\"params\":{\"name\":\"camera_capabilities\",\"arguments\":{\"cursor\":\"122\",\"limit\":4}}}", json, sizeof(json));
     p = strstr(json, "\"name\":\"camera_restart\"");
     expect(p != NULL, "capabilities lists camera_restart");
     end = p ? strstr(p, "}") : NULL;
@@ -4996,6 +5018,7 @@ int main(void)
     test_ram();
     test_shoot_pool();
     test_ui();
+    test_raw_standby();
     test_unavailable();
     test_review_fixes();
     test_observed();

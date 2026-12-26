@@ -21,7 +21,7 @@ from .rawusb_session import RawUsbSession, SharedPTP, stream
 from .recorder import Take, RESERVE
 from .scopes import display_scope
 from .settings import Controller, exposure_choices
-from .usb_setup import MENUS, UsbSetup
+from .usb_setup import MENUS, UsbSetup, idle_state
 from .widgets import STYLE, button, combo, label, make_monitor, picture_point, row
 
 
@@ -533,7 +533,7 @@ class MainWindow(QMainWindow, Panels):
         number = {"raw": 1, "raw+large-fine": 2}.get(self.fields["image_quality"].currentData())
         def work():
             if kind == "pc":
-                state = s.paced("camera_state")
+                state = idle_state(s.paced)
                 if "photo_job" not in state:
                     raise RuntimeError("PC only needs the newer mcpusb module on the camera")
                 if state["activity"] != "idle":

@@ -476,6 +476,7 @@ typedef struct {
     uint8_t own, modules;           /* in the MCP menu, the module manager */
     uint8_t mark;       /* SCRIPT_SET_ from menu.h: 0 auto, 1 yes, 2 no */
 } mcp_menu_item;
+int plat_raw_standby_ending(void);          /* ends the RAW standby and holds it off for 10 s; 1: not ended yet */
 int plat_ml_menu_row(const char *menu, const char **in, const char **name);
 int mcp_menu_own(const void *priv);         /* one of the MCP menu's own variables */
 int plat_ml_menu_next(mcp_menu_item *it);   /* 0 at the end */
