@@ -60,7 +60,22 @@ class ArtifactStore:
         os.chmod(tmp, 0o600)
         tmp.replace(path)
 
+    def _prune(self) -> None:
+        """Delete expired files of this store. Files registered by the operator have no expiry."""
+        now = int(time.time())
+        expired = [aid for aid, info in self.items.items()
+                   if info.get("owned") is not False and info.get("expiry") and now > int(info["expiry"])]
+        for aid in expired:
+            try:
+                self._path_for(aid).unlink(missing_ok=True)
+            except (KeyError, OSError):
+                continue
+            self.items.pop(aid)
+        if expired:
+            self._save_index()
+
     def _used(self) -> int:
+        self._prune()
         total = 0
         for aid, info in self.items.items():
             path = self.root / aid
