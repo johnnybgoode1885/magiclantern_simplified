@@ -278,9 +278,9 @@ def publish(partial, dest):
     except FileExistsError:
         raise
     except OSError:     # FAT32 and exFAT have no hard links
-        if dest.exists():
-            raise FileExistsError(dest) from None
-        os.rename(partial, dest)
+        # Take the name first. This fails if the file exists.
+        os.close(os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+        os.replace(partial, dest)
     else:
         partial.unlink()
 
