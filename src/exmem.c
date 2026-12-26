@@ -512,6 +512,7 @@ void srm_alloc_internal()
     {
         /* did you manage to press the shutter meanwhile? */
         /* you should go to a race contest :) */
+        srm_shutter_unlock();
         return;
     }
 
