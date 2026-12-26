@@ -987,14 +987,29 @@ my_fprintf(
     int len = 0;
     
     const int maxlen = 512;
-    char buf[maxlen];
+    char small[maxlen];
+    char * buf = small;
 
     va_start( ap, fmt );
     len = ml_vsnprintf( buf, maxlen-1, fmt, ap );
     va_end( ap );
-    FIO_WriteFile( file, buf, len );
+
+    /* do not cut longer texts */
+    for (int size = 4096; len >= maxlen - 2 && size <= 65536; size *= 4)
+    {
+        if (buf != small) free(buf);
+        buf = malloc(size);
+        if (!buf) return -1;
+        va_start( ap, fmt );
+        len = ml_vsnprintf( buf, size, fmt, ap );
+        va_end( ap );
+        if (len < size - 2) break;
+    }
+
+    int written = FIO_WriteFile( file, buf, len );
+    if (buf != small) free(buf);
     
-    return len;
+    return written == len ? len : -1;
 }
 
 #ifdef CONFIG_DUAL_SLOT
