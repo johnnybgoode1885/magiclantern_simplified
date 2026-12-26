@@ -118,10 +118,11 @@ const struct mcp_tool_desc mcp_tools[] = {
     {"ml_module_enable", "Enable a module. Defaults to next boot.", "\001\"module_id\":\00215},\"apply\":{\007string\",\011next_boot\",\"live\"]}}\003\005module_id\"]}", 3, 3, 0, 0, 1, 0},
     {"ml_module_disable", "Disable a module. Defaults to next boot.", "\001\"module_id\":\00215},\"apply\":{\007string\",\011next_boot\",\"live\"]}}\003\005module_id\"]}", 3, 3, 0, 0, 1, 0},
     {"ml_module_remove", "Plan or remove a module. dry_run defaults to true.", "\001\"module_id\":\00215},\"dry_run\":{\007boolean\"}}\003\005module_id\"]}", 3, 3, 0, 0, 1, 0},
-    {"ml_update_begin", "Begin staging an ML core, module or bundle update.", "\001\"kind\":{\007string\",\011core\",\"module\",\"bundle\"]},\"manifest\":\001\"total_bytes\":\00220\n}\003\005total_bytes\"]}}\003\005kind\",\"manifest\"]}", 3, 3, 0, 0, 1, 0},
-    {"ml_update_status", "Return durable update state, received bytes and recovery flags.", "\001\"update_id\":\00239}}\003\005update_id\"]}", 0, 0, 0, 1, 0, 1},
+    {"ml_update_begin", "Begin staging a signed package: ML modules, a core with its symbols, or a test probe.", "\001\"kind\":{\007string\",\011core\",\"module\",\"bundle\",\"probe\"]},\"manifest\":\001\"total_bytes\":\00220\n}\003\005total_bytes\"]}}\003\005kind\",\"manifest\"]}", 3, 3, 0, 0, 1, 0},
+    {"ml_update_status", "Return durable update state, received bytes and recovery flags. files says what is on the card when recovery is needed.", "\001\"update_id\":\00239}}\003\005update_id\"]}", 0, 0, 0, 1, 0, 1},
     {"ml_update_verify", "Verify hashes, compatibility, space and power, and produce a change plan.", "\001\"update_id\":\00239}}\003\005update_id\"]}", 3, 3, 0, 0, 1, 0},
-    {"ml_update_commit", "Commit a verified update. Does not restart implicitly.", "\001\"update_id\":\00239},\"plan_digest\":\002128}}\003\005update_id\",\"plan_digest\"]}", 3, 3, 0, 0, 1, 0},
+    {"ml_update_commit", "Install a verified package through rawusb.mo. Each previous file stays beside the new one as .bak. Takes effect after a restart, which this does not do.", "\001\"update_id\":\00239},\"plan_digest\":\002128}}\003\005update_id\",\"plan_digest\"]}", 3, 3, 0, 0, 1, 0},
+    {"ml_probe_load", "Load a verified probe package now, through rawusb.mo. It stays until restart. A previous probe that still holds a buffer or hook is kept and the load is refused.", "\001\"update_id\":\00239},\"plan_digest\":\002128}}\003\005update_id\",\"plan_digest\"]}", 4, 4, 0, 0, 0, 0},
     {"ml_update_abort", "Discard staging unless commit has passed the safe boundary.", "\001\"update_id\":\00239}}\003\005update_id\"]}", 3, 3, 0, 0, 1, 0},
     {"ml_update_rollback", "Plan or restore the previous known-good generation.", "\001\"update_id\":\00239},\"dry_run\":{\007boolean\"}}\003\005update_id\"]}", 3, 3, 0, 0, 1, 0},
     {"ml_update_confirm_boot", "Confirm a verified new boot and retain the previous build as configured.", "\001\"update_id\":\00239},\"expected_build_id\":\002128}}\003\005update_id\",\"expected_build_id\"]}", 3, 3, 0, 0, 1, 0},
@@ -144,4 +145,4 @@ const struct mcp_tool_desc mcp_tools[] = {
     {"artifact_upload", "Upload a host artifact into a camera staging upload.", "\001\"artifact_id\":\00264},\"upload_id\":\00239}}\003\005artifact_id\",\"upload_id\"]}", 1, 1, 1, 0, 0, 0},
     {"artifact_release", "Release a cached artifact. Deletes only service-owned temporary objects.", "\001\"artifact_id\":\00264}}\003\005artifact_id\"]}", 1, 1, 1, 0, 0, 0},
 };
-const int mcp_tool_count = 127;
+const int mcp_tool_count = 128;

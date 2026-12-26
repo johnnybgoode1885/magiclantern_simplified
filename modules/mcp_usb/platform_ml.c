@@ -50,8 +50,24 @@ extern int get_task_info_by_id(int, int, void *);
 extern unsigned int task_max;
 
 /* rawusb.mo is optional: a weak import is 0 when that module is not loaded. */
+#include "../rawusb/rawusb.h"
 extern unsigned rawusb_assert_count(void) __attribute__((weak));
-static struct { char tag[8]; unsigned (*volatile asserts)(void); } rawusb = { "RAWUSB", rawusb_assert_count };
+extern uint32_t rawusb_crc32(const uint8_t *data, unsigned int size) __attribute__((weak));
+extern int rawusb_apply(const uint8_t *data, unsigned size, uint32_t page) __attribute__((weak));
+static struct {
+    char tag[8];
+    unsigned (*volatile asserts)(void);
+    uint32_t (*volatile crc)(const uint8_t *, unsigned int);
+    int (*volatile apply)(const uint8_t *, unsigned, uint32_t);
+} rawusb = { "RAWUSB", rawusb_assert_count, rawusb_crc32, rawusb_apply };
+int plat_rawusb_ready(void) { return rawusb.crc && rawusb.apply; }
+uint32_t plat_rawusb_crc(const uint8_t *data, uint32_t len) { return rawusb.crc(data, len); }
+int plat_rawusb_apply(const uint8_t *data, uint32_t len, uint32_t page) { return rawusb.apply(data, len, page); }
+char plat_ml_drive(void)
+{
+    struct card_info *card = get_ml_card();
+    return card && card->drive_letter ? card->drive_letter[0] : 0;
+}
 extern volatile uint32_t ml_5d4_crash_count;
 void plat_fault_counts(int *canon, int *ml)
 {

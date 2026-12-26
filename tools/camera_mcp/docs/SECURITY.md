@@ -24,6 +24,9 @@ USB is a physical access boundary, not authentication.
 - Protected paths include `autoexec.bin`, `ML/MODULES`, `ML/SETTINGS`, `ML/MCP` and `.FIR` files.
 - Grants use HMAC-SHA-256 with an operator-provisioned 32-byte key. Firmware reads it once on module load. Missing, unreadable, all-zero or incorrectly sized files disable grant verification. The simulator generates a fresh key on startup.
 - Update packages are accepted only when the trailing HMAC-SHA-256 matches that same grant key. The camera does not verify Ed25519. A matching HMAC proves possession of the enrolled key, not a separate publisher identity.
+- A package names the running build and the current camera start, and works once. A package from an earlier start, or no newer than the last one used, is refused. Commit loads the package into memory, checks signature, hashes and approved plan again, and passes those same bytes to `rawusb.mo`, which does all the writing. Without `rawusb.mo` nothing is installed.
+- Loading a test probe needs the `debug-ram` profile, a grant and approval. `rawusb.mo` stages the probe on the card, checks it, then lets the module loader read that file. The loader's own read is not checked again.
+- `python3 -m camera_mcp.package` signs packages. It reads the key from `CAMERA_MCP_GRANT_KEY_FILE`, and only the operator runs it.
 - Register/execute and firmware RAM region tools stay `UNSUPPORTED` until allowlisted.
 - MCP stdio and optional `--listen` TCP are local-only; no public network listener by default.
 - RawUSB GUI and MCP USB must not share the PTP interface concurrently.

@@ -108,7 +108,8 @@ int hmac_sha256(const uint8_t *key, uint32_t key_len, const uint8_t *data, uint3
     uint8_t ipad[64];
     uint8_t opad[64];
     uint8_t inner[32];
-    uint8_t *buf;
+    uint8_t outer[96];
+    sha256_ctx ctx;
     uint32_t i;
     memset(k, 0, 64);
     if (key_len > 64) sha256(key, key_len, k);
@@ -117,23 +118,13 @@ int hmac_sha256(const uint8_t *key, uint32_t key_len, const uint8_t *data, uint3
         ipad[i] = (uint8_t)(k[i] ^ 0x36);
         opad[i] = (uint8_t)(k[i] ^ 0x5c);
     }
-    if (len > MCP_JSON_MAX) len = MCP_JSON_MAX;
-    buf = plat_alloc(64 + len);
-    if (!buf) {
-        memset(out, 0, 32);
-        return -1;
-    }
-    memcpy(buf, ipad, 64);
-    memcpy(buf + 64, data, len);
-    sha256(buf, 64 + len, inner);
-    plat_free(buf);
-    memcpy(opad + 0, opad, 0);
-    {
-        uint8_t outer[96];
-        memcpy(outer, opad, 64);
-        memcpy(outer + 64, inner, 32);
-        sha256(outer, 96, out);
-    }
+    sha256_init(&ctx);
+    sha256_update(&ctx, ipad, 64);
+    sha256_update(&ctx, data, len);
+    sha256_final(&ctx, inner);
+    memcpy(outer, opad, 64);
+    memcpy(outer + 64, inner, 32);
+    sha256(outer, 96, out);
     return 0;
 }
 

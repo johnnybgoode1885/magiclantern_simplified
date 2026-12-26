@@ -25,7 +25,7 @@ Firmware fingerprint: survey ROM `data/LOGS/ROM1.BIN` SHA-256 `f8c99dda61b9a2777
 | Autosleep set | `PROP_AUTO_POWEROFF_TIME` not on 5D4 write allowlist | `UNSUPPORTED` | static trace |
 | Device entropy / key storage | not verified | operator-generated SD/host key, trusted card storage | open |
 | Recovery bootstrap | none proven | manual card-reader restore | open |
-| Package install | MLPK1 container, HMAC-SHA256 with the enrolled grant key | Ed25519 is not verified on camera; hardware H12 unrun | host tested |
+| Package install | MLPK1 container, HMAC-SHA256 with the enrolled grant key, written by `rawusb.mo` | Ed25519 is not verified on camera; hardware H12 unrun | host tested |
 | ML RAW recording | not validated for MCP | refused on hardware | static / host |
 | Video formats catalog | only current movie mode observed | no invented combinations | host tested |
 | Max-duration stop | housekeeping stops recording; clip path kept for `video_stop` | finalized when path exists | host tested |

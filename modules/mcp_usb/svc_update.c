@@ -1,9 +1,15 @@
 #include "mcp_priv.h"
+#include "../rawusb/rawusb.h"
 
 #define UPD_MAX_FILES 8
 #define UPD_HDR 6
 #define UPD_MAC 32
-#define UPD_CHUNK 1024
+#define UPD_CHUNK 65536u
+/* rawusb upload record: length, 9-byte name, CRC-32, then the file. */
+#define UPD_REC 17u
+#define UPD_SYMBOLS "ML/MODULES/5D4_133.SYM"
+#define UPD_CORE "AUTOEXEC.BIN"
+#define UPD_PROBE "ML/MODULES/RAWPROBE.MO"
 
 typedef struct {
     char path[80];
@@ -25,6 +31,8 @@ static char upd_stage[160];
 static char upd_vol[4];
 static char upd_boot[32];
 static int upd_journal_bad;
+/* created_ms of the newest package used since the camera started. */
+static char upd_last_ms[14], upd_made[14];
 static uint32_t upd_payload_off;
 static uint32_t upd_payload_len;
 
@@ -114,6 +122,8 @@ static void release_update_handles(void)
 
 char mcp_ml_drive(void)
 {
+    char drive = plat_ml_drive();
+    if (drive) return drive;
     if (plat_fs_exists("B:/ML") || plat_fs_exists("B:/AUTOEXEC.BIN")) return 'B';
     if (plat_fs_exists("A:/ML") || plat_fs_exists("A:/AUTOEXEC.BIN")) return 'A';
     if (plat_fs_present("sd")) return 'B';
@@ -148,61 +158,45 @@ static int ensure_dir(char drive, const char *logical)
     return plat_fs_mkdir(native);
 }
 
-static int read_exact(const char *native, uint32_t off, uint8_t *buf, uint32_t len)
-{
-    uint32_t got = 0;
-    if (len == 0) return 0;
-    if (plat_fs_read(native, off, buf, len, &got) < 0 || got != len) return -1;
-    return 0;
-}
-
 static int hash_range(const char *native, uint32_t off, uint32_t len, char hex[65])
 {
     sha256_ctx ctx;
     uint8_t digest[32];
-    uint8_t buf[UPD_CHUNK];
-    uint32_t done = 0;
+    uint32_t done = 0, cap = len < UPD_CHUNK ? len : UPD_CHUNK;
+    uint8_t *buf = plat_alloc(cap ? cap : 1);
+    if (!buf) return -1;
     sha256_init(&ctx);
     while (done < len) {
-        uint32_t chunk = len - done;
-        if (chunk > sizeof(buf)) chunk = sizeof(buf);
-        if (read_exact(native, off + done, buf, chunk) < 0) return -1;
+        uint32_t chunk = len - done, got = 0;
+        if (chunk > cap) chunk = cap;
+        if (plat_fs_read(native, off + done, buf, chunk, &got) < 0 || got != chunk) {
+            plat_free(buf);
+            return -1;
+        }
         sha256_update(&ctx, buf, chunk);
         done += chunk;
     }
+    plat_free(buf);
     sha256_final(&ctx, digest);
     hex_of(digest, hex);
     return 0;
 }
 
-static int hmac_prefix(const char *native, uint32_t len, uint8_t out[32])
+/* The whole package in memory, with room to add the rawusb records. */
+static uint8_t *load_package(const char *native, uint32_t len, mcp_err *err)
 {
-    const uint8_t *key = mcp_session_key();
-    uint8_t k[64], ipad[64], opad[64], inner[32], outer[96], buf[UPD_CHUNK];
-    sha256_ctx ctx;
-    uint32_t i, done = 0;
-    if (!key) return -1;
-    memset(k, 0, sizeof(k));
-    memcpy(k, key, 32);
-    for (i = 0; i < 64; i++) {
-        ipad[i] = (uint8_t)(k[i] ^ 0x36);
-        opad[i] = (uint8_t)(k[i] ^ 0x5c);
+    uint32_t got = 0;
+    uint8_t *pkg = plat_alloc(len + UPD_MAX_FILES * UPD_REC);
+    if (!pkg) {
+        mcp_err_set(err, "QUOTA_EXCEEDED", "no memory for the update package", 1, "not_applied");
+        return NULL;
     }
-    sha256_init(&ctx);
-    sha256_update(&ctx, ipad, 64);
-    while (done < len) {
-        uint32_t chunk = len - done;
-        if (chunk > sizeof(buf)) chunk = sizeof(buf);
-        if (read_exact(native, done, buf, chunk) < 0) return -1;
-        sha256_update(&ctx, buf, chunk);
-        done += chunk;
+    if (plat_fs_read(native, 0, pkg, len, &got) < 0 || got != len) {
+        plat_free(pkg);
+        mcp_err_set(err, "IO_ERROR", "package read failed", 1, "not_applied");
+        return NULL;
     }
-    sha256_final(&ctx, inner);
-    memcpy(outer, opad, 64);
-    memcpy(outer + 64, inner, 32);
-    sha256(outer, 96, out);
-    memset(k, 0, sizeof(k));
-    return 0;
+    return pkg;
 }
 
 static int skip_ws(const char *s, int n, int i)
@@ -281,8 +275,8 @@ static int path_allowed(const char *kind, const char *path, char *canon, int cap
     }
     if (path[i]) return -1;
     tmp[n] = 0;
-    if (strcmp(tmp, "AUTOEXEC.BIN") == 0) {
-        if (strcmp(kind, "module") == 0) return -1;
+    if (strcmp(tmp, UPD_CORE) == 0 || strcmp(tmp, UPD_SYMBOLS) == 0) {
+        if (strcmp(kind, "core") != 0 && strcmp(kind, "bundle") != 0) return -1;
         strncpy(canon, tmp, (size_t)cap - 1);
         canon[cap - 1] = 0;
         return 0;
@@ -422,17 +416,17 @@ static int parse_files(const char *raw, int rawlen, const char *kind, uint32_t p
         mcp_err_set(err, "CONFLICT", "package payload length does not match the manifest", 0, "not_applied");
         return -1;
     }
-    if (strcmp(kind, "core") == 0 && (upd_nfiles != 1 || strcmp(upd_files[0].path, "AUTOEXEC.BIN") != 0)) {
-        mcp_err_set(err, "INVALID_ARGUMENT", "a core package must contain only AUTOEXEC.BIN", 0, "not_applied");
-        return -1;
-    }
-    if (strcmp(kind, "module") == 0) {
-        for (i = 0; i < upd_nfiles; i++) {
-            if (strcmp(upd_files[i].path, "AUTOEXEC.BIN") == 0) {
-                mcp_err_set(err, "INVALID_ARGUMENT", "a module package cannot contain AUTOEXEC.BIN", 0, "not_applied");
-                return -1;
-            }
+    /* The core and its symbols only work as a pair, so they are only accepted as one. */
+    if (strcmp(kind, "core") == 0 || strcmp(kind, "bundle") == 0) {
+        if (upd_nfiles < 2 || strcmp(upd_files[0].path, UPD_SYMBOLS) != 0 ||
+            strcmp(upd_files[upd_nfiles - 1].path, UPD_CORE) != 0) {
+            mcp_err_set(err, "INVALID_ARGUMENT", "a core package must start with 5D4_133.SYM and end with AUTOEXEC.BIN", 0, "not_applied");
+            return -1;
         }
+    }
+    if (strcmp(kind, "probe") == 0 && (upd_nfiles != 1 || strcmp(upd_files[0].path, UPD_PROBE) != 0)) {
+        mcp_err_set(err, "INVALID_ARGUMENT", "a probe package must contain only RAWPROBE.MO", 0, "not_applied");
+        return -1;
     }
     return 0;
 }
@@ -487,16 +481,17 @@ static int space_ok(uint32_t extra, mcp_err *err)
 static void native_targets(char drive)
 {
     int i;
+    /* rawusb keeps the previous file beside the new one, as .bak. */
     for (i = 0; i < upd_nfiles; i++) {
         mcp_out o;
+        char *dot;
         mcp_out_init(&o, upd_files[i].native, (int)sizeof(upd_files[i].native));
         mcp_putc(&o, drive);
         mcp_puts(&o, ":/");
         mcp_puts(&o, upd_files[i].path);
-        mcp_out_init(&o, upd_files[i].backup, (int)sizeof(upd_files[i].backup));
-        mcp_putc(&o, drive);
-        mcp_puts(&o, ":/MCPUPD/B");
-        mcp_put_u32(&o, (uint32_t)i);
+        strcpy(upd_files[i].backup, upd_files[i].native);
+        dot = strrchr(upd_files[i].backup, '.');
+        if (dot) strcpy(dot, ".BAK");
     }
 }
 
@@ -649,9 +644,9 @@ static int journal_load_one(const char *path)
 
 static char journal_drive(void)
 {
-    if (plat_fs_exists("B:/MCPUPD/STATE") || plat_fs_exists("B:/MCPUPD/STATE2")) return 'B';
-    if (plat_fs_exists("A:/MCPUPD/STATE") || plat_fs_exists("A:/MCPUPD/STATE2")) return 'A';
-    return 0;
+    char drive = mcp_ml_drive(), a[32], b[32];
+    journal_paths(drive, a, (int)sizeof(a), b, (int)sizeof(b));
+    return plat_fs_exists(a) || plat_fs_exists(b) ? drive : 0;
 }
 
 void mcp_update_load(void)
@@ -674,6 +669,19 @@ void mcp_update_load(void)
     upd_vol[1] = drive == 'A' ? 'f' : 'd';
     upd_vol[2] = 0;
     native_targets(drive);
+}
+
+static const char *on_card(const upd_file *f)
+{
+    char hex[65];
+    uint32_t size = 0;
+    int is_dir = 0;
+    if (!plat_fs_exists(f->native)) return "missing";
+    if (plat_fs_probe(f->native, &is_dir, &size) < 0 || is_dir ||
+        hash_range(f->native, 0, size, hex) < 0) return "unreadable";
+    if (f->had_old && strcmp(hex, f->oldsha) == 0) return "previous";
+    /* The new hash is not in the journal, so it is unknown after a restart. */
+    return f->sha[0] && strcmp(hex, f->sha) == 0 ? "new" : "other";
 }
 
 static int restore_backups(char drive)
@@ -773,104 +781,16 @@ void mcp_update_boot(void)
     }
 }
 
-static int copy_range(const char *src, uint32_t off, const char *dst, uint32_t len)
+static int parse_package(const uint8_t *pkg, uint32_t total, const char *begin_kind, mcp_err *err)
 {
-    uint8_t buf[UPD_CHUNK];
-    uint32_t done = 0;
-    if (plat_fs_create(dst, 0) < 0) return -1;
-    while (done < len) {
-        uint32_t chunk = len - done;
-        if (chunk > sizeof(buf)) chunk = sizeof(buf);
-        if (read_exact(src, off + done, buf, chunk) < 0) return -1;
-        if (plat_fs_write_chunk(dst, done, buf, chunk) < 0) return -1;
-        done += chunk;
-    }
-    return 0;
-}
-
-static int install_one(char drive, int i, mcp_err *err)
-{
-    char tmp[96], hex[65];
-    mcp_out o;
-    mcp_out_init(&o, tmp, (int)sizeof(tmp));
-    mcp_putc(&o, drive);
-    mcp_puts(&o, ":/MCPSTG/TUPD");
-    mcp_put_u32(&o, (uint32_t)i);
-    if (ensure_dir(drive, "/MCPSTG") < 0 || ensure_dir(drive, "/ML") < 0 || ensure_dir(drive, "/ML/MODULES") < 0) {
-        mcp_err_set(err, "IO_ERROR", "update directory create failed", 0, "not_applied");
-        return -1;
-    }
-    upd_files[i].had_old = plat_fs_exists(upd_files[i].native) ? 1 : 0;
-    if (upd_files[i].had_old) {
-        char bak[96];
-        int is_dir = 0;
-        uint32_t bsz = 0, osz = 0;
-        mcp_out_init(&o, bak, (int)sizeof(bak));
-        mcp_putc(&o, drive);
-        mcp_puts(&o, ":/MCPSTG/TBK");
-        mcp_put_u32(&o, (uint32_t)i);
-        if (plat_fs_exists(bak)) plat_fs_remove(bak);
-        if (plat_fs_copy(upd_files[i].native, bak) < 0 ||
-            plat_fs_probe(bak, &is_dir, &bsz) < 0 || is_dir ||
-            plat_fs_probe(upd_files[i].native, &is_dir, &osz) < 0 || bsz != osz ||
-            hash_range(bak, 0, bsz, upd_files[i].oldsha) < 0 ||
-            hash_range(upd_files[i].native, 0, osz, hex) < 0 ||
-            strcmp(upd_files[i].oldsha, hex) != 0) {
-            if (plat_fs_exists(bak)) plat_fs_remove(bak);
-            mcp_err_set(err, "IO_ERROR", "backup copy failed", 0, "not_applied");
-            return -1;
-        }
-        if (plat_fs_exists(upd_files[i].backup)) plat_fs_remove(upd_files[i].backup);
-        if (plat_fs_rename(bak, upd_files[i].backup) < 0) {
-            /* Keep the verified copy until the backup name exists again. */
-            if (!plat_fs_exists(upd_files[i].backup) && plat_fs_exists(bak) &&
-                plat_fs_copy(bak, upd_files[i].backup) == 0 &&
-                plat_fs_probe(upd_files[i].backup, &is_dir, &bsz) == 0 && !is_dir &&
-                hash_range(upd_files[i].backup, 0, bsz, hex) == 0 &&
-                strcmp(hex, upd_files[i].oldsha) == 0) {
-                plat_fs_remove(bak);
-            } else {
-                mcp_err_set(err, "IO_ERROR", "backup copy failed", 0, "not_applied");
-                return -1;
-            }
-        }
-        /* Record the pre-image hash before the live file is replaced. */
-        if (journal_write(drive, "COMMITTING") < 0) {
-            mcp_err_set(err, "IO_ERROR", "commit journal failed", 1, "not_applied");
-            return -1;
-        }
-    }
-    if (plat_fs_exists(tmp)) plat_fs_remove(tmp);
-    if (copy_range(upd_stage, upd_payload_off + upd_files[i].off, tmp, upd_files[i].size) < 0 ||
-        hash_range(tmp, 0, upd_files[i].size, hex) < 0 || strcmp(hex, upd_files[i].sha) != 0) {
-        if (plat_fs_exists(tmp)) plat_fs_remove(tmp);
-        mcp_err_set(err, "IO_ERROR", "staged file hash mismatch", 0, "unknown");
-        return -1;
-    }
-    if (plat_fs_exists(upd_files[i].native) && plat_fs_remove(upd_files[i].native) < 0) {
-        mcp_err_set(err, "IO_ERROR", "could not replace install target", 0, "unknown");
-        return -1;
-    }
-    if (plat_fs_rename(tmp, upd_files[i].native) < 0) {
-        mcp_err_set(err, "IO_ERROR", "install rename failed", 0, "unknown");
-        return -1;
-    }
-    if (hash_range(upd_files[i].native, 0, upd_files[i].size, hex) < 0 || strcmp(hex, upd_files[i].sha) != 0) {
-        mcp_err_set(err, "IO_ERROR", "installed file hash mismatch", 0, "unknown");
-        return -1;
-    }
-    return 0;
-}
-
-static int parse_package(const char *stage, uint32_t total, const char *begin_kind, mcp_err *err)
-{
-    uint8_t head[16], mac[32], expect[32];
-    uint32_t man_len, pay_len, need;
+    uint8_t expect[32];
+    const uint8_t *key = mcp_session_key();
+    uint32_t man_len, pay_len;
     char *man;
     jobject man_obj;
     mcp_err perr;
     const jfield *files, *froms, *sig;
-    char kind[12], platform[16], fw[16], abi[16], to_build[48], total_s[24];
+    char kind[12], platform[16], fw[16], abi[16], to_build[48], total_s[24], boot_id[32], made[16];
     int32_t schema = 0, cfg = 0;
     char model[32], serial[32], pfw[32], mlver[48], build[48], boot[32];
     int i;
@@ -878,34 +798,29 @@ static int parse_package(const char *stage, uint32_t total, const char *begin_ki
         mcp_err_set(err, "INVALID_ARGUMENT", "update package is too small", 0, "not_applied");
         return -1;
     }
-    if (read_exact(stage, 0, head, 10) < 0 || memcmp(head, "MLPK1\n", 6) != 0) {
+    if (memcmp(pkg, "MLPK1\n", 6) != 0) {
         mcp_err_set(err, "INVALID_ARGUMENT", "update package magic is not MLPK1", 0, "not_applied");
         return -1;
     }
-    man_len = rd_u32(head + 6);
+    man_len = rd_u32(pkg + UPD_HDR);
     if (man_len == 0 || man_len > MCP_JSON_MAX) {
         mcp_err_set(err, "INVALID_ARGUMENT", "package manifest length is invalid", 0, "not_applied");
         return -1;
     }
-    need = UPD_HDR + 4 + man_len + 4 + UPD_MAC;
-    if (need > total) {
+    if (UPD_HDR + 4 + man_len + 4 + UPD_MAC > total) {
         mcp_err_set(err, "CONFLICT", "update payload is incomplete", 0, "not_applied");
         return -1;
     }
-    if (read_exact(stage, UPD_HDR + 4 + man_len, head, 4) < 0) {
-        mcp_err_set(err, "IO_ERROR", "package read failed", 1, "unknown");
-        return -1;
-    }
-    pay_len = rd_u32(head);
+    pay_len = rd_u32(pkg + UPD_HDR + 4 + man_len);
     if (pay_len > MCP_FILE_STAGE_MAX || UPD_HDR + 4 + man_len + 4 + pay_len + UPD_MAC != total) {
         mcp_err_set(err, "CONFLICT", "package length does not match the staged size", 0, "not_applied");
         return -1;
     }
-    if (read_exact(stage, total - UPD_MAC, mac, UPD_MAC) < 0 || hmac_prefix(stage, total - UPD_MAC, expect) < 0) {
+    if (!key || hmac_sha256(key, 32, pkg, total - UPD_MAC, expect) < 0) {
         mcp_err_set(err, "PERMISSION_DENIED", "package signature could not be checked", 0, "not_applied");
         return -1;
     }
-    if (!ct_equal(mac, expect, 32)) {
+    if (!ct_equal(pkg + total - UPD_MAC, expect, 32)) {
         mcp_err_set(err, "PERMISSION_DENIED", "package signature mismatch", 0, "not_applied");
         return -1;
     }
@@ -914,11 +829,7 @@ static int parse_package(const char *stage, uint32_t total, const char *begin_ki
         mcp_err_set(err, "QUOTA_EXCEEDED", "manifest allocation failed", 1, "not_applied");
         return -1;
     }
-    if (read_exact(stage, UPD_HDR + 4, (uint8_t *)man, man_len) < 0) {
-        plat_free(man);
-        mcp_err_set(err, "IO_ERROR", "manifest read failed", 1, "unknown");
-        return -1;
-    }
+    memcpy(man, pkg + UPD_HDR + 4, man_len);
     man[man_len] = 0;
     memset(&perr, 0, sizeof(perr));
     if (json_parse_object(man, (int)man_len, &man_obj, &perr) < 0) {
@@ -931,7 +842,7 @@ static int parse_package(const char *stage, uint32_t total, const char *begin_ki
         if (strcmp(k, "schema_version") && strcmp(k, "kind") && strcmp(k, "platform") &&
             strcmp(k, "canon_firmware") && strcmp(k, "from_build_ids") && strcmp(k, "to_build_id") &&
             strcmp(k, "module_abi") && strcmp(k, "config_schema_version") && strcmp(k, "total_bytes") &&
-            strcmp(k, "files") && strcmp(k, "signature")) {
+            strcmp(k, "files") && strcmp(k, "signature") && strcmp(k, "boot_id") && strcmp(k, "created_ms")) {
             plat_free(man);
             mcp_err_set(err, "INVALID_ARGUMENT", "unknown package manifest field", 0, "not_applied");
             return -1;
@@ -944,6 +855,8 @@ static int parse_package(const char *stage, uint32_t total, const char *begin_ki
         json_get_str(&man_obj, "to_build_id", to_build, sizeof(to_build), 1, err) < 0 ||
         json_get_str(&man_obj, "module_abi", abi, sizeof(abi), 1, err) < 0 ||
         json_get_i32(&man_obj, "config_schema_version", &cfg, 1, err) < 0 ||
+        json_get_str(&man_obj, "boot_id", boot_id, sizeof(boot_id), 1, err) < 0 ||
+        json_get_str(&man_obj, "created_ms", made, sizeof(made), 1, err) < 0 ||
         json_get_str(&man_obj, "total_bytes", total_s, sizeof(total_s), 1, err) < 0) {
         plat_free(man);
         return -1;
@@ -973,6 +886,18 @@ static int parse_package(const char *stage, uint32_t total, const char *begin_ki
     if (!froms || froms->type != JV_ARR || !from_build_ok(froms->raw, froms->rawlen, build)) {
         plat_free(man);
         mcp_err_set(err, "CONFLICT", "package is not compatible with the running build", 0, "not_applied");
+        return -1;
+    }
+    /* One start, one use: a package kept from earlier cannot be installed again. */
+    for (i = 0; made[i] >= '0' && made[i] <= '9'; i++);
+    if (i != 13 || made[i]) {
+        plat_free(man);
+        mcp_err_set(err, "INVALID_ARGUMENT", "created_ms must be 13 digits", 0, "not_applied");
+        return -1;
+    }
+    if (!mcp_boot_id[0] || strcmp(boot_id, mcp_boot_id) != 0 || strcmp(made, upd_last_ms) <= 0) {
+        plat_free(man);
+        mcp_err_set(err, "CONFLICT", "package was already used, or was made for another camera start", 0, "not_applied");
         return -1;
     }
     if (sig) {
@@ -1011,11 +936,11 @@ static int parse_package(const char *stage, uint32_t total, const char *begin_ki
     strncpy(upd_to_build, to_build, sizeof(upd_to_build) - 1);
     upd_payload_off = UPD_HDR + 4 + man_len + 4;
     upd_payload_len = pay_len;
-    strncpy(upd_stage, stage, sizeof(upd_stage) - 1);
+    strcpy(upd_made, made);
     for (i = 0; i < upd_nfiles; i++) {
         char hex[65];
-        if (hash_range(stage, upd_payload_off + upd_files[i].off, upd_files[i].size, hex) < 0 ||
-            strcmp(hex, upd_files[i].sha) != 0) {
+        sha256_hex(pkg + upd_payload_off + upd_files[i].off, upd_files[i].size, hex);
+        if (strcmp(hex, upd_files[i].sha) != 0) {
             mcp_err_set(err, "CONFLICT", "package file hash mismatch", 0, "not_applied");
             return -1;
         }
@@ -1042,6 +967,85 @@ static void plan_digest(char out[65])
     }
     sha256_final(&ctx, digest);
     hex_of(digest, out);
+}
+
+static int rawusb_ready(mcp_err *err)
+{
+    if (plat_rawusb_ready()) return 0;
+    mcp_err_set(err, "UNSUPPORTED", "rawusb.mo is not loaded, or is too old to install files for MCP", 0, "not_applied");
+    return -1;
+}
+
+/* Checks the approved package again in memory. The caller installs from these bytes. */
+static uint8_t *take_package(const jobject *args, int probe, mcp_err *err)
+{
+    char digest[65], plan[65], uid[MCP_ID_MAX];
+    uint8_t *pkg;
+    mcp_handle *h;
+    if (json_get_str(args, "update_id", uid, sizeof(uid), 1, err) < 0) return NULL;
+    if (json_get_str(args, "plan_digest", digest, sizeof(digest), 1, err) < 0) return NULL;
+    if (strcmp(uid, mcp_update_id) != 0) {
+        mcp_err_set(err, "NOT_FOUND", "update id not found", 0, "not_applied");
+        return NULL;
+    }
+    h = update_handle();
+    if (!mcp_update_used || !h || strcmp(mcp_update_state, "VERIFIED") != 0) {
+        mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "update is not verified", 0, "not_applied");
+        return NULL;
+    }
+    if ((strcmp(upd_kind, "probe") == 0) != probe) {
+        mcp_err_set(err, "INVALID_ARGUMENT", "use ml_probe_load for a probe and ml_update_commit for an install", 0, "not_applied");
+        return NULL;
+    }
+    if (strcmp(digest, mcp_update_plan) != 0) {
+        mcp_err_set(err, "CONFLICT", "plan digest mismatch", 0, "not_applied");
+        return NULL;
+    }
+    if (rawusb_ready(err) < 0 || power_and_idle(err) < 0) return NULL;
+    pkg = load_package(h->stage_path, h->received, err);
+    if (!pkg) return NULL;
+    if (parse_package(pkg, h->received, upd_kind, err) == 0) {
+        plan_digest(plan);
+        if (strcmp(plan, mcp_update_plan) == 0) return pkg;
+        mcp_err_set(err, "CONFLICT", "package changed after it was verified", 0, "not_applied");
+    }
+    plat_free(pkg);
+    strncpy(mcp_update_state, "STAGING", sizeof(mcp_update_state) - 1);
+    return NULL;
+}
+
+/* Turns the verified payload into rawusb records in place and hands them over.
+ * Returns 1 when every file was accepted. */
+static int apply_package(uint8_t *pkg)
+{
+    uint8_t *base = pkg + upd_payload_off;
+    uint32_t end = upd_payload_len + (uint32_t)upd_nfiles * UPD_REC;
+    int i, core = strcmp(upd_files[upd_nfiles - 1].path, UPD_CORE) == 0;
+    strcpy(upd_last_ms, upd_made);
+    for (i = upd_nfiles - 1; i >= 0; i--) {
+        const upd_file *f = &upd_files[i];
+        uint8_t *rec = base + f->off + (uint32_t)i * UPD_REC;
+        uint32_t len = f->size + UPD_REC - 4, crc;
+        char name[9] = {0};
+        int n;
+        memmove(rec + UPD_REC, base + f->off, f->size);
+        if (strcmp(f->path, UPD_CORE) == 0) memcpy(name, "@boot", 5);
+        else if (strcmp(f->path, UPD_SYMBOLS) == 0) memcpy(name, "@symbols", 8);
+        else for (n = 0; n < 8 && f->path[11 + n] != '.'; n++)
+            name[n] = (char)(f->path[11 + n] >= 'A' && f->path[11 + n] <= 'Z' ? f->path[11 + n] + 32 : f->path[11 + n]);
+        crc = plat_rawusb_crc(rec + UPD_REC, f->size);
+        memcpy(rec, &len, 4);
+        memcpy(rec + 4, name, 9);
+        memcpy(rec + 13, &crc, 4);
+    }
+    if (core) return plat_rawusb_apply(base, end, RAWUSB_UPDATE);
+    for (i = 0; i < upd_nfiles; i++) {
+        const upd_file *f = &upd_files[i];
+        if (!plat_rawusb_apply(base + f->off + (uint32_t)i * UPD_REC + 4, f->size + UPD_REC - 4,
+                               strcmp(upd_kind, "probe") == 0 ? RAWUSB_RELOAD_PROBE : RAWUSB_UPLOAD))
+            return 0;
+    }
+    return 1;
 }
 
 int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
@@ -1155,8 +1159,8 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
         char tag[16];
         mcp_out to;
         if (json_get_str(args, "kind", kind, sizeof(kind), 1, err) < 0) return -1;
-        if (strcmp(kind, "core") && strcmp(kind, "module") && strcmp(kind, "bundle")) {
-            mcp_err_set(err, "INVALID_ARGUMENT", "kind must be core, module or bundle", 0, "not_applied");
+        if (strcmp(kind, "core") && strcmp(kind, "module") && strcmp(kind, "bundle") && strcmp(kind, "probe")) {
+            mcp_err_set(err, "INVALID_ARGUMENT", "kind must be core, module, bundle or probe", 0, "not_applied");
             return -1;
         }
         if (mcp_update_used && durable_state(mcp_update_state) &&
@@ -1302,7 +1306,19 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
         mcp_puts(r, mcp_update_used && verified_state(mcp_update_state) ? "true" : "false");
         mcp_puts(r, ",\"recovery\":");
         mcp_puts(r, mcp_update_used && strcmp(mcp_update_state, "RECOVERY_REQUIRED") == 0 ? "true" : "false");
-        mcp_putc(r, '}');
+        mcp_puts(r, ",\"files\":[");
+        if (mcp_update_used && strcmp(mcp_update_state, "RECOVERY_REQUIRED") == 0) {
+            int i;
+            for (i = 0; i < upd_nfiles; i++) {
+                if (i) mcp_putc(r, ',');
+                mcp_puts(r, "{\"path\":");
+                mcp_put_json_str(r, upd_files[i].path);
+                mcp_puts(r, ",\"on_card\":");
+                mcp_put_json_str(r, on_card(&upd_files[i]));
+                mcp_putc(r, '}');
+            }
+        }
+        mcp_puts(r, "]}");
         mcp_write_ok_suffix(r);
         return 0;
     }
@@ -1333,10 +1349,17 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
             mcp_err_set(err, "CONFLICT", "update payload is incomplete", 0, "not_applied");
             return -1;
         }
-        if (power_and_idle(err) < 0) return -1;
-        if (parse_package(h->stage_path, h->received, upd_kind, err) < 0) {
-            strncpy(mcp_update_state, "STAGING", sizeof(mcp_update_state) - 1);
-            return -1;
+        if (rawusb_ready(err) < 0 || power_and_idle(err) < 0) return -1;
+        {
+            uint8_t *pkg = load_package(h->stage_path, h->received, err);
+            int bad;
+            if (!pkg) return -1;
+            bad = parse_package(pkg, h->received, upd_kind, err);
+            plat_free(pkg);
+            if (bad < 0) {
+                strncpy(mcp_update_state, "STAGING", sizeof(mcp_update_state) - 1);
+                return -1;
+            }
         }
         native_targets(h->stage_path[0]);
         if (space_ok(upd_payload_len, err) < 0) {
@@ -1356,76 +1379,84 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
         return 0;
     }
     if (strcmp(name, "ml_update_commit") == 0) {
-        char digest[65];
-        char uid[MCP_ID_MAX];
         char drive;
-        int order[UPD_MAX_FILES];
-        int n = 0, i, pass;
-        if (json_get_str(args, "update_id", uid, sizeof(uid), 0, err) < 0) return -1;
-        if (uid[0] && strcmp(uid, mcp_update_id) != 0) {
-            mcp_err_set(err, "NOT_FOUND", "update id not found", 0, "not_applied");
-            return -1;
-        }
-        if (json_get_str(args, "plan_digest", digest, sizeof(digest), 1, err) < 0) return -1;
-        if (!mcp_update_used || strcmp(mcp_update_state, "VERIFIED") != 0) {
-            mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "update is not verified", 0, "not_applied");
-            return -1;
-        }
-        if (strcmp(digest, mcp_update_plan) != 0) {
-            mcp_err_set(err, "CONFLICT", "plan digest mismatch", 0, "not_applied");
-            return -1;
-        }
-        if (power_and_idle(err) < 0) return -1;
-        drive = upd_stage[0] ? upd_stage[0] : mcp_ml_drive();
+        uint8_t *pkg;
+        int i, ok;
+        pkg = take_package(args, 0, err);
+        if (!pkg) return -1;
+        drive = mcp_ml_drive();
         native_targets(drive);
-        if (space_ok(upd_payload_len, err) < 0) return -1;
-        for (pass = 0; pass < 2; pass++) {
-            for (i = 0; i < upd_nfiles; i++) {
-                int is_core = strcmp(upd_files[i].path, "AUTOEXEC.BIN") == 0;
-                if ((pass == 0 && !is_core) || (pass == 1 && is_core))
-                    order[n++] = i;
-            }
-        }
-        strncpy(mcp_update_state, "PREPARED", sizeof(mcp_update_state) - 1);
+        ok = space_ok(upd_payload_len, err) == 0;
         strncpy(upd_boot, mcp_boot_id, sizeof(upd_boot) - 1);
-        upd_boot[sizeof(upd_boot) - 1] = 0;
-        for (i = 0; i < upd_nfiles; i++)
+        /* The journal knows every previous file before rawusb touches one. */
+        for (i = 0; ok && i < upd_nfiles; i++) {
+            uint32_t size = 0;
+            int is_dir = 0;
             upd_files[i].had_old = plat_fs_exists(upd_files[i].native) ? 1 : 0;
-        if (journal_write(drive, "PREPARED") < 0) {
-            strncpy(mcp_update_state, "VERIFIED", sizeof(mcp_update_state) - 1);
-            mcp_err_set(err, "IO_ERROR", "update journal write failed", 1, "not_applied");
-            return -1;
-        }
-        strncpy(mcp_update_state, "COMMITTING", sizeof(mcp_update_state) - 1);
-        if (journal_write(drive, "COMMITTING") < 0) {
-            strncpy(mcp_update_state, "PREPARED", sizeof(mcp_update_state) - 1);
-            mcp_err_set(err, "IO_ERROR", "commit journal failed", 1, "not_applied");
-            return -1;
-        }
-        for (i = 0; i < n; i++) {
-            if (install_one(drive, order[i], err) < 0 || journal_write(drive, "COMMITTING") < 0) {
-                if (restore_backups(drive) < 0) {
-                    strncpy(mcp_update_state, "RECOVERY_REQUIRED", sizeof(mcp_update_state) - 1);
-                    journal_write(drive, mcp_update_state);
-                    mcp_err_set(err, "RECOVERY_REQUIRED", "update failed and backup restore failed", 0, "unknown");
-                } else {
-                    strncpy(mcp_update_state, "ROLLED_BACK", sizeof(mcp_update_state) - 1);
-                    journal_write(drive, mcp_update_state);
-                    if (!err->code[0])
-                        mcp_err_set(err, "IO_ERROR", "commit journal failed", 1, "not_applied");
-                }
-                return -1;
+            if (upd_files[i].had_old &&
+                (plat_fs_probe(upd_files[i].native, &is_dir, &size) < 0 || is_dir ||
+                 hash_range(upd_files[i].native, 0, size, upd_files[i].oldsha) < 0)) {
+                mcp_err_set(err, "IO_ERROR", "the installed file could not be read", 0, "not_applied");
+                ok = 0;
             }
+        }
+        if (ok && journal_write(drive, "COMMITTING") < 0) {
+            mcp_err_set(err, "IO_ERROR", "update journal write failed", 1, "not_applied");
+            ok = 0;
+        }
+        if (!ok) {
+            plat_free(pkg);
+            return -1;
+        }
+        upd_journal_bad = 0;
+        strncpy(mcp_update_state, "COMMITTING", sizeof(mcp_update_state) - 1);
+        ok = apply_package(pkg);
+        plat_free(pkg);
+        for (i = 0; ok && i < upd_nfiles; i++) {
+            char hex[65];
+            ok = hash_range(upd_files[i].native, 0, upd_files[i].size, hex) == 0 &&
+                 strcmp(hex, upd_files[i].sha) == 0;
+        }
+        if (!ok) {
+            /* Every file is compared with its hash from before the update. */
+            if (restore_backups(drive) < 0) {
+                strncpy(mcp_update_state, "RECOVERY_REQUIRED", sizeof(mcp_update_state) - 1);
+                mcp_err_set(err, "RECOVERY_REQUIRED", "install failed and the card is mixed. Do not restart. ml_update_status names each file", 0, "unknown");
+            } else {
+                strncpy(mcp_update_state, "ROLLED_BACK", sizeof(mcp_update_state) - 1);
+                mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "rawusb refused or undid the install. The previous files are on the card. Make a new package to try again", 1, "not_applied");
+            }
+            journal_write(drive, mcp_update_state);
+            release_update_handles();
+            return -1;
         }
         strncpy(mcp_update_state, "INSTALLED_PENDING_BOOT", sizeof(mcp_update_state) - 1);
         if (journal_write(drive, mcp_update_state) < 0) {
             strncpy(mcp_update_state, "RECOVERY_REQUIRED", sizeof(mcp_update_state) - 1);
-            mcp_err_set(err, "RECOVERY_REQUIRED", "installed files but journal update failed", 0, "unknown");
+            mcp_err_set(err, "RECOVERY_REQUIRED", "the new files are installed but the journal was not updated. The next start puts the previous files back", 0, "unknown");
             return -1;
         }
         release_update_handles();
         mcp_write_ok_prefix(r);
         mcp_puts(r, "{\"installed\":true,\"reboot_required\":true,\"state\":\"INSTALLED_PENDING_BOOT\",\"running_build_unchanged\":true}");
+        mcp_write_ok_suffix(r);
+        return 0;
+    }
+    if (strcmp(name, "ml_probe_load") == 0) {
+        uint8_t *pkg = take_package(args, 1, err);
+        int ok;
+        if (!pkg) return -1;
+        ok = apply_package(pkg);
+        plat_free(pkg);
+        release_update_handles();
+        mcp_update_used = 0;
+        mcp_update_bytes = 0;
+        if (!ok) {
+            mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "rawusb did not load the probe. It is busy, the probe is invalid, or the previous probe still holds a buffer or hook", 1, "not_applied");
+            return -1;
+        }
+        mcp_write_ok_prefix(r);
+        mcp_puts(r, "{\"loaded\":true,\"until\":\"restart\"}");
         mcp_write_ok_suffix(r);
         return 0;
     }

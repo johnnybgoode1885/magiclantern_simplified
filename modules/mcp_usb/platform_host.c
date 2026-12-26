@@ -1,5 +1,6 @@
 #ifdef MCP_HOST
 #include "mcp_priv.h"
+#include "../rawusb/rawusb.h"
 #include <time.h>
 
 #define MCP_FS_FILES 64
@@ -113,6 +114,59 @@ int plat_now_ms(void) { return clock_ms++; }
 int plat_task_max(void) { return 2; }
 int fake_asserts = -1, fake_crashes;
 void plat_fault_counts(int *canon, int *ml) { *canon = fake_asserts; *ml = fake_crashes; }
+/* rawusb.mo stand-in: 0 not loaded, 1 works, 2 busy, 3 stops after the first
+ * file of a core update, 4 the loaded probe is still in use. */
+int fake_rawusb = 1, fake_probe_loads;
+char plat_ml_drive(void) { return 0; }
+int plat_rawusb_ready(void) { return fake_rawusb != 0; }
+uint32_t plat_rawusb_crc(const uint8_t *data, uint32_t len)
+{
+    uint32_t crc = ~0u;
+    int bit;
+    while (len--)
+        for (crc ^= *data++, bit = 0; bit < 8; bit++) crc = (crc >> 1) ^ (0xedb88320u & -(crc & 1));
+    return ~crc;
+}
+int plat_rawusb_apply(const uint8_t *data, uint32_t len, uint32_t page)
+{
+    int files_done = 0;
+    if (fake_rawusb != 1 && fake_rawusb != 3 && !(fake_rawusb == 4 && page != RAWUSB_RELOAD_PROBE)) return 0;
+    while (len) {
+        char name[10] = {0}, target[40], backup[40];
+        uint32_t rec = len, crc, i;
+        if (page == RAWUSB_UPDATE) {
+            memcpy(&rec, data, 4);
+            data += 4;
+            len -= 4;
+        }
+        if (rec <= 13 || rec > len) return 0;
+        memcpy(name, data, 9);
+        memcpy(&crc, data + 9, 4);
+        if (plat_rawusb_crc(data + 13, rec - 13) != crc) return 0;
+        if (page == RAWUSB_RELOAD_PROBE) {
+            if (strcmp(name, "rawprobe") != 0) return 0;
+            fake_probe_loads++;
+            return 1;
+        }
+        if (strcmp(name, "@boot") == 0) strcpy(target, "B:/AUTOEXEC.BIN");
+        else if (strcmp(name, "@symbols") == 0) strcpy(target, "B:/ML/MODULES/5D4_133.SYM");
+        else {
+            for (i = 0; name[i]; i++) if (name[i] >= 'a' && name[i] <= 'z') name[i] = (char)(name[i] - 32);
+            snprintf(target, sizeof(target), "B:/ML/MODULES/%s.MO", name);
+        }
+        strcpy(backup, target);
+        strcpy(strrchr(backup, '.'), ".BAK");
+        if (plat_fs_exists(target)) {
+            if (plat_fs_exists(backup)) plat_fs_remove(backup);
+            if (plat_fs_rename(target, backup) < 0) return 0;
+        }
+        if (plat_fs_write_all(target, data + 13, rec - 13) < 0) return 0;
+        if (fake_rawusb == 3 && ++files_done == 1) return 0;
+        data += rec;
+        len -= rec;
+    }
+    return 1;
+}
 int plat_task_at(int id, char *name, int ncap, uint32_t *pri, uint32_t *state, uint32_t *wait_id)
 {
     const char *src = id == 1 ? "idle" : id == 2 ? "mcpusb" : NULL;
