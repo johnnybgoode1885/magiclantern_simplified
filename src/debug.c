@@ -1647,6 +1647,7 @@ static struct tmp_file * tmp_files = 0;
 static int tmp_file_index = 0;
 static void* tmp_buffer = 0;
 static void* tmp_buffer_ptr = 0;
+static int tmp_files_skipped = 0;       /* files that will be lost after formatting */
 #define TMP_MAX_BUF_SIZE 15000000
 
 static int TmpMem_Init()
@@ -1700,8 +1701,34 @@ static void TmpMem_UpdateSizeDisplay(int counting)
     int size_mb = size * 10 / 1024 / 1024;
 
     char msg[100];
-    snprintf(msg, sizeof(msg), "Format       (ML size: %s%d.%d MB%s)", counting ? "> " : "", size_mb/10, size_mb%10, counting ? "..." : "");
+    if (tmp_files_skipped)
+        snprintf(msg, sizeof(msg), "Format (ML size: %d.%d MB, %d files will be LOST)", size_mb/10, size_mb%10, tmp_files_skipped);
+    else
+        snprintf(msg, sizeof(msg), "Format       (ML size: %s%d.%d MB%s)", counting ? "> " : "", size_mb/10, size_mb%10, counting ? "..." : "");
     HijackCurrentDialogBox(3, msg);
+}
+
+/* compare a file from the card with a memory buffer */
+static int file_matches_buffer(const char* filename, const void* buf, int size)
+{
+    const int chunk = 32 * 1024;
+    int ok = 0;
+    void* tmp = fio_malloc(chunk);
+    FILE* f = tmp ? FIO_OpenFile(filename, O_RDONLY | O_SYNC) : 0;
+    if (f)
+    {
+        int pos = 0;
+        ok = (int)FIO_GetFileSize_direct(filename) == size;
+        while (ok && pos < size)
+        {
+            int n = MIN(chunk, size - pos);
+            ok = FIO_ReadFile(f, tmp, n) == n && memcmp(tmp, buf + pos, n) == 0;
+            pos += n;
+        }
+        FIO_CloseFile(f);
+    }
+    if (tmp) fio_free(tmp);
+    return ok;
 }
 
 static void TmpMem_AddFile(char* filename)
@@ -1711,15 +1738,21 @@ static void TmpMem_AddFile(char* filename)
 
     int filesize = FIO_GetFileSize_direct(filename);
     if (filesize == -1) return;
-    if (tmp_file_index >= 200) return;
-    if (tmp_buffer_ptr + filesize + 10 >= tmp_buffer + TMP_MAX_BUF_SIZE) return;
     
     /* don't add the same file twice */
     for (int i = 0; i < tmp_file_index; i++)
         if (streq(tmp_files[i].name, filename))
             return;
 
-    read_file(filename, tmp_buffer_ptr, filesize);
+    if (tmp_file_index >= 200 ||
+        strlen(filename) >= sizeof(tmp_files[0].name) ||
+        filesize < 0 || filesize + 10 >= (int)TMP_MAX_BUF_SIZE - (tmp_buffer_ptr - tmp_buffer) ||
+        read_file(filename, tmp_buffer_ptr, filesize) != (size_t)filesize)
+    {
+        tmp_files_skipped++;
+        return;
+    }
+
     snprintf(tmp_files[tmp_file_index].name, 50, "%s", filename);
     tmp_files[tmp_file_index].buf = tmp_buffer_ptr;
     tmp_files[tmp_file_index].size = filesize;
@@ -1810,9 +1843,15 @@ static void CopyMLFilesToRAM_BeforeFormat()
     /* restore Toshiba FlashAir files, if any */
     /* (normally, formatting this card from camera disables wifi operation) */
     /* (not sure which of those are strictly needed) */
-    CopyMLDirectoryToRAM_BeforeFormat("B:/SD_WLAN/", 0, 0);
-    CopyMLDirectoryToRAM_BeforeFormat("B:/GUPIXINF/", 0, 1);
-    TmpMem_AddFile("B:/DCIM/100__TSB/FA000001.JPG");
+    #ifdef CONFIG_DUAL_SLOT
+    /* leave the SD card alone when formatting the other one */
+    if (!FORMATTING_CF_CARD)
+    #endif
+    {
+        CopyMLDirectoryToRAM_BeforeFormat("B:/SD_WLAN/", 0, 0);
+        CopyMLDirectoryToRAM_BeforeFormat("B:/GUPIXINF/", 0, 1);
+        TmpMem_AddFile("B:/DCIM/100__TSB/FA000001.JPG");
+    }
 
     TmpMem_UpdateSizeDisplay(0);
 }
@@ -1828,6 +1867,7 @@ static void CopyMLFilesBack_AfterFormat()
     int i;
     char msg[100];
     int aux = 0;
+    int failed = 0;
     for (i = 0; i < tmp_file_index; i++)
     {
         if(should_run_polling_action(500, &aux))
@@ -1837,8 +1877,10 @@ static void CopyMLFilesBack_AfterFormat()
         }
         save_mem_to_file(tmp_files[i].buf, tmp_files[i].size, tmp_files[i].name);
         int sig = compute_signature(tmp_files[i].buf, tmp_files[i].size/4);
-        if (sig != tmp_files[i].sig)
+        if (sig != tmp_files[i].sig ||
+            !file_matches_buffer(tmp_files[i].name, tmp_files[i].buf, tmp_files[i].size))
         {
+            failed++;
             snprintf(msg, sizeof(msg), "Could not restore %s :(", tmp_files[i].name);
             HijackCurrentDialogBox(FORMAT_STR_LOC, msg);
             msleep(2000);
@@ -1861,8 +1903,19 @@ static void CopyMLFilesBack_AfterFormat()
         }
     }
 
-    HijackCurrentDialogBox(FORMAT_STR_LOC, "Magic Lantern restored :)");
-    msleep(2000);
+    failed += tmp_files_skipped;
+    if (failed)
+    {
+        snprintf(msg, sizeof(msg), "ML restored, but %d files were lost", failed);
+        HijackCurrentDialogBox(FORMAT_STR_LOC, msg);
+        beep_times(3);
+        msleep(5000);
+    }
+    else
+    {
+        HijackCurrentDialogBox(FORMAT_STR_LOC, "Magic Lantern restored :)");
+        msleep(2000);
+    }
 }
 
 static void restart_after_format()
