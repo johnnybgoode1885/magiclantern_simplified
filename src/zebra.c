@@ -945,7 +945,7 @@ int get_under_and_over_exposure(int thr_lo, int thr_hi, int* under, int* over)
         uint32_t * const v_row = (uint32_t*)( vram + BM2LV_R(y) );
         for (int x = os.x0 + 20 ; x < os.x_max - 20; x += 2)
         {
-            uint32_t pixel = v_row[x >> 1];
+            uint32_t pixel = v_row[BM2LV_X(x) >> 1];
             
             int Y, R, G, B;
             COMPUTE_UYVY2YRGB(pixel, Y, R, G, B);
@@ -2304,18 +2304,8 @@ int get_spot_motion(int dxb, int xcb, int ycb, int draw)
 
 	// surface cleaning
 	if ( spm_pre_xcb != -1 && spm_pre_ycb != -1 && draw && (spm_pre_xcb != xcb || spm_pre_ycb != ycb) ) {
-		int p_xcl = BM2LV_X(spm_pre_xcb);
-		int p_ycl = BM2LV_Y(spm_pre_ycb);
-		int ymax = p_ycl + dxl+5;
-		int xmax = p_xcl + dxl+5;
-		int x, y;
-		for( y = p_ycl - (dxl+5) ; y <= ymax ; y++ ) {
-		    const int yskip = y * BMPPITCH;
-		    for( x = p_xcl - (dxl+5) ; x <= xmax ; x++ )
-		    {
-		        bm[x + yskip] = 0;
-		    }
-		}
+		int s = dxb + 5;
+		bmp_fill(0, spm_pre_xcb - s, spm_pre_ycb - s, 2*s + 1, 2*s + 1);
 	}
 
 	spm_pre_xcb = xcb;
@@ -2332,7 +2322,6 @@ int get_spot_motion(int dxb, int xcb, int ycb, int draw)
     for( y = ycl - dxl ; y <= ycl + dxl ; y++ )
     {
         const int yskip = y * width;
-        const int y_skip_pitch = y * BMPPITCH;
         for( x = xcl - dxl ; x <= xcl + dxl ; x++ )
         {
             const int pos = x + yskip;
@@ -2340,7 +2329,7 @@ int get_spot_motion(int dxb, int xcb, int ycb, int draw)
             int p2 = (vr2[pos] >> 8) & 0xFF;
             int dif = ABS(p1 - p2);
             D += dif;
-            if (draw) bm[x + y_skip_pitch] = falsecolor_value_ex(5, dif & 0xFF);
+            if (draw) bmp_putpixel_fast(bm, LV2BM_X(x), LV2BM_Y(y), falsecolor_value_ex(5, dif & 0xFF));
         }
     }
 
