@@ -333,7 +333,7 @@ def check_build(entries):
         'longexp': 'longexp_run', 'silent': 'hdrplus_run',
         'mlv_lite': 'raw4k2c_last_clip mlv_lite_5d4_busy',
         'hfr_clip': 'hfr_clip_run',
-        'rawusb': 'rawusb_assert_count usbplus_lj_v1',
+        'rawusb': 'rawusb_assert_count rawusb_apply rawusb_crc32 usbplus_lj_v1',
         'dot_tune': 'dot_tune_report dot_tune_start dot_tune_cancel dot_tune_halfpress dot_tune_set',
     }.items() for sym in names.split()}
     imports = []
