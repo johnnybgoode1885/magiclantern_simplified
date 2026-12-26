@@ -5,7 +5,9 @@
 #include <stdio.h>
 #include <string.h>
 static unsigned now, limit, allocated, irq_depth, cancel, sending, fail_send;
-static unsigned get_ms_clock(void) { return now; }
+static void poll_races(void);
+/* The USB task may refresh the poll time right after the recorder read the clock. */
+static unsigned get_ms_clock(void) { unsigned t = now; poll_races(); return t; }
 static unsigned cli(void) { assert(!irq_depth); return irq_depth++; }
 static void sei(unsigned prior) { assert(irq_depth == 1 && !prior); irq_depth = 0; }
 static void *fio_malloc(unsigned n)
@@ -40,6 +42,9 @@ static void ml_notify_cbr(const char *event, void *data)
     r->accepted=recorder;
 }
 #include "../mirror.h"
+
+static int race;
+static void poll_races(void) { if (race) { race = 0; now += 2; mirror.last_ms = now; } }
 
 static uint8_t data[1024];
 static int xdmac_copy_sync(int ch, void *dst, void *src, unsigned n)
@@ -100,6 +105,11 @@ int main(void)
     for (int i=0;i<3;i++) {
         assert(mirror_request(NULL,MIRROR_BASE+3,&msg,1) && locked);
         assert(usb_only_publish(1,data,sizeof(data),0));
+        race=1; /* a poll in between must not end the take */
+        assert(usb_only_publish(0,NULL,0,0) && !race);
+        race=1;
+        usb_mirror_poll();
+        assert(mirror.state==MIRROR_LIVE && !race);
         if (i==0) now+=3001;
         if (i==1) usb_mirror_close();
         if (i==2) {

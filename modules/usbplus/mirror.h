@@ -30,10 +30,18 @@ static void usb_mirror_close(void)
     memset(&mirror, 0, sizeof(mirror));
 }
 
+/* Has the host stopped asking? The recorder calls this while the USB task sets
+ * last_ms. Read last_ms first, and compare signed: with the clock read first, a
+ * poll in between made the time -1, which ended takes at random. */
+static int usb_mirror_late(void)
+{
+    unsigned last = mirror.last_ms;
+    return (int32_t)(get_ms_clock() - last) > 3000;
+}
+
 static void usb_mirror_poll(void)
 {
-    if (mirror.state && (mirror.state == MIRROR_CLOSING ||
-        (uint32_t)(get_ms_clock() - mirror.last_ms) > 3000u)) usb_mirror_close();
+    if (mirror.state && (mirror.state == MIRROR_CLOSING || usb_mirror_late())) usb_mirror_close();
 }
 
 static unsigned mirror_hash(const uint8_t *data, unsigned size)
@@ -149,7 +157,7 @@ static int usb_only_publish(unsigned event, const void *block, unsigned bytes, u
         sei(irq);
         return 1;
     }
-    if ((uint32_t)(get_ms_clock() - mirror.last_ms) > 3000u) return 0;
+    if (usb_mirror_late()) return 0;
     if (!event) return !mirror.drain &&
         (mirror.state == MIRROR_ARMED || mirror.state == MIRROR_LIVE);
     if (mirror.state != (event == 1 ? MIRROR_ARMED : MIRROR_LIVE)) return 0;
