@@ -122,6 +122,7 @@ static int play_read(unsigned n)
         play_next=play_base;
         play_chunk++;
         play_offset=review_header;
+        mark=NULL;      /* belongs to the piece that was left */
     }
     for (unsigned blocks=0;blocks<16384 && review_ready();blocks++)
     {
