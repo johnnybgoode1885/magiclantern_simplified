@@ -3200,8 +3200,11 @@ static void mlv_rec_precreate_files(char *base_filename, uint32_t count, mlv_fil
         
         mlv_rec_get_chunk_filename(base_filename, filename, pos, 0);
         handle = FIO_CreateFile(filename);
-        raw_prepare_chunk(handle, &hdr);
-        FIO_CloseFile(handle);
+        if(handle)
+        {
+            raw_prepare_chunk(handle, &hdr);
+            FIO_CloseFile(handle);
+        }
         trace_write(raw_rec_trace_ctx, "mlv_rec_precreate_files: '%s' created", filename);
         
         /* dont create the .mlv on the second card */
@@ -3209,13 +3212,63 @@ static void mlv_rec_precreate_files(char *base_filename, uint32_t count, mlv_fil
         {
             mlv_rec_get_chunk_filename(base_filename, filename, pos, 1);
             handle = FIO_CreateFile(filename);
-            raw_prepare_chunk(handle, &hdr);
-            FIO_CloseFile(handle);
+            if(handle)
+            {
+                raw_prepare_chunk(handle, &hdr);
+                FIO_CloseFile(handle);
+            }
             trace_write(raw_rec_trace_ctx, "mlv_rec_precreate_files: '%s' created", filename);
         }
     }
 }
 
+
+/* Undo a recording start that failed after the EDMAC channels were locked.
+ * opened: how many writer files are open; started: how many writer tasks were created */
+static void mlv_rec_abort_start(uint32_t opened, uint32_t started)
+{
+    /* the writer tasks wait for the end of RAW_PREPARING */
+    raw_recording_state = RAW_FINISHING;
+
+    for(uint32_t writer = 0; writer < started; writer++)
+    {
+        write_job_t *job = NULL;
+        if(!msg_queue_receive(mlv_job_alloc_queue, &job, 100) && job)
+        {
+            job->job_type = JOB_TYPE_WRITE;
+            job->block_len = 0;
+            msg_queue_post(mlv_writer_queues[writer], (uint32_t) job);
+        }
+    }
+    for(int32_t i = 0; i < 50 && mlv_rec_threads; i++)
+    {
+        msleep(100);
+    }
+
+    /* a running writer closes its own file */
+    if(!started)
+    {
+        for(uint32_t writer = 0; writer < opened; writer++)
+        {
+            FIO_CloseFile(mlv_handles[writer]);
+            mlv_handles[writer] = NULL;
+        }
+    }
+
+    flush_queue(mlv_writer_queues[0]);
+    flush_queue(mlv_writer_queues[1]);
+    flush_queue(mlv_block_queue);
+    flush_queue(mlv_mgr_queue);
+    flush_queue(mlv_mgr_queue_close);
+
+    if(mlv_movie_filename)
+    {
+        mlv_rec_precreate_cleanup(mlv_movie_filename, MAX_PRECREATE_FILES);
+    }
+
+    edmac_memcpy_res_unlock();
+    set_recording_custom(CUSTOM_RECORDING_NOT_RECORDING);
+}
 
 static void mlv_rec_wait_frames(uint32_t frames)
 {
@@ -3391,7 +3444,13 @@ static void raw_video_rec_task()
 
         /* create output file name */
         mlv_movie_filename = get_next_raw_movie_file_name();
-
+        if(!mlv_movie_filename)
+        {
+            NotifyBox(5000, "No free file name");
+            beep_times(2);
+            mlv_rec_abort_start(0, 0);
+            goto cleanup;
+        }
         
         if(card_spanning)
         {
@@ -3406,6 +3465,10 @@ static void raw_video_rec_task()
         mlv_rec_precreate_files(mlv_movie_filename, MAX_PRECREATE_FILES, mlv_file_hdr);
         
         /* open files for writers */
+        for(uint32_t writer = 0; writer < MAX_WRITER_THREADS; writer++)
+        {
+            mlv_handles[writer] = NULL;
+        }
         for(uint32_t writer = 0; writer < mlv_writer_threads; writer++)
         {
             written[writer] = 0;
@@ -3425,7 +3488,8 @@ static void raw_video_rec_task()
                 trace_write(raw_rec_trace_ctx, "FIO_CreateFile(#%d): FAILED", writer);
                 NotifyBox(5000, "Failed to create file. Card full?");
                 beep_times(2);
-                return;
+                mlv_rec_abort_start(writer, 0);
+                goto cleanup;
             }
             
             mlv_file_hdr.fileCount++;
@@ -3449,7 +3513,8 @@ static void raw_video_rec_task()
                 NotifyBox(5000, "Threads failed to start");
                 trace_write(raw_rec_trace_ctx, "Threads failed to start");
                 beep_times(2);
-                return;
+                mlv_rec_abort_start(mlv_writer_threads, mlv_writer_threads);
+                goto cleanup;
             }
             msleep(100);
         }
