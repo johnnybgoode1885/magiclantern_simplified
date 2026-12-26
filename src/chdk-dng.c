@@ -705,7 +705,7 @@ static int dng_thumbnail_pixel(struct raw_info *info, int x, int y)
     {
         #ifdef CONFIG_MAGICLANTERN
         /* the image may be in another buffer than the one from LiveView */
-        return raw_get_pixel_ex(info->buffer, x, y);
+        return raw_get_pixel_ex((char *)info->buffer + y * info->pitch, x, 0);
         #else
         return get_raw_pixel(x, y);
         #endif
