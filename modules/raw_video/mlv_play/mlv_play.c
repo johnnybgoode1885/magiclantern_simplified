@@ -1465,6 +1465,27 @@ static void mlv_play_close_chunks(FILE **chunk_files, uint32_t chunk_count)
     free(chunk_files);
 }
 
+/* Used for both file types: the buffers stay in the queue when the next clip is of the other type. */
+static int mlv_play_alloc_frame(frame_buf_t *buffer, uint32_t size)
+{
+    /* the first few queued don't have anything allocated, so don't free */
+    if(buffer->frameBuffer)
+    {
+        fio_free(buffer->frameBuffer);
+    }
+    
+    buffer->frameSize = size;
+    buffer->frameBuffer = fio_malloc(size * 16 / 14 + 0x1000);
+    buffer->frameBufferAligned = buffer->frameBuffer
+        ? (void *) (((uint32_t)buffer->frameBuffer + 0x1000) & ~0xFFF) : NULL;
+    if(!buffer->frameBuffer)
+    {
+        /* try again next time */
+        buffer->frameSize = 0;
+    }
+    return buffer->frameBuffer != NULL;
+}
+
 /* just don't run it on overexposed footage :) */
 static void check_dup_frame(frame_buf_t *buffer)
 {
@@ -1997,15 +2018,7 @@ static void mlv_play_mlv(char *filename, FILE **chunk_files, uint32_t chunk_coun
             /* check if the queued buffer has the correct size */
             if(buffer->frameSize != frame_size)
             {
-                /* the first few queued don't have anything allocated, so don't free */
-                if(buffer->frameBuffer)
-                {
-                    fio_free(buffer->frameBuffer);
-                }
-                
-                buffer->frameSize = frame_size;
-                buffer->frameBuffer = fio_malloc(buffer->frameSize * 16 / 14 + 0x1000);
-                buffer->frameBufferAligned = (void *) (((uint32_t)buffer->frameBuffer + 0x1000) & ~0xFFF);
+                mlv_play_alloc_frame(buffer, frame_size);
             }
 
             if(!buffer->frameBuffer)
@@ -2310,14 +2323,7 @@ static void mlv_play_raw(char *filename, FILE **chunk_files, uint32_t chunk_coun
         /* check if the queued buffer has the correct size */
         if((int32_t)buffer->frameSize != frame_size)
         {
-            /* the first few queued dont have anything allocated, so dont free */
-            if(buffer->frameBuffer)
-            {
-                free(buffer->frameBuffer);
-            }
-            
-            buffer->frameSize = frame_size;
-            buffer->frameBuffer = fio_malloc(buffer->frameSize);
+            mlv_play_alloc_frame(buffer, frame_size);
         }
 
         if(!buffer->frameBuffer)
@@ -2328,7 +2334,7 @@ static void mlv_play_raw(char *filename, FILE **chunk_files, uint32_t chunk_coun
             break;
         }
         
-        int32_t r = FIO_ReadFile(chunk_files[chunk_num], buffer->frameBuffer, frame_size);
+        int32_t r = FIO_ReadFile(chunk_files[chunk_num], buffer->frameBufferAligned, frame_size);
         
         /* reading failed */
         if(r < 0)
@@ -2351,7 +2357,7 @@ static void mlv_play_raw(char *filename, FILE **chunk_files, uint32_t chunk_coun
             /* read remaining block from next chunk */
             chunk_num++;
             int remain = frame_size - r;
-            r = FIO_ReadFile(chunk_files[chunk_num], (void*)((uint32_t)buffer->frameBuffer + r), remain);
+            r = FIO_ReadFile(chunk_files[chunk_num], (void*)((uint32_t)buffer->frameBufferAligned + r), remain);
             
             /* it doesnt have enough data. thats enough errors... */
             if(r != remain)
