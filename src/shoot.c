@@ -2125,8 +2125,17 @@ static void kelvin_auto_run()
     if (EXT_MONITOR_RCA) { NotifyBox(2000, "Not working on SD monitors."); return; }
     
     gui_stop_menu();
+    int R,G,B;
+    int mode0 = lens_info.wb_mode;
     int kelvin0 = lens_info.kelvin;
     wb_no_preview = 0;
+    /* check the preview before switching the camera to Kelvin */
+    if (!wb_sample(&R,&G,&B) && wb_no_preview)
+    {
+        wbs_gm_auto_flag = 0;
+        NotifyBox(2000, "No preview image.");
+        return;
+    }
     int c0 = crit_kelvin(-1); // test current kelvin
     int i;
     if (c0 > 0) i = bin_search(lens_info.kelvin/KELVIN_STEP, KELVIN_MAX/KELVIN_STEP + 1, crit_kelvin);
@@ -2134,6 +2143,12 @@ static void kelvin_auto_run()
     if (wb_no_preview)
     {
         lens_set_kelvin(kelvin0);
+        if (mode0 != WB_KELVIN)
+        {
+            prop_request_change(PROP_WB_MODE_LV, &mode0, 4);
+            prop_request_change(PROP_WB_MODE_PH, &mode0, 4);
+        }
+        wbs_gm_auto_flag = 0;
         NotifyBox(2000, "No preview image.");
         return;
     }
