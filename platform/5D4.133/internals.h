@@ -5,6 +5,9 @@
 // Has SD and CF slots
 #define CONFIG_DUAL_SLOT
 
+// Full-frame sensor (depth of field, crop factor)
+#define CONFIG_FULLFRAME
+
 // This camera has a DIGIC VI chip
 #define CONFIG_DIGIC_VI
 
