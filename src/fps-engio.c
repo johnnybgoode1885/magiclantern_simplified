@@ -1353,7 +1353,9 @@ static int fps_try_to_get_exact_freq(int fps_x1000)
         }
         if (min_err == 0) break;
     }
-    return best_t;
+
+    /* the requested FPS may be out of reach; the caller will clamp the timers */
+    return best_t ? best_t : fps_timer_a_orig;
 }
 
 static int fps_try_to_get_180_360_shutter(int fps_x1000)
@@ -1893,7 +1895,9 @@ static void fps_task()
 
         if (fps_sync_shutter && !is_movie_mode())
         {
-            f = MIN(1000000 / raw2shutter_ms(lens_info.raw_shutter), default_fps);
+            /* fast shutter speeds are rounded to 0 ms */
+            int shutter_ms = raw2shutter_ms(lens_info.raw_shutter);
+            f = shutter_ms > 0 ? MIN(1000000 / shutter_ms, default_fps) : default_fps;
         }
 
         if (lv_dispsize == 10 && get_halfshutter_pressed())
