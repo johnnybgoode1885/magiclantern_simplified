@@ -135,6 +135,8 @@ static exposure get_exposure(int bv, int simul) {
     //av
     expo.sv  = MIN(iso_min - (MIN(bv - (iso_off + same_tv_offset), 0) * iso_step) / 10, iso_max);
     expo.sv /= 10; expo.sv *= 10; //round iso
+    if(expo.sv < iso_min) expo.sv += 10; //but not below the minimum
+    if(expo.sv > iso_max) expo.sv = iso_min;
     
     //ec
     expo.ec = COERCE(ec - (MIN(bv - (ec_off + same_tv_offset), 0) * ec_step) / 10, ec_min, ec_max);
