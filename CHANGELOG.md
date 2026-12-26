@@ -2,6 +2,138 @@
 
 ## Unreleased 5D4 1.3.3 work
 
+### 2026-12-26
+
+The complete package with these changes has not been tested on a camera.
+Most fixes were checked on the PC only. The main USB control functions
+passed on a 5D4 in earlier builds: Canon settings, the ML menu list, signed
+module installs, the restart and the stack overflow fix.
+
+#### New on the 5D4
+
+- Add experimental stereo sound for 1080p lossless RAW. Left and right and
+  the sync with the picture still need a camera check.
+- Move two-card RAW into the RAW recorder, under Movie > Two-card RAW. It
+  records silent 2304x1296 RAW14 at 25p to both cards. Experimental and off
+  by default.
+- Save scene, shot and take numbers, a Good take flag and up to 64 markers
+  in each lossless RAW clip.
+- Record 1080p lossless RAW straight to a PC over USB, without a card file.
+  Experimental. If a take fails, the PC names the reason.
+- Add HDR+ / Night Sight to the Shoot menu. It merges bursts of full-size
+  RAW photos into a DNG and keeps the CR2 files. Shoot Night Sight takes the
+  photos itself with the mechanical shutter. Experimental.
+- Add longexp, shown as Creative modes. It makes one DNG from a 1080p
+  lossless RAW clip: smooth motion, light trails, graduated ND, time sweep,
+  slit-scan, clean plate, lightning, double exposure or focus stack.
+  Experimental.
+- Add Angle lock to the Shutter planner. It keeps the shutter angle, to the
+  nearest third stop, when the movie frame rate changes. Experimental.
+- Add Cine EI, which shows the 1080p25 preview at another exposure index
+  beside the normal one. Exposure and recordings do not change.
+
+#### USB control and desktop tools
+
+- Add a desktop control panel for settings, recording and preview. Its
+  settings and USB recording code ran on a 5D4 in earlier builds. The window
+  itself has been tested with simulated cameras only.
+- Set more Canon settings over USB: photo quality, recording card, photo or
+  movie mode, high frame rate, Movie Servo AF, exposure compensation, drive,
+  AF mode, metering, picture style, movie audio, exposure simulation and the
+  clock.
+- List the whole ML menu over USB and change its plain values. Start
+  creative pictures and HDR+ merges there too.
+- Move the focus motor in single steps over USB. The camera does not confirm
+  the steps, so check the reported distance. ML's own focus features still
+  cannot move the lens.
+- Set AF microadjustment and run Dot-Tune over USB. Not tested on a camera.
+- Install signed ML packages through rawusb, restart an idle camera from the
+  PC, and list saved crash logs.
+- Create files of up to 64 MiB over USB. Changing an existing file is still
+  limited to 1 MiB.
+- Fix a stack overflow in Canon's USB task when an update record was on the
+  card.
+- Keep the old file until the new one has been checked, and restore the
+  white balance mode when a change is undone.
+- Handle files over 4 GB correctly in USB Files. Renaming one could lose
+  most of it.
+- Download every piece of a long take, finish downloads on FAT32 and exFAT
+  drives, and keep incomplete files as `.part`.
+
+#### Recording and playback fixes
+
+- Never reuse a file name or write into pieces of an older take, in the RAW
+  recorder and in mlv_rec.
+- Keep correct frame times in 5D4 RAW takes longer than 35 minutes, and fill
+  lost sound with silence so that later sound stays in sync.
+- Record the next RAW take when REC is pressed while the last one is still
+  being saved.
+- Fix two-card RAW stopping early with full buffers, and a failed start
+  damaging the previous clip.
+- Fix mlv_rec hanging after a failed start or when stopping with sound.
+- MLV player: delete only pieces of the selected clip, show old .RAW clips
+  correctly and handle low memory.
+- Start and stop movies from Lua on the 5D4.
+- FPS override: bring sound back after recording and keep working when Live
+  View closes.
+
+#### Photo and exposure fixes
+
+- Intervalometer: apply settings to the photo they belong to, keep third and
+  half ISO steps, and load sequences over 4 KB and negative focus values.
+- Auto ETTR: measure all channels, so bright green or blue no longer clips.
+- Auto Exposure: respect the minimum ISO and match the shutter to the real
+  aperture.
+- Gradual Exposure: take the planned number of frames and always remove its
+  brightness correction.
+- Write the camera's white balance into DNG files made in the camera, and
+  report failed writes. Correct the colors for the 550D and 50D.
+- Write complete XMP files from Post Deflicker, and count a photo as done
+  only when its file was saved.
+- Correct the spotmeter, histogram, waveform, HistoBar and focus peaking.
+- Use the full-frame value for depth of field on the 5D4.
+- Focus stacking: stop with MENU during autofocus and restore the drive
+  mode. Lens steps are no longer dropped without a message.
+- Restore the old white balance when Auto Kelvin or automatic white balance
+  is interrupted.
+- Film looks: remove the old look when a LUT fails to load, show Original
+  without any film effect, and leave files unchanged with LCD only.
+- Dual ISO on the 5D2 uses the chosen second ISO again.
+
+#### Cards, settings and memory
+
+- File Manager: ask before replacing files, and keep the original unless the
+  copy is complete.
+- Keep the saved settings when the file cannot be read at startup or a write
+  fails. Restore defaults no longer turns off the modules, and Undo is
+  complete.
+- Check the ML files on the card after a Canon format. Do not format when an
+  ML folder cannot be read.
+- Fix photo buffers that stayed blocked until a restart, a locked shutter
+  after an interrupted request, and memory lost with each screenshot.
+- Show Preferred card only on the 5D3, where it works.
+
+#### Clip and photo tools
+
+- mlv_dump: refuse to write over an input file, decompress before changing
+  the bit depth, keep the last row of odd heights and average over all
+  pieces of a clip.
+- cr2hdr: keep the original when embedding it fails, and use the white
+  balance of each photo.
+- Clip recovery and repack accept 4K frames with filler bytes and a last
+  piece with only sound. Repack refuses interrupted recordings.
+- raw-stack: do not write over recordings, and reject outliers in takes of
+  more than 4096 frames. These changes have not been compiled.
+- EOSMovieFixer: do not save after a failed repair.
+
+#### Other cameras and builds
+
+- Compile the 7D again. Not tested on a camera.
+- Build the 5D4 RAW recorder only for the 5D4. In the general RAW module it
+  kept all modules from loading on other cameras.
+- Leave modules that cannot load out of the 7D2, 1100D, R5, SX70 and XF605
+  packages.
+
 ### 2026-12-23 to 2026-12-24
 
 #### Menu and controls
