@@ -178,6 +178,7 @@ int mcp_svc_power(const char *name, const jobject *args, mcp_out *r, mcp_err *er
             mcp_video_stop_unknown = 0;
             mcp_lease_finalize_only = 0;
             mcp_release_owned();
+            mcp_stage_gc();
             mcp_apply_deferred_expired_lock();
         } else if (plat_is_recording() || mcp_capture_busy) {
             mcp_err_set(err, "NOT_AVAILABLE_IN_STATE", "active capture/recording; pass stop_and_finalize or finish work", 0, "not_applied");

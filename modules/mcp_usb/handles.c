@@ -89,8 +89,7 @@ int mcp_handle_ensure_blob(mcp_handle *h, uint32_t need)
     return 0;
 }
 
-int mcp_stage_defer;
-/* One per handle; the PTP task releases at most every open handle before the worker sweeps. */
+/* One per handle; the PTP task drops at most every open handle before the worker sweeps. */
 #define MCP_STAGE_PENDING MCP_HANDLES
 static char mcp_stage_pending[MCP_STAGE_PENDING][160];
 static int mcp_stage_pending_n;
@@ -106,24 +105,14 @@ void mcp_stage_gc(void)
     mcp_stage_pending_n = 0;
 }
 
-void mcp_handle_release(mcp_handle *h)
+/* Never touches the card, so the PTP task may call it: the worker deletes the
+ * staging file. If the queue is full, the file stays. */
+void mcp_handle_drop(mcp_handle *h)
 {
     if (!h) return;
-    if (h->stage_path[0] && (mcp_stage_defer || plat_fs_exists(h->stage_path))) {
-        if (mcp_stage_defer) {
-            /* Never FIO on the PTP task. If the queue is full, leave the file for a later worker sweep. */
-            if (mcp_stage_pending_n < MCP_STAGE_PENDING) {
-                int n = 0;
-                while (h->stage_path[n] && n + 1 < (int)sizeof(mcp_stage_pending[0])) {
-                    mcp_stage_pending[mcp_stage_pending_n][n] = h->stage_path[n];
-                    n++;
-                }
-                mcp_stage_pending[mcp_stage_pending_n][n] = 0;
-                mcp_stage_pending_n++;
-            }
-        } else {
-            plat_fs_remove(h->stage_path);
-        }
+    if (h->stage_path[0] && mcp_stage_pending_n < MCP_STAGE_PENDING) {
+        memcpy(mcp_stage_pending[mcp_stage_pending_n], h->stage_path, sizeof(h->stage_path));
+        mcp_stage_pending_n++;
     }
     if (h->blob) {
         plat_free(h->blob);
@@ -131,4 +120,13 @@ void mcp_handle_release(mcp_handle *h)
         h->blob_cap = 0;
     }
     memset(h, 0, sizeof(*h));
+}
+
+/* Worker only. */
+void mcp_handle_release(mcp_handle *h)
+{
+    if (!h) return;
+    if (h->stage_path[0] && plat_fs_exists(h->stage_path)) plat_fs_remove(h->stage_path);
+    h->stage_path[0] = 0;
+    mcp_handle_drop(h);
 }

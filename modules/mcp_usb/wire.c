@@ -377,9 +377,9 @@ void mcp_init(void)
 void mcp_reset(void)
 {
     int i;
-    mcp_stage_defer = 0;
     mcp_bulk_reset();
     mcp_release_owned();
+    mcp_apply_powersave_permit();
     mcp_stage_gc();
     memset(mcp_rams, 0, sizeof(mcp_rams));
     memset(mcp_handles, 0, sizeof(mcp_handles));
@@ -414,7 +414,6 @@ void mcp_shutdown(void)
     mcp_slots_free();
     mcp_clear_grant_key();
     int i;
-    mcp_stage_defer = 0;
     mcp_release_owned();
     mcp_apply_powersave_permit();
     mcp_stage_gc();
@@ -491,6 +490,7 @@ void mcp_worker_housekeeping(void)
     /* Large frame copies live in Canon's shoot memory; playback edits need it empty. */
     if (plat_playback_active()) mcp_liveview_drop_frames();
     mcp_stage_gc();
+    if (mcp_update_stale) mcp_update_load();
     mcp_bulk_trim(0);
     if (mcp_watch_active && mcp_watch_until_ms && plat_now_ms() > mcp_watch_until_ms) {
         mcp_watch_active = 0;
@@ -594,10 +594,8 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
         }
         plat_identity(unused, sizeof(unused), serial, sizeof(serial), fw, sizeof(fw),
                       unused, sizeof(unused), build, sizeof(build), unused, sizeof(unused));
-        mcp_stage_defer = 1;
         mcp_bulk_reset();
         mcp_release_owned();
-        mcp_stage_defer = 0;
         /* Keep finalize-only when a recording/pending/unknown clip survives release. */
         mcp_lease_finalize_only = mcp_video_needs_finalize();
         mcp_host_profile = -1;
@@ -610,7 +608,8 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
         nonce_reset();
         mcp_update_used = 0;
         mcp_update_bytes = 0;
-        mcp_update_load();
+        /* This task has 4 KB of stack: the worker reads the journal before it takes a request. */
+        mcp_update_stale = 1;
         mcp_watch_active = 0;
         mcp_stream_active = 0;
         mcp_last_req = 0;
@@ -992,10 +991,8 @@ int mcp_wire_ex(uint32_t sub, uint32_t p2, uint32_t p3, uint32_t p4, uint32_t p5
     if (sub == MCP_SUB_GOODBYE) {
         int needs_finalize;
         mcp_grant_reset();
-        mcp_stage_defer = 1;
         mcp_bulk_reset();
         mcp_release_owned();
-        mcp_stage_defer = 0;
         needs_finalize = mcp_video_needs_finalize();
         nonce_reset();
         slots_clear();

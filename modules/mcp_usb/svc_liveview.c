@@ -14,7 +14,7 @@ static void release_preview(uint32_t id)
     mcp_handle *h;
     if (!id) return;
     h = mcp_handle_find_id(id);
-    if (h && (h->kind == 4 || h->kind == 5)) mcp_handle_release(h);
+    if (h && (h->kind == 4 || h->kind == 5)) mcp_handle_drop(h);
 }
 
 /* Prefer a full-frame heap blob when geometry exceeds MCP_STAGE_MAX. */
