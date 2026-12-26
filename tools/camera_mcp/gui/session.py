@@ -173,6 +173,8 @@ class CameraSession:
         """Pull one LV frame and return raw bytes plus metadata."""
         if not self.stream_id:
             opened = self.call_tool("liveview_stream_open", {"max_fps": 2})
+            if not opened["ok"] and "rate limited" in str(opened["error"]):
+                return b"", {}
             if not opened["ok"]:
                 # Camera and fake accept only yuv (or omitted).
                 fr = self.call_tool("liveview_frame", {})
@@ -189,6 +191,8 @@ class CameraSession:
             {"stream_id": self.stream_id, "timeout_ms": 500},
         )
         if not nxt["ok"]:
+            if "rate limited" in str(nxt["error"]):
+                return b"", {}      # this frame only, the stream is still open
             self.stream_id = None
             raise RuntimeError(str(nxt["error"]))
         meta = nxt["result"] or {}

@@ -37,7 +37,7 @@ class MainWindow(QMainWindow, Panels):
         self.live = False
         self.rate = 0
         self.prefs = QSettings("MagicLantern", "5D4 Console")
-        self.setup = self.programs = self.movie_format = None
+        self.setup = self.programs = self.movie_format = self.cap = None
         self.setWindowTitle("5D IV   /   Camera console")
         self.resize(1280, 810)
         self.setStyleSheet(STYLE)
@@ -221,15 +221,20 @@ class MainWindow(QMainWindow, Panels):
             if not hasattr(w, "tip"):
                 w.tip = w.toolTip()
             ok = access.allowed(mode, tool)
+            capped = ok and self.cap is not None and self.cap < access.LEVEL[tool]
             program = w is self.fields.get("program") and self.programs == []
-            w.setEnabled(ok and not program)
+            w.setEnabled(ok and not program and not capped)
             w.setToolTip(f"{w.tip}\nNeeds {access.needed(tool)} access, chosen at the top" if not ok else
+                         w.tip + "\n" + access.raise_cap(access.LEVEL[tool]) if capped else
                          "This camera sets the program with its mode dial. Turn the dial, then press Refresh." if program
                          else w.tip)
         if self.picker:
-            self.picker.locked = not access.allowed(mode, "canon_settings_set")
+            self.picker.locked = not access.allowed(mode, "canon_settings_set") or self.cap == 0
             self.picker.redraw()
         if self.memory:
+            low = self.cap is not None and self.cap < access.LEVEL["ram_read"]
+            self.memory.limit.setText(access.raise_cap(access.LEVEL["ram_read"]) if low else "")
+            self.memory.limit.setVisible(low)
             self.tabs.setTabVisible(self.tabs.count() - 1, access.allowed(mode, "ram_read"))
 
     def change_access(self):
@@ -320,8 +325,14 @@ class MainWindow(QMainWindow, Panels):
         def done(result):
             rows, self.programs = result
             self.menus.show(rows)
+            self.read_cap(next((r.get("text") for r in rows if (r["menu"], r["entry"]) == access.CAP), None))
             self.menu_changed()
         self.submit("Read ML menus", work, done)
+
+    def read_cap(self, text):
+        self.cap = access.CAPS.index(text) if text in access.CAPS else None
+        if self.cap is not None and self.cap < access.ORDER.index(self.mode()):
+            self.log(access.raise_cap(access.ORDER.index(self.mode())), True)
 
     def paced(self, name, **args):
         return self.session.paced(name, **args)
@@ -396,7 +407,7 @@ class MainWindow(QMainWindow, Panels):
 
     def disconnected(self, result):
         self.setup = None
-        self.session = self.remote = self.lens = self.cards = self.programs = self.health_seen = None
+        self.session = self.remote = self.lens = self.cards = self.programs = self.health_seen = self.cap = None
         if self.menus:
             self.menus.show([])
         self.health.clear()
@@ -425,6 +436,9 @@ class MainWindow(QMainWindow, Panels):
                     continue
                 if hasattr(w, "findData"):
                     i = w.findData(int(v) if str(v).lstrip("-").isdigit() else v)
+                    if i < 0 and key == "shutter" and str(v).isdigit():
+                        # Movie mode reports in-between codes, such as 100 for 1/50.
+                        i = next((n for n in range(w.count()) if abs(w.itemData(n) - int(v)) <= 1), -1)
                     w.setCurrentIndex(i)
                     v = w.currentText() if i >= 0 else f"code {v}"
                 else:
@@ -524,7 +538,20 @@ class MainWindow(QMainWindow, Panels):
 
     def refresh_camera(self):
         s = self.session
-        self.submit("Read camera", s.refresh_state if isinstance(s, RawUsbSession) else s.inspect, self.telemetry)
+        if isinstance(s, RawUsbSession):
+            self.submit("Read camera", s.refresh_state, self.telemetry)
+            return
+        def work():
+            state = s.inspect()
+            menu, entry = access.CAP
+            try:
+                return state, s.paced("ml_menu_get", menu=menu, entry=entry).get("text")
+            except RuntimeError:
+                return state, None
+        def done(result):
+            self.telemetry(result[0])
+            self.read_cap(result[1])
+        self.submit("Read camera", work, done)
 
     def call(self, name, **args):
         s = self.session

@@ -17,6 +17,15 @@ LEVEL = {t["name"]: t["profile"] for t in json.loads(
 LEVEL["ml_settings_save"] = 2
 
 
+# The camera has its own limit, which only its own menu can change.
+CAP = ("MCP", "MCP USB writes")
+CAPS = ["OFF", "WRITE", "DELETE", "MAINT", "RAM"]
+
+
+def raise_cap(level):
+    return f"The camera’s own limit is lower. On the camera open the ML menu, MCP, and set MCP USB writes to {CAPS[level]}. Then press Refresh."
+
+
 def allowed(mode, tool):
     return ORDER.index(mode) >= LEVEL[tool]
 

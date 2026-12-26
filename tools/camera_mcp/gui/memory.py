@@ -58,6 +58,9 @@ def write_block(session, call, block, offset, data):
 class Memory:
     def __init__(self, window, page):
         self.window = window
+        self.limit = label("", "", True)
+        self.limit.setStyleSheet("color:#ffb454")
+        page.line(self.limit)
         page.heading("Camera RAM")
         self.address = QLineEdit("0x00004000")
         self.address.setToolTip("First address in hexadecimal, 0x4000 to 0x3FFFFFFF")

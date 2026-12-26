@@ -236,6 +236,16 @@ class TestConsole(unittest.TestCase):
             self.assertEqual(w.session.profile, mode)
         self.assertIs(w.session, session)       # no reconnect
         self.assertNotIn("Control access", w.fields["movie_servo_af"].tip)
+        w.profile.setCurrentIndex(w.profile.findData("debug-ram"))
+        w.read_cap("MAINT")
+        w.configure()
+        read = next(b for b in w.findChildren(QPushButton) if b.text() == "Read block")
+        self.assertFalse(read.isEnabled())
+        self.assertIn("set MCP USB writes to RAM", read.toolTip())
+        self.assertIn("set MCP USB writes to RAM", w.memory.limit.text())
+        w.read_cap("RAM")
+        w.configure()
+        self.assertTrue(read.isEnabled())
 
     def test_memory(self):
         w = self.window("debug-ram")
@@ -364,6 +374,11 @@ class TestConsole(unittest.TestCase):
         w = self.window()
         field = w.fields["aperture"]
         self.assertEqual((field.itemText(0), field.itemText(field.count() - 1)), ("ƒ/2.0", "ƒ/22"))
+        w.session = None
+        state = {"mode": "photo", "liveview": "off", "settings": {"shutter": "125"}}
+        w.telemetry(dict(state, lens=(200, 2200)))
+        w.telemetry(dict(state, settings={"shutter": "124"}, lens=(200, 2200)))
+        self.assertEqual(w.fields["shutter"].currentText(), "1/125")
         w.fit_lens(None)
         self.assertEqual(field.itemText(0), "ƒ/1.0")
 
