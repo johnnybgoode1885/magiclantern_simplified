@@ -4955,8 +4955,22 @@ static void make_overlay()
     }
     if (ok)
     {
-        FIO_RemoveFile("ML/DATA/overlay.dat");
-        ok = FIO_RenameFile("ML/DATA/overlay.tmp", "ML/DATA/overlay.dat") == 0;
+        int have_old = is_file("ML/DATA/overlay.dat");
+        FIO_RemoveFile("ML/DATA/overlay.bak");
+        ok = !have_old || FIO_RenameFile("ML/DATA/overlay.dat", "ML/DATA/overlay.bak") == 0;
+        if (ok)
+        {
+            ok = FIO_RenameFile("ML/DATA/overlay.tmp", "ML/DATA/overlay.dat") == 0;
+            if (ok)
+            {
+                FIO_RemoveFile("ML/DATA/overlay.bak");
+            }
+            else if (have_old)
+            {
+                FIO_RemoveFile("ML/DATA/overlay.dat");
+                FIO_RenameFile("ML/DATA/overlay.bak", "ML/DATA/overlay.dat");
+            }
+        }
     }
     if (ok)
     {
