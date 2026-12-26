@@ -3828,9 +3828,9 @@ void raw_video_rec_task(uint32_t card_index)
 
             free_slot(slot_index);
         }
-        
-        /* remove these frames from the queue */
-        writing_queue_head = after_last_grouped;
+
+        /* These frames were already removed from the queue, before writing.
+         * Don't do it again: the other card may have taken more frames since. */
 
         /* error handling */
         if (0)
