@@ -1051,17 +1051,17 @@ int plat_setting_set(const char *key, const char *value)
         uint32_t raw;
         if (mode < 0) return -1;
         raw = (uint32_t)mode;
-        if (!prop_request_change_wait(PROP_WB_MODE_LV, &raw, 4, 500)) return -1;
-        /* Live View already has the new mode */
+        /* sent, but not confirmed in time: it may still be applied */
+        if (!prop_request_change_wait(PROP_WB_MODE_LV, &raw, 4, 500)) return MCP_SETTING_UNKNOWN;
         if (!prop_request_change_wait(PROP_WB_MODE_PH, &raw, 4, 500)) return MCP_SETTING_UNKNOWN;
         return lens_info.wb_mode == (unsigned)mode ? 0 : MCP_SETTING_UNKNOWN;
     }
     if (strcmp(key, "wb_shift_gm") == 0 || strcmp(key, "wb_shift_ba") == 0) {
         unsigned prop = strcmp(key, "wb_shift_gm") == 0 ? PROP_WBS_GM : PROP_WBS_BA;
         if (v < -9 || v > 9) return -1;
-        if (!prop_request_change_wait(prop, &v, 4, 500)) return -1;
-        if (prop == PROP_WBS_GM) return lens_info.wbs_gm == (int8_t)v ? 0 : -1;
-        return lens_info.wbs_ba == (int8_t)v ? 0 : -1;
+        if (!prop_request_change_wait(prop, &v, 4, 500)) return MCP_SETTING_UNKNOWN;
+        if (prop == PROP_WBS_GM) return lens_info.wbs_gm == (int8_t)v ? 0 : MCP_SETTING_UNKNOWN;
+        return lens_info.wbs_ba == (int8_t)v ? 0 : MCP_SETTING_UNKNOWN;
     }
     return -1;
 }
