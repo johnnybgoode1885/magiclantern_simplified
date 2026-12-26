@@ -147,7 +147,13 @@ static int read_line(char *buf, size_t size)
     {
         int rc = get_char_from_config_file(buf+len);
         if( rc <= 0 )
-            return -1;
+        {
+            /* the last line may have no line break */
+            if( len == 0 )
+                return -1;
+            buf[len] = '\0';
+            return len;
+        }
 
         if( buf[len] == '\r' )
             continue;
