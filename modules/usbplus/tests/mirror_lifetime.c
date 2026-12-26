@@ -120,7 +120,9 @@ int main(void)
         }
         usb_mirror_poll();
         assert(locked && allocated && !usb_only_publish(0,NULL,0,0));
-        assert(usb_only_publish(5,NULL,0,0));
+        mirror.state = i == 2 ? MIRROR_LIVE : mirror.state;
+        assert(usb_only_publish(5,NULL,1u<<10,0));
+        if (i==2) { assert(mirror.state==MIRROR_FAILED && mirror.fault==(4|1u<<18)); usb_mirror_close(); }
         usb_mirror_poll();
         assert(!locked && !allocated && !usb_mirror_active());
     }

@@ -24,6 +24,17 @@ USB_ONLY, DRAIN, USB_ABI = STOP + 3, STOP + 4, 0x554C4A01
 CAP = 6 << 20
 SIZES = {(OP, NEXT): range(16, CAP + 2)}
 FAULTS = {1: "host fell behind", 2: "invalid block size", 3: "DMA failed", 4: "recorder error"}
+# Bits above the fault number, set by the camera's recorder (usb_reason in fhd_lj.h).
+REASONS = ("Canon recording started", "Canon needed the memory", "DMA fault", "unexpected JPEG table",
+           "a block was not accepted", "a write failed", "recorder flagged the clip", "gap in the frame times",
+           "a frame was not compressed", "frame buffer full", "a frame was not captured", "sound lost",
+           "sound error", "sound shorter than the video", "captured and sent frames differ", "nothing recorded")
+
+
+def fault_text(code):
+    text = FAULTS.get(code & 255, "unknown mirror failure")
+    why = [name for i, name in enumerate(REASONS) if code >> (8 + i) & 1]
+    return text + (": " + ", ".join(why) if why else "")
 
 
 def fingerprint(data):
@@ -58,7 +69,7 @@ def blocks(ptp, stop, wait, poll=None, usb_only=False):
             if page != NEXT or seq != count or state not in (1, 2, 3, 4):
                 raise RuntimeError("bad mirror status or discontinuous block sequence")
             if state == 4:
-                raise RuntimeError(FAULTS.get(check, "unknown mirror failure"))
+                raise RuntimeError(fault_text(check))
             if not size:
                 if data or check:
                     raise RuntimeError("invalid empty mirror response")

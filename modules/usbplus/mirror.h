@@ -150,7 +150,8 @@ static int usb_only_publish(unsigned event, const void *block, unsigned bytes, u
         unsigned irq = cli();
         if (mirror.state == MIRROR_ARMED || mirror.state == MIRROR_LIVE)
         {
-            mirror.fault = event == 4 && mirror.state == MIRROR_LIVE ? 0 : 4;
+            /* The recorder's reason bits go above the fault number. */
+            mirror.fault = event == 4 && mirror.state == MIRROR_LIVE ? 0 : 4 | (bytes & 0xffffu) << 8;
             mirror.state = mirror.fault ? MIRROR_FAILED : MIRROR_DONE;
         }
         mirror.producer = 0;
