@@ -44,6 +44,9 @@ static inline unsigned ana_render(uint8_t *out,const volatile uint8_t *src,
     return rows;
 }
 
+/* Chroma in the 5D4 Live View buffer: 128 is neutral (measured, see UYVY_CHROMA in imgconv.h). */
+static inline int aid_chroma(uint8_t c) { return (int)c-128; }
+
 /* Five-point Laplacian from ML calc_peak, as exercised by the 5D4
  * research test. The center inset keeps the source at native resolution. */
 static inline unsigned aid_peak(const volatile uint8_t *y, int pitch)
@@ -63,7 +66,7 @@ static inline int aid_lut(uint8_t lut[256], int low, int high)
     return 1;
 }
 
-/* 70D vectorscope_addpixel: Canon UYVY chroma is signed. Accumulate
+/* 70D vectorscope_addpixel, with the 5D4's chroma offset. Accumulate
  * density in the tile itself, with +U right and +V up. */
 static inline void aid_vectors(aid_tile tile, const volatile uint8_t *src, int pitch)
 {
@@ -75,7 +78,7 @@ static inline void aid_vectors(aid_tile tile, const volatile uint8_t *src, int p
         for (int x=0; x<AID_W; x++)
         {
             const volatile uint8_t *pair=line+4*((2*x+1)*450/(2*AID_W));
-            int u=(int8_t)pair[0], v=(int8_t)pair[2];
+            int u=aid_chroma(pair[0]), v=aid_chroma(pair[2]);
             int col=21+((u+128)*54)/256;
             int row=53-((v+128)*54)/256;
             if (tile[row][col]<255) tile[row][col]++;
@@ -108,13 +111,13 @@ static inline struct aid_spot aid_spot_at(const volatile uint8_t *src, int pitch
         {
             const volatile uint8_t *p=src+y*pitch+2*x;
             luma+=p[1]+p[3];
-            u+=(int8_t)p[0];
-            v+=(int8_t)p[2];
+            u+=aid_chroma(p[0]);
+            v+=aid_chroma(p[2]);
         }
     return (struct aid_spot){(luma+128)/256,u/128,v/128};
 }
 
-/* ML imgconv Rec.709 coefficients, signed Canon chroma. These are
+/* ML imgconv Rec.709 coefficients, chroma around zero. These are
  * estimates from the processed LCD preview, including Picture Style. */
 struct aid_rgb { int r,g,b; };
 static inline int aid_byte(int v) { return v<0 ? 0 : v>255 ? 255 : v; }
@@ -142,7 +145,7 @@ static inline void aid_hist_rgb(aid_tile tile, const volatile uint8_t *src, int 
         {
             int col=(2*x+1)*900/(2*AID_W);
             const volatile uint8_t *p=line+2*(col&~1);
-            struct aid_rgb c=aid_convert(p[1+2*(col&1)],(int8_t)p[0],(int8_t)p[2]);
+            struct aid_rgb c=aid_convert(p[1+2*(col&1)],aid_chroma(p[0]),aid_chroma(p[2]));
             bins[0][c.r/4]++;
             bins[1][c.g/4]++;
             bins[2][c.b/4]++;
@@ -221,7 +224,7 @@ static inline int aid_build_at(aid_tile tile, const volatile uint8_t *src, int w
             else if (mode == AID_RGB_ZEBRA && ((x+y)&2))
             {
                 const volatile uint8_t *pair = p-1-2*(col&1);
-                struct aid_rgb c=aid_convert(luma,(int8_t)pair[0],(int8_t)pair[2]);
+                struct aid_rgb c=aid_convert(luma,aid_chroma(pair[0]),aid_chroma(pair[2]));
                 uint8_t warning=aid_rgb_warning(c,high);
                 if (warning) ink=warning;
                 else if (luma<low) ink=38;

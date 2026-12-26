@@ -5,8 +5,8 @@ static int lcd_modes_test(uint8_t *src)
     static aid_tile t;
     for (int i=0;i<506*1856;i+=4)
     {
-        src[i]=128; src[i+1]=16;
-        src[i+2]=127; src[i+3]=236;
+        src[i]=0; src[i+1]=16;
+        src[i+2]=255; src[i+3]=236;
     }
     struct aid_spot s=aid_center(src,1856);
     LCD_TEST(s.y==126 && s.u==-128 && s.v==127);
@@ -21,7 +21,7 @@ static int lcd_modes_test(uint8_t *src)
     LCD_TEST(!aid_build(t,src,900,506,1856,AID_ZEBRA,32,32,1));
     for (int i=0;i<506*1856;i+=4)
     {
-        src[i]=127; src[i+1]=src[i+3]=i/1856<253?15:236; src[i+2]=128;
+        src[i]=255; src[i+1]=src[i+3]=i/1856<253?15:236; src[i+2]=0;
     }
     LCD_TEST(aid_build(t,src,900,506,1856,AID_VECTOR,16,235,48));
     LCD_TEST(t[53][74]==1 && t[0][21]==2);
