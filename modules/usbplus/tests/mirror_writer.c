@@ -1,4 +1,5 @@
 /* Execute production MLV writer calls only. No encoder, sensor or card. */
+#define MLV_5D4_RECORDER
 #define USB_LJ_MIRROR
 #include "../../raw_video/mlv_lite/mlv_lite_5d4.c"
 char camera_model[32] = "Canon EOS 5D Mark IV";
