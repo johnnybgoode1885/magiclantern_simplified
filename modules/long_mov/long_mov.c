@@ -78,10 +78,15 @@ static void set64(uint32_t a, uint64_t v)
     sei(old);
 }
 
+static int lowered;     /* the limit is ours, not Canon's */
+
 static void lower_limit(uint32_t rec, uint64_t limit)
 {
     if (limit < canon_limit)
+    {
         set64(rec + SIZE_LIMIT, limit);
+        lowered = 1;
+    }
 }
 
 /* Starts a new file when this one is long enough. Returns 0 when that did not work. */
@@ -94,8 +99,9 @@ static int next_file(uint32_t rec, uint32_t ms)
         files++;
         if (asked == 1 || asked == 2)
             set64(rec + SIZE_LIMIT, canon_limit);
-        else
+        if (!lowered || (asked != 1 && asked != 2))
             canon_files++;              /* not asked for: this one is Canon's */
+        lowered = 0;
         asked = WORD(WRITER + WRITER_NEXT) ? 3 : 0;
     }
     last_size = size;
@@ -129,7 +135,7 @@ static void report(uint32_t arg, uint32_t ms, uint32_t notice)
     uint32_t rec = WORD(RECORDER_PTR);
     if (ms < length_ms || !length_ms)   /* a new recording */
     {
-        file_ms = asked = files = canon_files = stop_ms = 0;
+        file_ms = asked = files = canon_files = lowered = stop_ms = 0;
         last_size = 0;
     }
     length_ms = ms;
