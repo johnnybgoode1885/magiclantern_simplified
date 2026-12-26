@@ -7,7 +7,7 @@ Canon files (standard PTP; Canon's object list hides .MLV files):
 
 Recorded MLV files (needs rawusb.mo with MLV support, capability bit 128):
   5d4_ptp_fetch.py --mlv-list
-  5d4_ptp_fetch.py --mlv-get INDEX --out DIR
+  5d4_ptp_fetch.py --mlv-get INDEX --out DIR    all pieces of the take
 
 No camera files are written. Combined bridges use a temporary read-only
 Files session, resume .part files and hash locally. --legacy-crc requests
@@ -201,6 +201,8 @@ def mlv_get(ptp, index, out):
     if index not in files:
         raise RuntimeError(f"no MLV with index {index}")
     size, path = files[index]
+    if size == 0:
+        raise RuntimeError(f"{path}: the camera could not read the size")
     out.mkdir(parents=True, exist_ok=True)
     dest = out / path.replace(":", "").replace("/", "_")
     chunks = (size + MLV_CHUNK_BYTES - 1) // MLV_CHUNK_BYTES if size is not None else 0x10000
@@ -246,6 +248,34 @@ def publish(partial, dest):
         os.rename(partial, dest)
     else:
         partial.unlink()
+
+
+def take_pieces(entries, index):
+    """All files of the take that this clip belongs to: .MLV, .M00, .M01..."""
+    if index not in entries:
+        raise RuntimeError("unknown clip index")
+    stem = entries[index][0].rpartition(".")[0]
+    take = {}
+    for i, (path, size) in entries.items():
+        head, _, kind = path.rpartition(".")
+        if head == stem:
+            take[-1 if kind.upper() == "MLV" else int(kind[1:])] = (i, path, size)
+    if sorted(take) != list(range(-1, len(take) - 1)):
+        raise RuntimeError(f"{stem}: a piece of this take is missing on the card")
+    if any(size == 0 for _, _, size in take.values()):
+        raise RuntimeError(f"{stem}: the camera could not read the size of a piece")
+    return [take[k] for k in sorted(take)]
+
+
+def check_pieces(first, count):
+    """Older camera modules list only the .MLV file."""
+    with first.open("rb") as f:
+        head = f.read(28)
+    if len(head) == 28 and head[:4] == b"MLVI":
+        want = struct.unpack_from("<H", head, 26)[0]
+        if want > count:
+            raise RuntimeError(f"{first.name}: got {count} of {want} pieces of this take. "
+                               "Copy the .M00 and later files from the card")
 
 
 def files_copy(path, size, out):
@@ -388,16 +418,19 @@ def main():
                 for i, size, path in mlv_list(ptp):
                     print(f"{i:3d} {size if size is not None else '?':>12} {path}")
             if a.mlv_get is not None:
+                pieces = take_pieces({i: (path, size) for i, size, path in mlv_list(ptp)}, a.mlv_get)
+                files = []
                 if combined and not a.legacy_crc:
-                    entries = {i: (path, size) for i, size, path in mlv_list(ptp)}
-                    if a.mlv_get not in entries:
-                        raise RuntimeError("unknown clip index")
-                    path, size = entries[a.mlv_get]
                     owner, ptp = ptp, None
                     owner.close()
-                    print(files_copy(path, size, a.out))
+                    for _, path, size in pieces:
+                        files.append(files_copy(path, size, a.out))
+                        print(files[-1])
                 else:
-                    print(mlv_get(ptp, a.mlv_get, a.out))
+                    for i, _, _ in pieces:
+                        files.append(mlv_get(ptp, i, a.out))
+                        print(files[-1])
+                check_pieces(files[0], len(files))
             return
         objs = [o for o in objects(ptp) if o["format"] != 0x3001]
         if a.list:
