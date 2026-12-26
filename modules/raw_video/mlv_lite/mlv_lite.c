@@ -2060,6 +2060,7 @@ unsigned int raw_rec_polling_cbr(unsigned int unused)
     /* 5D4: the recorder task in mlv_lite_5d4.c owns all buffers. */
     if (cam_5d4)
     {
+        mlv_lite_5d4_poll();
         raw_lv_request_update();
         return 0;
     }
