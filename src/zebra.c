@@ -2300,7 +2300,12 @@ int get_spot_motion(int dxb, int xcb, int ycb, int draw)
 
     const int xcl = BM2LV_X(xcb);
     const int ycl = BM2LV_Y(ycb);
-    const int dxl = BM2LV_DX(dxb);
+    /* some cameras have half the rows, e.g. 1100D */
+    const int x1 = MAX(xcl - BM2LV_DX(dxb), 0);
+    const int x2 = MIN(xcl + BM2LV_DX(dxb), MIN((int)width, vram->width) - 1);
+    const int y1 = MAX(ycl - BM2LV_DY(dxb), 0);
+    const int y2 = MIN(ycl + BM2LV_DY(dxb), vram->height - 1);
+    if (x1 > x2 || y1 > y2) return 0;
 
 	// surface cleaning
 	if ( spm_pre_xcb != -1 && spm_pre_ycb != -1 && draw && (spm_pre_xcb != xcb || spm_pre_ycb != ycb) ) {
@@ -2319,10 +2324,10 @@ int get_spot_motion(int dxb, int xcb, int ycb, int draw)
     }
 
     unsigned D = 0;
-    for( y = ycl - dxl ; y <= ycl + dxl ; y++ )
+    for( y = y1 ; y <= y2 ; y++ )
     {
         const int yskip = y * width;
-        for( x = xcl - dxl ; x <= xcl + dxl ; x++ )
+        for( x = x1 ; x <= x2 ; x++ )
         {
             const int pos = x + yskip;
             int p1 = (vr1[pos] >> 8) & 0xFF;
@@ -2334,8 +2339,7 @@ int get_spot_motion(int dxb, int xcb, int ycb, int draw)
     }
 
     D <<= 1;
-    const int val = (2 * dxl + 1);
-    D /= val * val;
+    D /= (x2 - x1 + 1) * (y2 - y1 + 1);
     return D;
 }
 
@@ -2359,9 +2363,10 @@ int get_spot_focus(int dxb)
     int xcl = BM2LV_X(xcb);
     int ycl = BM2LV_Y(ycb);
     int dxl = BM2LV_DX(dxb);
+    int dyl = BM2LV_DY(dxb);
     
     // Sum the absolute difference of values around the center
-    for( y = ycl - dxl ; y <= ycl + dxl ; y++ )
+    for( y = ycl - dyl ; y <= ycl + dyl ; y++ )
     {
         const int yskip = y * (width >> 1);
         for( x = xcl - dxl ; x <= xcl + dxl ; x++ )
