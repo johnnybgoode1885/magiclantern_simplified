@@ -3522,6 +3522,7 @@ static void raw_video_rec_task()
         uint32_t used_slots = 0;
         uint32_t writing_slots = 0;
         uint32_t queued_writes = 0;
+        uint32_t stop_signaled = 0;
 
         /* this will enable the vsync CBR and the other task(s) */
         raw_recording_state = RAW_RECORDING;
@@ -3535,6 +3536,14 @@ static void raw_video_rec_task()
                 edmac_memcpy_res_unlock();
                 set_recording_custom(CUSTOM_RECORDING_NOT_RECORDING);
                 goto cleanup;
+            }
+
+            /* Sound recording keeps its own slots and refills them until it gets this event.
+             * It has to stop before we can wait for all slots to be written. */
+            if(raw_recording_state != RAW_RECORDING && !stop_signaled)
+            {
+                stop_signaled = 1;
+                mlv_rec_call_cbr(MLV_REC_EVENT_STOPPING, NULL);
             }
 
             /* here we receive a previously sent job back. process it after refilling the queue */
@@ -3726,7 +3735,10 @@ static void raw_video_rec_task()
             }
         }
         
-        mlv_rec_call_cbr(MLV_REC_EVENT_STOPPING, NULL);
+        if(!stop_signaled)
+        {
+            mlv_rec_call_cbr(MLV_REC_EVENT_STOPPING, NULL);
+        }
         
         /* now close all queued files */
         while(1)
