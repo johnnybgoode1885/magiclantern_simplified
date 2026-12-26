@@ -7014,8 +7014,7 @@ int menu_set_str_value_from_script(const char* name, const char* entry_name, cha
             if (streq(value, pickbox_string(entry, i)))
             {
                 printf("menu.set('%s', '%s'): pickbox entry #%d\n", entry_name, value, i);
-                *(int*)(entry->priv) = i;
-                return 1;
+                return set_config_var_ptr((int*) entry->priv, i) ? 1 : 0;
             }
         }
     }
@@ -7042,6 +7041,16 @@ int menu_set_str_value_from_script(const char* name, const char* entry_name, cha
     int wait_retries = 0;
     int wait_after_toggle = 0;
     int start_time = get_ms_clock();
+
+    /* is it the name of a choice? then only that choice is right, also for ON and OFF */
+    int is_choice = 0;
+    if (IS_ML_PTR(entry->priv) && entry->choices)
+    {
+        for (int i = entry->min; i <= entry->max; i++)
+        {
+            if (streq(value, pickbox_string(entry, i))) is_choice = 1;
+        }
+    }
     int elapsed_time = 0;
     for (int i = 0; (elapsed_time = get_ms_clock() - start_time) < 5000; i++)
     {
@@ -7066,7 +7075,9 @@ int menu_set_str_value_from_script(const char* name, const char* entry_name, cha
         /* the display may be decorated; the plain choice name is fine too */
         if (IS_ML_PTR(entry->priv) && entry->choices &&
             MENU_CURRENT_VALUE >= entry->min && MENU_CURRENT_VALUE <= entry->max &&
-            streq(value, pickbox_string(entry, MENU_CURRENT_VALUE)))
+            streq(value, pickbox_string(entry, MENU_CURRENT_VALUE)) &&
+            /* a fine-tuned value can differ from the choice, e.g. 1760 instead of 1920 */
+            !(isdigit(value[0]) && isdigit(current[0]) && atoi(value) != atoi(current)))
         {
             printf("menu.set('%s', '%s'): matched choice (%s)\n", entry_name, value, current);
             goto ok;
@@ -7080,14 +7091,14 @@ int menu_set_str_value_from_script(const char* name, const char* entry_name, cha
         }
 
         /* boolean match with "ON" ? */
-        if (streq(value, "ON") && IS_ML_PTR(entry->priv) && MENU_CURRENT_VALUE != 0)
+        if (!is_choice && streq(value, "ON") && IS_ML_PTR(entry->priv) && MENU_CURRENT_VALUE != 0)
         {
             printf("menu.set('%s', '%s'): matched boolean ('%s')\n", entry_name, value, current);
             goto ok; // also success!
         }
 
         /* boolean match with "OFF" ? */
-        if (streq(value, "OFF") && IS_ML_PTR(entry->priv) && MENU_CURRENT_VALUE == 0)
+        if (!is_choice && streq(value, "OFF") && IS_ML_PTR(entry->priv) && MENU_CURRENT_VALUE == 0)
         {
             printf("menu.set('%s', '%s'): matched boolean ('%s')\n", entry_name, value, current);
             goto ok; // also success!
