@@ -112,7 +112,7 @@ static void release_update_handles(void)
     }
 }
 
-static char pick_drive(void)
+char mcp_ml_drive(void)
 {
     if (plat_fs_exists("B:/ML") || plat_fs_exists("B:/AUTOEXEC.BIN")) return 'B';
     if (plat_fs_exists("A:/ML") || plat_fs_exists("A:/AUTOEXEC.BIN")) return 'A';
@@ -1223,7 +1223,7 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
             mcp_update_used = 0;
             mcp_update_bytes = 0;
         }
-        drive = pick_drive();
+        drive = mcp_ml_drive();
         vol_of(drive, upd_vol, (int)sizeof(upd_vol));
         if (ensure_dir(drive, "/MCPSTG") < 0 || ensure_dir(drive, "/MCPUPD") < 0) {
             mcp_err_set(err, "IO_ERROR", "update staging directory create failed", 0, "not_applied");
@@ -1376,7 +1376,7 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
             return -1;
         }
         if (power_and_idle(err) < 0) return -1;
-        drive = upd_stage[0] ? upd_stage[0] : pick_drive();
+        drive = upd_stage[0] ? upd_stage[0] : mcp_ml_drive();
         native_targets(drive);
         if (space_ok(upd_payload_len, err) < 0) return -1;
         for (pass = 0; pass < 2; pass++) {
@@ -1480,7 +1480,7 @@ int mcp_svc_update(const char *name, const jobject *args, mcp_out *r, mcp_err *e
             return -1;
         }
         drive = journal_drive();
-        if (!drive) drive = pick_drive();
+        if (!drive) drive = mcp_ml_drive();
         {
             char prev[32];
             strncpy(prev, mcp_update_state, sizeof(prev) - 1);

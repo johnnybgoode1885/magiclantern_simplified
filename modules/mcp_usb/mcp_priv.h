@@ -288,6 +288,10 @@ int mcp_svc_diag(const char *name, const jobject *args, mcp_out *r, mcp_err *err
 int plat_now_ms(void);
 uint32_t plat_unix_time(void);
 int plat_task_max(void);
+/* Asserts and crashes since the camera started. canon is -1 without rawusb.mo, which counts them. */
+void plat_fault_counts(int *canon, int *ml);
+/* Drive letter of the card that holds ML. */
+char mcp_ml_drive(void);
 int plat_task_at(int id, char *name, int ncap, uint32_t *pri, uint32_t *state, uint32_t *wait_id);
 void mcp_media_bump(void);
 void plat_identity(char *model, int mcap, char *serial, int scap, char *fw, int fcap,

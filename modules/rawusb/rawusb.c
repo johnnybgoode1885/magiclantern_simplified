@@ -946,6 +946,12 @@ static void record_canon_assert(const char *msg, const char *file, int line)
     canon_assert_handler(msg, file, line);
 }
 
+/* Canon asserts since this module loaded. Also read by mcp_usb. */
+unsigned rawusb_assert_count(void)
+{
+    return assert_count;
+}
+
 static void set_assert_hook(int enable)
 {
     canon_assert_handler_t from = enable ? canon_assert_handler : record_canon_assert;
