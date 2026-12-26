@@ -726,10 +726,12 @@ static CONFIG_INT("iso.smooth.spd", smooth_iso_speed, 2);
 void smooth_iso_step()
 {
     static int iso_acc = 0;
+    static int gain_active = 0;
     if (!smooth_iso || !is_movie_mode() || !lv || !lens_info.raw_iso /* no auto iso */)
     {
         /* do not leave a correction behind, if interrupted during a transition */
-        if (iso_acc) set_movie_digital_iso_gain_for_gradual_expo(1024);
+        if (gain_active) set_movie_digital_iso_gain_for_gradual_expo(1024);
+        gain_active = 0;
         iso_acc = 0;
         if (!smooth_iso) fps_expo_iso_step();
         return;
@@ -835,10 +837,15 @@ void smooth_iso_step()
         if (g == 1024) g = 1025; // force override 
 
         set_movie_digital_iso_gain_for_gradual_expo(g);
+        gain_active = 1;
         if (iso_acc > 0) iso_acc--; else iso_acc++;
 
     }
-    else set_movie_digital_iso_gain_for_gradual_expo(1024);
+    else
+    {
+        set_movie_digital_iso_gain_for_gradual_expo(1024);
+        gain_active = 0;
+    }
     
     
     prev_bv = current_bv;
