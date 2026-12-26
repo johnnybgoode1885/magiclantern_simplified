@@ -300,6 +300,31 @@ static void mlv_play_delete_request()
     mlv_play_show_dlg(0, "Stopping...");
 }
 
+/* returns 1 and the ID shared by all files of one recording, 0 if this is no MLV file */
+static int mlv_play_read_guid(char *filename, uint64_t *guid)
+{
+    mlv_file_hdr_t *hdr = fio_malloc(sizeof(mlv_file_hdr_t));
+    if(!hdr)
+    {
+        return 0;
+    }
+    
+    int ok = 0;
+    FILE *f = FIO_OpenFile(filename, O_RDONLY | O_SYNC);
+    if(f)
+    {
+        ok = FIO_ReadFile(f, hdr, sizeof(mlv_file_hdr_t)) == sizeof(mlv_file_hdr_t)
+             && !memcmp(hdr->fileMagic, "MLVI", 4);
+        FIO_CloseFile(f);
+    }
+    if(ok)
+    {
+        *guid = hdr->fileGuid;
+    }
+    fio_free(hdr);
+    return ok;
+}
+
 /* returns 1 on success, 0 on failure */
 static int mlv_play_delete_work(char *filename)
 {
@@ -324,6 +349,10 @@ static int mlv_play_delete_work(char *filename)
     }
     
     int is_mlv = streq(main_ext, "MLV") || streq(main_ext, "mlv");
+    
+    /* the main file is deleted first, so remember which recording this is */
+    uint64_t main_guid = 0;
+    int have_guid = is_mlv && mlv_play_read_guid(filename, &main_guid);
     
     while (1)
     {
@@ -403,6 +432,19 @@ static int mlv_play_delete_work(char *filename)
                     return 0;
                 }
                 continue;
+            }
+
+            /* Files with the same name can belong to another recording.
+             * Only the selected file itself and its index are deleted without this check. */
+            int same_card = current_file[0] == filename[0];
+            if (is_mlv && !(same_card && state < 2))
+            {
+                uint64_t guid = 0;
+                if (!have_guid || !mlv_play_read_guid(current_file, &guid) || guid != main_guid)
+                {
+                    trace_write(mlv_play_trace_ctx, "  other recording, keeping");
+                    continue;
+                }
             }
 
             trace_write(mlv_play_trace_ctx, "  existing, deleting");
