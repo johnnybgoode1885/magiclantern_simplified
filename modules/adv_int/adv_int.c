@@ -23,7 +23,6 @@
 #define LINE_BUF_SIZE 512
 #define MAX_PATH 100
 #define STR_INT_MAX_LEN 20
-#define FILE_BUF_SIZE 4096
 #define SECONDS_IN_DAY 86400
 #define MAX_TIME 5000
 
@@ -240,7 +239,13 @@ static int read_line(char* source, size_t * source_pos, size_t source_size, char
     {
         int rc = read_char(source, source_pos, buf+len, source_size);
         if( rc <= 0 )
-            return -1;
+        {
+            if( len == 0 )
+                return -1;
+            /* last line without line break */
+            buf[len] = '\0';
+            return len;
+        }
         
         if( buf[len] == '\r' )
             continue;
@@ -262,7 +267,8 @@ static int parse_next_int(char* source, size_t max_len)
     {
         char temp[STR_INT_MAX_LEN];
         size_t pos = 0;
-        while(pos < max_len && isdigit(source[pos]) && pos < STR_INT_MAX_LEN)
+        while(pos < max_len && pos < STR_INT_MAX_LEN - 1 &&
+              (isdigit(source[pos]) || (pos == 0 && source[pos] == '-')))
         {
             temp[pos] = source[pos];
             pos++;
@@ -300,13 +306,14 @@ static void adv_int_load(void)
     FILE* f = FIO_OpenFile(filename, O_RDONLY | O_SYNC);
     if(f)
     {
-        char* buffer = fio_malloc(FILE_BUF_SIZE);
+        uint32_t size = 0;
+        char* buffer = FIO_GetFileSize(filename, &size) == 0 && size > 0 ? fio_malloc(size) : 0;
         if(buffer)
         {
-            if(FIO_ReadFile(f, buffer, FILE_BUF_SIZE - 1))
+            if(FIO_ReadFile(f, buffer, size) == (int)size)
             {
                 size_t buf_pos = 0;
-                while(read_line(buffer, &buf_pos, FILE_BUF_SIZE, line_temp, LINE_BUF_SIZE) > 0)
+                while(read_line(buffer, &buf_pos, size, line_temp, LINE_BUF_SIZE) >= 0)
                 {
                     int kfr_time = parse_next_int(line_temp, LINE_BUF_SIZE);
                     if (kfr_time)
