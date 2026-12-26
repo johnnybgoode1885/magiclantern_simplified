@@ -15,6 +15,7 @@ namespace EOSMovieFixer
     public partial class EOSMovieFixer : Form
     {
         InputFile InFile = null;
+        string InFileName = "";
         ArrayList Atoms = null;
         string Version = "v1.01";
         static EOSMovieFixer Instance = null;
@@ -53,6 +54,7 @@ namespace EOSMovieFixer
                 try
                 {
                     InFile = new InputFile(dlg.FileName);
+                    InFileName = System.IO.Path.GetFullPath(dlg.FileName);
                     Log("      Size: 0x" + InFile.Length.ToString("X8"));
                     AtomParser parser = new AtomParser();
                     Atoms = parser.ParseFile(InFile);
@@ -86,6 +88,13 @@ namespace EOSMovieFixer
 
             if (dlg.ShowDialog() == DialogResult.OK)
             {
+                /* the output is emptied first, so it cannot be the movie we still read from */
+                if (String.Equals(System.IO.Path.GetFullPath(dlg.FileName), InFileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    Log("[E] Choose another name. The original movie is needed while saving.");
+                    return;
+                }
+
                 Log("[i] Saving file...");
 
                 OutputFile outFile = new OutputFile(dlg.FileName);
