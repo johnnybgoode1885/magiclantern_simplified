@@ -940,7 +940,8 @@ static void mlv_play_osd_task(void *priv)
 }
 
 
-static void mlv_play_xref_resize(frame_xref_t **table, uint32_t entries, uint32_t *allocated)
+/* returns 0 if there is not enough memory; the old table stays valid */
+static int mlv_play_xref_resize(frame_xref_t **table, uint32_t entries, uint32_t *allocated)
 {
     /* make sure there is no crappy pointer before using */
     if(*allocated == 0)
@@ -951,9 +952,16 @@ static void mlv_play_xref_resize(frame_xref_t **table, uint32_t entries, uint32_
     /* only resize if the buffer is too small */
     if(entries * sizeof(frame_xref_t) > *allocated)
     {
-        *allocated += (entries + 1) * sizeof(frame_xref_t);
-        *table = realloc(*table, *allocated);
+        uint32_t new_size = *allocated + (entries + 1) * sizeof(frame_xref_t);
+        frame_xref_t *new_table = realloc(*table, new_size);
+        if(!new_table)
+        {
+            return 0;
+        }
+        *table = new_table;
+        *allocated = new_size;
     }
+    return 1;
 }
 
 static void mlv_play_xref_sort(frame_xref_t *table, uint32_t entries)
@@ -1239,7 +1247,14 @@ static void mlv_play_build_index(char *filename, FILE **chunk_files, uint32_t ch
             /* dont index NULL blocks */
             if(memcmp(buf.blockType, "NULL", 4))
             {
-                mlv_play_xref_resize(&frame_xref_table, frame_xref_entries + 1, &frame_xref_allocated);
+                if(!mlv_play_xref_resize(&frame_xref_table, frame_xref_entries + 1, &frame_xref_allocated))
+                {
+                    bmp_printf(FONT_MED, 30, 190, "Not enough memory for the index");
+                    beep();
+                    msleep(2000);
+                    free(frame_xref_table);
+                    return;
+                }
                 
                 /* add xref data */
                 frame_xref_table[frame_xref_entries].frameTime = timestamp;
@@ -1260,6 +1275,7 @@ static void mlv_play_build_index(char *filename, FILE **chunk_files, uint32_t ch
     
     mlv_play_xref_sort(frame_xref_table, frame_xref_entries);
     mlv_play_save_index(filename, &main_header, chunk_count, frame_xref_table, frame_xref_entries);
+    free(frame_xref_table);
 }
 
 static mlv_xref_hdr_t *mlv_play_get_index(char *filename, FILE **chunk_files, uint32_t chunk_count)
@@ -1378,17 +1394,28 @@ static FILE **mlv_play_load_chunks(char *base_filename, uint32_t *entries)
     
     strncpy(filename, base_filename, sizeof(filename));
     FILE **files = malloc(sizeof(FILE*));
+    if (!files)
+    {
+        return NULL;
+    }
     
     files[0] = FIO_OpenFile(filename, O_RDONLY | O_SYNC);
     if (!files[0])
     {
+        free(files);
         return NULL;
     }
     
     (*entries)++;
     while(seq_number < 99)
     {
-        files = realloc(files, (*entries + 1) * sizeof(FILE*));
+        FILE **more_files = realloc(files, (*entries + 1) * sizeof(FILE*));
+        if (!more_files)
+        {
+            /* play what is open */
+            break;
+        }
+        files = more_files;
         
         /* check for the next file M00, M01 etc */
         char seq_name[3];
@@ -1435,6 +1462,7 @@ static void mlv_play_close_chunks(FILE **chunk_files, uint32_t chunk_count)
     {
         FIO_CloseFile(chunk_files[pos]);
     }
+    free(chunk_files);
 }
 
 /* just don't run it on overexposed footage :) */
