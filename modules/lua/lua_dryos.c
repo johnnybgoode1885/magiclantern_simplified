@@ -331,6 +331,10 @@ static int luaCB_dryos_newindex(lua_State * L)
         {
             strncpy(prefix, new_prefix, 7);
             prefix_key = file_prefix_set(prefix);
+            if (!prefix_key)
+            {
+                return luaL_error(L, "file prefix not accepted by the camera");
+            }
         }
     }
     else
