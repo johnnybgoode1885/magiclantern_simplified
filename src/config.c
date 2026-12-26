@@ -40,6 +40,10 @@ static char config_selected_by_name[9] = "";
 static int config_ok = 0;
 static int config_deleted = 0;
 
+/* A config file is on the card, but could not be read. The settings in RAM
+ * are only defaults, so don't let autosave replace that file with them. */
+static int config_load_failed = 0;
+
 static char* config_file_buf = 0;
 static int config_file_size = 0;
 static int config_file_pos = 0;
@@ -182,6 +186,42 @@ static void config_auto_parse(struct config *cfg)
 }
 
 
+/* Write a config file. If that fails (e.g. card full), put the old contents back. */
+static int config_write_file(const char *filename, const char *msg)
+{
+    int old_size = 0;
+    int len = strlen(msg);
+    uint8_t *old = is_file(filename) ? read_entire_file(filename, &old_size) : 0;
+    int ok = 0;
+
+    FILE *file = FIO_CreateFile(filename);
+    if (file)
+    {
+        ok = FIO_WriteFile(file, msg, len) == len;
+        FIO_CloseFile(file);
+        ok = ok && (int)FIO_GetFileSize_direct(filename) == len;
+    }
+
+    if (!ok)
+    {
+        FIO_RemoveFile(filename);
+        if (old)
+        {
+            /* it was on the card a moment ago, so it should fit */
+            file = FIO_CreateFile(filename);
+            if (file)
+            {
+                FIO_WriteFile(file, old, old_size);
+                FIO_CloseFile(file);
+            }
+        }
+        NotifyBox(3000, "Could not save %s", filename);
+    }
+
+    if (old) fio_free(old);
+    return ok ? 0 : -1;
+}
+
 int config_save_file(const char *filename)
 {
     int count = 0;
@@ -190,6 +230,7 @@ int config_save_file(const char *filename)
     
     #define MAX_SIZE 10240
     char* msg = malloc(MAX_SIZE);
+    if (!msg) return -1;
     msg[0] = '\0';
   
     snprintf( msg, MAX_SIZE,
@@ -228,20 +269,11 @@ int config_save_file(const char *filename)
         count++;
     }
     
-    FILE * file = FIO_CreateFile( filename );
-    if(!file)
-    {
-        free(msg);
-        return -1;
-    }
-    
-    FIO_WriteFile(file, msg, strlen(msg));
-
-    FIO_CloseFile( file );
+    int err = config_write_file(filename, msg);
     
     free(msg);
     
-    return count;
+    return err ? err : count;
 }
 
 
@@ -313,6 +345,14 @@ int config_parse_file(const char *filename)
     config_autosave = !config_flag_file_setting_load(autosave_flag_file);
 
     config_file_buf = (void*)read_entire_file(filename, &config_file_size);
+    if (!config_file_buf)
+    {
+        /* no config file? that's fine, use the defaults */
+        if (!is_file(filename)) return 1;
+        config_load_failed = 1;
+        NotifyBox(5000, "Could not read %s\nSettings will not be saved.", filename);
+        return 0;
+    }
     config_file_pos = 0;
     config_parse();
     free(config_file_buf);
@@ -463,7 +503,10 @@ unsigned int module_config_load(char *filename, module_entry_t *module)
     
     config_file_buf = (void*)read_entire_file(filename, &config_file_size);
     if (!config_file_buf)
+    {
+        if (is_file(filename)) config_load_failed = 1;
         return -1;
+    }
     config_file_pos = 0;
     module_config_parse(module);
     free(config_file_buf);
@@ -477,6 +520,7 @@ unsigned int module_config_save(char *filename, module_entry_t *module)
         return -1;
 
     char* msg = malloc(MAX_SIZE);
+    if (!msg) return -1;
     msg[0] = '\0';
 
     snprintf( msg, MAX_SIZE,
@@ -485,6 +529,7 @@ unsigned int module_config_save(char *filename, module_entry_t *module)
     );
     
     int count = 0;
+    int err = 0;
     for (module_config_t * mconfig = module->config; mconfig && mconfig->name; mconfig++)
     {
         if (*(int*)mconfig->ref->value == mconfig->ref->default_value)
@@ -506,19 +551,10 @@ unsigned int module_config_save(char *filename, module_entry_t *module)
         goto finish;
     }
     
-    FILE * file = FIO_CreateFile( filename );
-    if (!file)
-    {
-        free(msg);
-        return -1;
-    }
-    
-    FIO_WriteFile(file, msg, strlen(msg));
-
-    FIO_CloseFile( file );
+    err = config_write_file(filename, msg);
 finish:
     free(msg);
-    return 0;
+    return err;
 }
 
 #endif
@@ -663,6 +699,8 @@ static void config_preset_scan()
 
 static MENU_SELECT_FUNC(config_save_select)
 {
+    /* the user wants the current settings, even if the old ones could not be read */
+    config_load_failed = 0;
     config_save();
 }
 
@@ -948,6 +986,7 @@ void config_load()
 void config_save()
 {
 #ifdef CONFIG_CONFIG_FILE
+    if (config_load_failed) return;
     take_semaphore(config_save_sem, 0);
     update_disp_mode_bits_from_params();
     char config_file[0x80];
