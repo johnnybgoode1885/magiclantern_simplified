@@ -167,6 +167,27 @@ static int skip_frame(uint32_t tick, uint32_t first_tick)
 }
 
 static volatile int task_running;
+
+/* Stops of Canon's own recording, counted in the shoot task. */
+static volatile unsigned canon_stops;
+void mlv_lite_5d4_poll(void)
+{
+    static int was;
+    int now = RECORDING_H264;
+    if (was && !now) canon_stops++;
+    was = now;
+}
+
+/* One session per Canon clip: wait for the end of the clip that was running
+ * when the session began. Record may have been pressed again while the RAW
+ * frames were still being saved. That is a new clip and gets its own session. */
+static void canon_take_wait(unsigned stops)
+{
+    while (task_running && RECORDING_H264 && canon_stops == stops)
+        msleep(100);
+    if (task_running && RECORDING_H264)
+        NotifyBox(3000, "RAW starts late: the last take was still being saved");
+}
 static volatile int session_active;
 static char status[96] = "Idle";
 static char last_file[48] = "";
@@ -2307,22 +2328,21 @@ static void raw4k_task(void)
         }
         else if (raw4k_enabled && RECORDING_H264_STARTED && movie_is_fhd25() && fhd_canon_proxy() && !lj_engine_dead)
         {
+            unsigned stops = canon_stops;
             session_active = 1;
             review_reset();
             record_fhd_session();
             session_active = 0;
-            while (task_running && RECORDING_H264)
-                msleep(100);
+            canon_take_wait(stops);
         }
         else if (raw4k_enabled && RECORDING_H264_STARTED && movie_is_4k25())
         {
+            unsigned stops = canon_stops;
             session_active = 1;
             review_reset();
             record_session();
             session_active = 0;
-            /* One session per Canon clip. */
-            while (task_running && RECORDING_H264)
-                msleep(100);
+            canon_take_wait(stops);
         }
         /* A grant that arrived after its request timed out belongs to no
          * take and was never a DMA target. Return it as soon as it shows
