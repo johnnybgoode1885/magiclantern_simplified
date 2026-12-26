@@ -30,6 +30,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--device", default=None, help="camera serial for MCP USB")
     parser.add_argument("--path", default=None, help="USB bus:address for MCP USB")
+    parser.add_argument("--software", action="store_true", help="disable the OpenGL monitor")
     args = parser.parse_args(argv)
 
     # Prefer a project venv if present
@@ -44,6 +45,7 @@ def main(argv: list[str] | None = None) -> int:
         profile=args.profile,
         device=args.device,
         path=args.path,
+        software=args.software,
     )
     win.show()
     return app.exec()

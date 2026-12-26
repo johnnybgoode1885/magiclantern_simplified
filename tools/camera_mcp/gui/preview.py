@@ -1,67 +1,55 @@
-"""Convert camera preview payloads to QImage."""
-from __future__ import annotations
-
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QImage, QColor, QPainter, QFont
+"""Owned Qt images for the UI. Conversion runs on the I/O worker."""
+import numpy as np
+from PySide6.QtGui import QImage
 
 
-def uyvy_to_qimage(data: memoryview, width: int, height: int, pitch: int) -> QImage:
-    """Crop active width from UYVY422 (U Y0 V Y1) rows."""
-    rgb = bytearray(width * height * 3)
-    o = 0
-    for y in range(height):
-        row = data[y * pitch : (y + 1) * pitch]
-        x = 0
-        while x + 1 < width:
-            u = row[x * 2]
-            y0 = row[x * 2 + 1]
-            v = row[x * 2 + 2]
-            y1 = row[x * 2 + 3]
-            r0, g0, b0 = _yuv_to_rgb(y0, u, v)
-            r1, g1, b1 = _yuv_to_rgb(y1, u, v)
-            rgb[o : o + 6] = (r0, g0, b0, r1, g1, b1)
-            o += 6
-            x += 2
-        if x < width:
-            u = row[x * 2]
-            y0 = row[x * 2 + 1]
-            v = row[min(x * 2 + 2, len(row) - 1)]
-            r0, g0, b0 = _yuv_to_rgb(y0, u, v)
-            rgb[o : o + 3] = (r0, g0, b0)
-            o += 3
-    return QImage(bytes(rgb), width, height, width * 3, QImage.Format.Format_RGB888).copy()
+def uyvy_to_qimage(data, width, height, pitch):
+    if min(width, height) <= 0 or width % 2 or pitch < width * 2 or len(data) != pitch * height:
+        raise ValueError("Invalid UYVY frame or pitch")
+    rows = np.frombuffer(data, np.uint8).reshape(height, pitch)[:, :width * 2]
+    pairs = rows.reshape(height, width // 2, 4).astype(np.int32)
+    y = (pairs[:, :, 1::2] - 16) * 298 + 128
+    u, v = pairs[:, :, 0:1] - 128, pairs[:, :, 2:3] - 128
+    rgb = np.stack((y + 409*v, y - 100*u - 208*v, y + 516*u), axis=-1)
+    buf = np.ascontiguousarray((rgb >> 8).clip(0, 255).astype(np.uint8))
+    return QImage(buf.data, width, height, width * 3, QImage.Format.Format_RGB888).copy()
 
 
-def _yuv_to_rgb(y: int, u: int, v: int) -> tuple[int, int, int]:
-    c = y - 16
-    d = u - 128
-    e = v - 128
-    r = max(0, min(255, (298 * c + 409 * e + 128) >> 8))
-    g = max(0, min(255, (298 * c - 100 * d - 208 * e + 128) >> 8))
-    b = max(0, min(255, (298 * c + 516 * d + 128) >> 8))
-    return r, g, b
+def raw_monitor(frame):
+    # One green sample per Bayer cell. Display stretch only, no changes on disk.
+    plane = np.frombuffer(frame.data, "<u2").reshape(frame.height, frame.width)
+    buf = ((plane[::2, 1::2].astype(np.int32) - 4088) >> 5).clip(0, 255).astype(np.uint8)
+    return QImage(buf.data, buf.shape[1], buf.shape[0], buf.strides[0],
+                  QImage.Format.Format_Grayscale8).copy()
 
 
-def jpeg_or_placeholder(data: bytes, width: int = 960, height: int = 640, label: str = "") -> QImage:
-    if data:
-        img = QImage.fromData(data, "JPEG")
-        if not img.isNull():
-            return img
-        img = QImage.fromData(data)
-        if not img.isNull():
-            return img
-    img = QImage(width, height, QImage.Format.Format_RGB32)
-    img.fill(QColor("#1a1f24"))
-    p = QPainter(img)
-    p.setPen(QColor("#7dd3c0"))
-    font = QFont("IBM Plex Sans", 18)
-    if not font.exactMatch():
-        font = QFont("DejaVu Sans", 18)
-    font.setWeight(QFont.Weight.DemiBold)
-    p.setFont(font)
-    text = label or "No preview frame"
-    if data:
-        text = f"{text}\n({len(data)} bytes undecoded)"
-    p.drawText(img.rect().adjusted(24, 24, -24, -24), int(Qt.AlignmentFlag.AlignCenter), text)
-    p.end()
-    return img
+def mcp_image(data, meta):
+    if not data:
+        return None
+    if meta.get("format") == "yuv":
+        w, h = int(meta["width"]), int(meta["height"])
+        return uyvy_to_qimage(data, w, h, int(meta.get("pitch") or 2*w))
+    image = QImage.fromData(data)
+    if image.isNull():
+        raise ValueError("Unsupported MCP preview payload")
+    return image
+
+
+def lossless_monitor(decoder, data, geometry):
+    """Decode one disposable preview copy, downsample 2×2 GBRG cells to RGB."""
+    import struct
+    import subprocess
+    from .rawusb_session import mirror
+    width, height, black, white = geometry
+    gap, = struct.unpack_from("<I", data, 28)
+    jpeg = bytes(data[32 + gap:])
+    end = mirror.ingest.check_jpeg(jpeg, width, height)
+    raw = subprocess.run([str(decoder), str(width), str(height), "--unpacked"],
+                         input=jpeg[:end], capture_output=True, check=True, timeout=2).stdout
+    samples = np.frombuffer(raw, np.uint16).reshape(height, width)
+    cells = samples[:height - height%2]
+    rgb = np.stack((cells[1::2, ::2], (cells[::2, ::2]+cells[1::2, 1::2])//2,
+                    cells[::2, 1::2]), axis=2)
+    lut = np.sqrt(np.clip((np.arange(16384)-black)/max(1,white-black), 0, 1))
+    buf = (lut*255).astype(np.uint8)[rgb]
+    return QImage(buf.data, width//2, height//2, buf.strides[0], QImage.Format.Format_RGB888).copy()
