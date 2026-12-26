@@ -774,7 +774,7 @@ struct output { int ok; };
 static struct pcm_monitor sound_meter;
 static struct { unsigned period,frames,last; } clip;
 static struct { unsigned tick; } lj_q[LJ_QMAX];
-static unsigned lj_qhead,lj_qtail,lj_aud_wpos,lj_aud_rpos,lj_aud_drop;
+static unsigned lj_qhead,lj_qtail,lj_aud_wpos,lj_aud_rpos,lj_aud_drop,lj_aud_gap;
 static unsigned lj_aud_base=1,out_audio_ch=1,out_audio_ch_dead,lj_aud_started_write;
 static unsigned lj_aud_t0_valid=1,lj_aud_t0,lj_aud_skip_left,lj_aud_take,lj_aud_cbs;
 static unsigned lj_aud_err,lj_aud_bytes_out,waits,deliver;
@@ -861,7 +861,10 @@ int main(void){
     trial(190,96000,740000,0,5000000);
     clip.last=1000001;
     assert(lj_aud_limit(0)==99840);
-    lj_aud_take=1; lj_aud_drop=1; waits=0;
+    /* Past 71.6 minutes the tick has wrapped, the clip has not. */
+    for(unsigned i=1;i<=6000;i++) { clip.last=1000001+i*1000000u; lj_aud_limit(0); }
+    assert(clip.last==(uint32_t)(1000001+6000000000ull) && lj_aud_limit(0)==(6001000001ull+40000)*LJ_AUD_BPS/1000000/4*4);
+    lj_aud_take=1; lj_aud_gap=1; waits=0;
     lj_aud_finish(0,99840);
     assert(!waits && !lj_aud_take);
     puts("PCM endpoint: blocked writer, PRE, late/missing callback, gap, ring and clock wrap passed");
@@ -1250,6 +1253,47 @@ int main(void) {
 """)
 
 
+def audio_gap():
+    src = (modules / 'raw_video/mlv_lite/fhd_lj.h').read_text()
+    code = src[src.index('/* src 0: silence */'):src.index('static volatile uint32_t lj_aud_take')]
+    code += src[src.index('static void lj_aud_receive('):src.index('/* Close admission before draining')]
+    code = code.replace('(void *)(src | 0x40000000)', '(source + src)')
+    run(common + r"""
+#include <string.h>
+#define MIN(a,b) ((a)<(b)?(a):(b))
+#define LJ_AUD_CAP 1024u
+#define LJ_AUD_BPS 192u
+static uint8_t ring[LJ_AUD_CAP], source[65536];
+static uint8_t *lj_aud_ptr(unsigned p) { return ring+p%LJ_AUD_CAP; }
+static unsigned lj_aud_wpos, lj_aud_rpos, lj_aud_drop, lj_aud_gap, lj_aud_cbs, lj_aud_t0_valid;
+static uint64_t lj_aud_bytes_in, lj_aud_t0;
+static unsigned lj_aud_base=1, reg[4];
+#define LJ_W(a) reg[((a)-0xd4)/4]
+#define get_us_clock() 1ull
+""" + code + r"""
+int main(void) {
+    unsigned in=4, at=0, silent=0;
+    for (unsigned i=0;i<sizeof(source);i++) source[i]=1+i%251;
+    /* Blocks of 96 bytes. The writer stands still for a while, twice. */
+    for (unsigned i=0;i<300;i++) {
+        reg[0]=in; reg[1]=60; reg[2]=in+60; reg[3]=36;
+        lj_aud_receive(0);
+        in+=96;
+        assert(lj_aud_wpos-lj_aud_rpos<=LJ_AUD_CAP-64);
+        if ((i>20 && i<60) || (i>150 && i<155)) continue;
+        while (lj_aud_rpos!=lj_aud_wpos) {
+            uint8_t v=*lj_aud_ptr(lj_aud_rpos++);
+            /* each byte is the right one for its time, or silence */
+            assert(!v || v==source[4+at]);
+            silent+=!v; at++;
+        }
+    }
+    assert(lj_aud_drop && !lj_aud_gap && silent && at==in-4 && silent<at/2);
+    puts("PCM overflow leaves silence and later sound stays in sync");
+}
+""")
+
+
 def audio_transition():
     src=(modules/'raw_video/mlv_lite/fhd_lj.h').read_text()
     init=src[src.index('static int lj_aud_start(void)'):src.index('    int (*music_mode)')]
@@ -1263,7 +1307,7 @@ def audio_transition():
 #define rp_elapsed(tag,start) ((void)(start))
 static unsigned lj_prewrite, lj_aud_inflight;
 static unsigned lj_aud_on=1, lj_aud_base, lj_aud_take, lj_aud_cbs, lj_aud_settle_ms;
-static unsigned lj_aud_wpos, lj_aud_rpos, lj_aud_drop, lj_aud_stop_seen;
+static unsigned lj_aud_wpos, lj_aud_rpos, lj_aud_drop, lj_aud_gap, lj_aud_stop_seen;
 #define lj_aud_stop() (lj_aud_take=0)
 static unsigned lj_aud_bytes_in, lj_aud_t0, lj_aud_t0_valid, lj_aud_skip_left;
 static unsigned lj_aud_frames, lj_aud_started_write, lj_aud_err, lj_aud_bytes_out;
@@ -1912,6 +1956,7 @@ if __name__ == '__main__':
     video_short_write()
     uncompressed_short_write()
     audio_drain()
+    audio_gap()
     heartbeat()
     writer_intervals()
     writer_limit()
