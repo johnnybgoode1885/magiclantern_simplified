@@ -3047,12 +3047,12 @@ static void defish_draw_lv_color()
     
     if (sig != prev_sig || defish_just_allocated)
     {
+        uint16_t * defish_lut = defish_lut_load();
+        if (!defish_lut) return; /* try again next time */
+
         prev_sig = sig;
         defish_just_allocated = 0;
         bzero32(defish_ind, 720*120*4);
-
-        uint16_t * defish_lut = defish_lut_load();
-        if (!defish_lut) return;
     
         info_led_on();
         for (int y = BM2LV_Y(os.y0); y < BM2LV_Y(os.y0 + os.y_ex/2); y++)
