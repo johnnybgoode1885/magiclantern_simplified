@@ -3,7 +3,7 @@
 
 Canon files (standard PTP; Canon's object list hides .MLV files):
   5d4_ptp_fetch.py --list [--pattern '*.MOV']
-  5d4_ptp_fetch.py --get NAME --out DIR
+  5d4_ptp_fetch.py --get NAME|HANDLE --out DIR
 
 Recorded MLV files (needs rawusb.mo with MLV support, capability bit 128):
   5d4_ptp_fetch.py --mlv-list
@@ -438,10 +438,14 @@ def main():
                 if fnmatch.fnmatch(o["name"].upper(), a.pattern.upper()):
                     print(f"{o['storage']:08x} {o['handle']:08x} {o['size']:>12} {o['mtime']} {o['name']}")
         if a.get:
-            match = [o for o in objs if o["name"].upper() == a.get.upper()]
+            match = [o for o in objs if o["name"].upper() == a.get.upper() or
+                     f"{o['handle']:08x}" == a.get.lower().removeprefix("0x")]
             if not match:
                 sys.exit(f"{a.get} not found")
-            o = match[-1]
+            if len(match) > 1:
+                sys.exit("\n".join([f"{a.get} is on the camera more than once. Use --get HANDLE:"] +
+                    [f"{o['handle']:08x} card {o['storage']:08x} {o['size']} bytes {o['mtime']}" for o in match]))
+            o = match[0]
             a.out.mkdir(parents=True, exist_ok=True)
             dest = a.out / o["name"]
             if dest.exists():
