@@ -13,6 +13,7 @@
 #include "arm-mcr.h"
 #include <string.h>
 #include "rawprobe.h"
+#include "rawusb.h"
 #include "../usbraw4/wide_crc.h"
 #ifdef USB_COMBINED
 #include "config.h"
@@ -37,11 +38,8 @@ static int usb_debug_busy(void);
 #define RAWUSB_OPCODE 0xa1e9
 #define RAWUSB_CAPABILITIES 0x5241570f
 #define RAWUSB_DOWNLOAD 0x52415710
-#define RAWUSB_UPLOAD 0x52415720
-#define RAWUSB_UPDATE 0x52415721
 #define RAWUSB_TRACE_STATUS 0x52415722
 #define RAWUSB_USB_STATUS 0x52415723
-#define RAWUSB_RELOAD_PROBE 0x52415725
 /* Recorded MLV files, which Canon's own PTP object list does not show. */
 #define RAWUSB_MLV_LIST 0x52415730
 #define RAWUSB_GEOMETRY 0x52415731     /* read-only EDMAC geometry snapshot */
@@ -1240,7 +1238,7 @@ static void rawusb_crc_init(void)
     rawusb_crc_ready = 1;
 }
 
-static uint32_t rawusb_crc32(const uint8_t *data, unsigned int size)
+uint32_t rawusb_crc32(const uint8_t *data, unsigned int size)
 {
     if (!rawusb_crc_ready)
         rawusb_crc_init();
@@ -1844,6 +1842,29 @@ static int rawusb_update_wait(const uint8_t *data, unsigned size, uint32_t page)
     return job.ok;
 }
 
+/* Installs an update or loads a probe when nothing else is using the camera. */
+static int rawusb_update(const uint8_t *data, unsigned size, uint32_t page)
+{
+    uint32_t irq = cli();
+    int ok = !module_update_in_progress && !rawprobe_running && !rawusb_stopping &&
+             !RECORDING && !raw_probe_running && !usb_transition_active &&
+             usb_trace_state != USB_TRACE_IN_RAM;
+#ifdef USB_COMBINED
+    if (usb_extended_busy() || !usb_ptp_active()) ok = 0;
+#endif
+    if (ok)
+        module_update_in_progress = 1;
+    sei(irq);
+    if (ok)
+    {
+        ok = rawusb_update_wait(data, size, page);
+        irq = cli();
+        module_update_in_progress = 0;
+        sei(irq);
+    }
+    return ok;
+}
+
 static int rawusb_upload(struct ptp_context *context, uint32_t page)
 {
     int bundle = page == RAWUSB_UPDATE;
@@ -1862,24 +1883,7 @@ static int rawusb_upload(struct ptp_context *context, uint32_t page)
         ok = !context->recv_data(context->handle, data + offset, part, NULL, NULL);
         offset += part;
     }
-    uint32_t irq = cli();
-    int install = ok && !module_update_in_progress && !rawprobe_running && !rawusb_stopping &&
-                  !RECORDING && !raw_probe_running && !usb_transition_active &&
-                  usb_trace_state != USB_TRACE_IN_RAM;
-#ifdef USB_COMBINED
-    if (usb_extended_busy() || !usb_ptp_active()) install = 0;
-#endif
-    if (install)
-        module_update_in_progress = 1;
-    sei(irq);
-    ok = 0;
-    if (install)
-    {
-        ok = rawusb_update_wait(data, size, page);
-        irq = cli();
-        module_update_in_progress = 0;
-        sei(irq);
-    }
+    ok = ok && rawusb_update(data, size, page);
     fio_free(data);
     return ok;
 }
@@ -2129,6 +2133,23 @@ static int rawusb_status(void *unused, struct ptp_context *context, uint32_t opc
 #else
 #define rawusb_status rawusb_dispatch
 #endif
+
+int rawusb_apply(const uint8_t *data, unsigned size, uint32_t page)
+{
+    if ((page != RAWUSB_UPLOAD && page != RAWUSB_UPDATE && page != RAWUSB_RELOAD_PROBE) ||
+        size < 13 + 52 || size > (page == RAWUSB_UPDATE ? RAWUSB_UPDATE_LIMIT : RAWUSB_FILE_LIMIT))
+        return 0;
+#ifdef USB_COMBINED
+    if (!usb_enter())
+        return 0;
+    usb_claim_ptp();
+#endif
+    int ok = rawusb_update(data, size, page);
+#ifdef USB_COMBINED
+    usb_files_leave();
+#endif
+    return ok;
+}
 
 static int register_rawusb(void)
 {

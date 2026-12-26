@@ -217,8 +217,17 @@ def exercise(pipe):
     assert request(RAW, bridge.RELOAD_PROBE, upload=probe)[0] == OK
     assert struct.unpack("<5I", request(RAW, bridge.RAW_PROGRESS)[1]) == (bridge.RAW_PROGRESS,100,101,102,103)
     print("update, repeated replace, staged probe and stub probe result passed", flush=True)
+    def apply(expected, page, data):
+        pipe.child.stdin.write(struct.pack("<4I", 7, expected, page, len(data)) + data)
+        pipe.child.stdin.flush()
+        request(RAW)  # the fixture checked the result
+    for expected, page, data in ((1, 0x52415720, module), (0, 0x52415720, bad), (1, bridge.RELOAD_PROBE, probe),
+                                 (0, bridge.RAW_PROGRESS, module), (0, 0x52415720, module[:64])):
+        apply(expected, page, data)
+    print("checked bytes from another module passed the same update path", flush=True)
     assert request(FILES, 0)[0] == ERROR
     assert control.run(request, "mode", mode="files")["mode"] == "files"
+    apply(0, 0x52415720, module)
     assert control.run(request, "mode", mode="ptp")["mode"] == "ptp"
     def key(code):
         pipe.child.stdin.write(struct.pack("<4I", 3, code, 0, 0))
