@@ -1358,6 +1358,7 @@ static void auto_ettr_on_request_task_slow()
 
         if (!raw_update_params())
         {
+            raw_lv_release();
             err_msg = "Raw error";
             goto err;
         }
