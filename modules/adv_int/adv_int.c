@@ -655,42 +655,50 @@ static int round_iso(int raw)
     return raw / 8 * 8 + nearest[raw % 8];
 }
 
-static unsigned int adv_int_cbr()
+static void adv_int_restart()
+{
+    current_focus_offset = 0;
+    current_keyframe = keyframes;
+    last_keyframe = keyframes;
+}
+
+/* prepare the settings for this picture (1 = first) before it is taken */
+static void adv_int_prepare(int frame)
 {
     if(adv_int && keyframes)
     {
-        int current_time = adv_int_external ? adv_int_external_pic_count++ : get_interval_count();
+        int current_time = frame;
         if(!adv_int_use_global_time && adv_int_loop_after)
             current_time = (current_time - 1) % adv_int_loop_after + 1;
         //the sequence just started
-        if(current_time == 1)
+        if(current_time == 1 || !last_keyframe)
         {
-            current_focus_offset = 0;
-            current_keyframe = keyframes;
-            last_keyframe = keyframes;
+            /* when looping, go back to the initial focus position */
+            int focus_offset = current_focus_offset;
+            adv_int_restart();
+            if(frame > 1) current_focus_offset = focus_offset;
         }
         if(adv_int_use_global_time)
         {
-            if(current_time == 1)
-            {
-                current_time = get_global_time();
-                //we need to search the keyframe list in case we start at a time past the first keyframe
-                while(current_keyframe && current_time > current_keyframe->time)
-                {
-                    last_keyframe = current_keyframe;
-                    current_keyframe = current_keyframe->next;
-                }
-            }
-            else
-            {
-                current_time = get_global_time();
-            }
+            current_time = get_global_time();
         }
-        
+
+        //skip the keyframes from the past
+        struct keyframe * target = current_keyframe;
+        while(current_keyframe && current_time > current_keyframe->time)
+        {
+            last_keyframe = current_keyframe;
+            target = current_keyframe;
+            current_keyframe = current_keyframe->next;
+            if(current_keyframe) target = current_keyframe;
+        }
+
         //we are inbetween keyframes so ramp from previous keyframe to the next
-        if(last_keyframe && current_keyframe &&
+        //(or we have just passed the last one, so apply its values)
+        if(last_keyframe && target &&
            current_time >= last_keyframe->time)
         {
+            struct keyframe * current_keyframe = target;
             int ramp_time = MIN(current_time, current_keyframe->time);
             NotifyBox(2000,"Ramping %d%%", compute_ramp(0, 100, last_keyframe->time,current_keyframe->time, ramp_time));
             //ramp values from previous keyframe to next keyframe
@@ -709,7 +717,7 @@ static unsigned int adv_int_cbr()
                 int computed = compute_ramp(last_keyframe->iso, current_keyframe->iso, last_keyframe->time,current_keyframe->time, ramp_time);
                 lens_set_rawiso(round_iso(computed));
             }
-            if(current_keyframe->focus != last_keyframe->focus)
+            if(current_keyframe->focus != last_keyframe->focus || current_keyframe->focus != current_focus_offset)
             {
                 int computed = compute_ramp(last_keyframe->focus, current_keyframe->focus, last_keyframe->time,current_keyframe->time, ramp_time);
                 focus_to(computed);
@@ -730,13 +738,16 @@ static unsigned int adv_int_cbr()
                 set_config_var("bulb.duration", computed);
             }
         }
-        
-        //we reached the keyframe so go to next
-        while(current_keyframe && current_time >= current_keyframe->time)
-        {
-            last_keyframe = current_keyframe;
-            current_keyframe = current_keyframe->next;
-        }
+    }
+}
+
+/* after each picture: prepare the next one */
+static unsigned int adv_int_cbr()
+{
+    if(adv_int && keyframes)
+    {
+        int taken = adv_int_external ? adv_int_external_pic_count++ : get_interval_count();
+        adv_int_prepare(taken + 1);
     }
     return 0;
 }
@@ -747,6 +758,54 @@ static void adv_int_task()
 {
     adv_int_cbr();
     running = 0;
+}
+
+static void adv_int_first_task()
+{
+    adv_int_prepare(1);
+    running = 0;
+}
+
+/* before the first picture */
+static unsigned int adv_int_shoot_task()
+{
+    static int prepared = 0;
+
+    if(!adv_int || !keyframes)
+    {
+        prepared = 0;
+    }
+    else if(adv_int_external)
+    {
+        /* there is no start event; use the moment when the menu is closed */
+        static int menu_seen = 0;
+        if(gui_menu_shown())
+        {
+            menu_seen = 1;
+        }
+        else if(menu_seen && !running && !lens_info.job_state)
+        {
+            menu_seen = 0;
+            if(adv_int_external_pic_count == 1)
+            {
+                running = 1;
+                task_create("adv_int_first", 0x1c, 0x1000, adv_int_first_task, (void*)0);
+            }
+        }
+    }
+    else if(is_intervalometer_running() && get_interval_count() == 0)
+    {
+        if(!prepared)
+        {
+            prepared = 1;
+            adv_int_prepare(1);
+        }
+    }
+    else
+    {
+        prepared = 0;
+    }
+    return 0;
 }
 
 PROP_HANDLER(PROP_GUI_STATE)
@@ -799,7 +858,8 @@ static struct menu_entry adv_int_menu[] =
                 .priv = &adv_int_external,
                 .max = 1,
                 .icon_type = IT_BOOL,
-                .help = "Use this module with an external intervalometer"
+                .help = "Use this module with an external intervalometer",
+                .help2 = "The first picture is prepared when you close the menu."
             },
             {
                 .name = "List Keyframes",
@@ -998,6 +1058,7 @@ static unsigned int adv_int_deinit()
 
 MODULE_CBRS_START()
     MODULE_CBR(CBR_INTERVALOMETER, adv_int_cbr, 0)
+    MODULE_CBR(CBR_SHOOT_TASK, adv_int_shoot_task, 0)
 MODULE_CBRS_END()
 
 MODULE_INFO_START()
