@@ -110,7 +110,7 @@ audio_data_t *mlv_snd_next_buffer = NULL;
 #define MLV_SND_STATE_SOUND_STOP_TASK        5  /* waiting for thread to stop, set by mlv_snd_asif_in_cbr() */
 #define MLV_SND_STATE_SOUND_STOPPED          6  /* all threads and stuff is stopped, finish cleanup, set by task */
 
-static uint32_t mlv_snd_state = MLV_SND_STATE_IDLE;
+static volatile uint32_t mlv_snd_state = MLV_SND_STATE_IDLE;
 
 /* this tells the audio backend that we are going to record sound */
 static ml_cbr_action mlv_snd_snd_rec_cbr (const char *event, void *data)
@@ -242,7 +242,11 @@ static void mlv_snd_stop()
 {
     trace_write(trace_ctx, "mlv_snd_stop: stopping worker and audio");
     
-    mlv_snd_state = MLV_SND_STATE_SOUND_STOPPING;
+    /* if the sound was not started yet, there is no last buffer to wait for */
+    uint32_t old = cli();
+    mlv_snd_state = mlv_snd_state == MLV_SND_STATE_READY ? MLV_SND_STATE_SOUND_STOP_TASK
+                                                         : MLV_SND_STATE_SOUND_STOPPING;
+    sei(old);
     
     /* wait until audio and task stopped */
     uint32_t loops = 100;
@@ -565,7 +569,7 @@ static void mlv_snd_cbr_started(uint32_t event, void *ctx, mlv_hdr_t *hdr)
 
 static void mlv_snd_cbr_stopping(uint32_t event, void *ctx, mlv_hdr_t *hdr)
 {
-    if(mlv_snd_state != MLV_SND_STATE_SOUND_RUNNING)
+    if(mlv_snd_state != MLV_SND_STATE_SOUND_RUNNING && mlv_snd_state != MLV_SND_STATE_READY)
     {
         return;
     }
