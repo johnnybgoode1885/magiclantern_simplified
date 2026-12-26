@@ -643,7 +643,7 @@ static void test_menu_list_and_rules(void)
         p = strstr(json, "\"structuredContent\":");
         expect(p != NULL && ++pages < 9, "a page of the menu");
         if (!p || pages >= 9) break;
-        for (i = 0, q = p; (q = strstr(q, "\"settable\":")); q++) i++;
+        for (i = 0, q = p; (q = strstr(q, "\"writable\":")); q++) i++;
         found += i;
         for (i = 0; i < host_menu_n; i++) {
             char want[64];

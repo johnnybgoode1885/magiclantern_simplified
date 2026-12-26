@@ -131,7 +131,7 @@ static void menu_put(mcp_out *r, const mcp_menu_item *it, const char *text, cons
             mcp_putc(r, ']');
         }
     }
-    mcp_puts(r, ",\"settable\":");
+    mcp_puts(r, ",\"writable\":");
     mcp_puts(r, why ? "false" : "true");
     if (why) {
         mcp_puts(r, ",\"why\":");
@@ -163,7 +163,7 @@ static int ml_menu_list(const jobject *args, mcp_out *r, mcp_err *err)
     mcp_write_ok_prefix(r);
     mcp_puts(r, "{\"total\":");
     mcp_put_i32(r, n);
-    mcp_puts(r, ",\"entries\":[");
+    mcp_puts(r, ",\"settings\":[");
     memset(&it, 0, sizeof(it));
     n = 0;
     while (plat_ml_menu_next(&it)) {
