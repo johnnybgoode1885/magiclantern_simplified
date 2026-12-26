@@ -86,8 +86,10 @@ void _shoot_free_suite(struct memSuite *hSuite)
         // FreeMemoryResource is not null pointer safe on D678, crashes
         FreeMemoryResource(hSuite, freeCBR, 0);
         hSuite = NULL;
+
+        /* only freeCBR gives this semaphore; without a suite, we would wait forever */
+        take_semaphore_nc(free_sem, 0);
     }
-    take_semaphore_nc(free_sem, 0);
 }
 
 static void allocCBR(unsigned int priv, struct memSuite *hSuite)
@@ -378,8 +380,10 @@ void _shoot_free(void *ptr)
     struct memSuite *hSuite = *(struct memSuite **)(ptr - 4);
     //~ printf("shoot_free(%x) hSuite=%x\n", ptr, hSuite);
     if (hSuite != NULL)
+    {
         FreeMemoryResource(hSuite, freeCBR, 0);
-    take_semaphore_nc(free_sem, 0);
+        take_semaphore_nc(free_sem, 0);
+    }
 }
 
 /* just a dummy heuristic for now */
