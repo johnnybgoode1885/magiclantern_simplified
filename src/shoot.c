@@ -2080,9 +2080,9 @@ static int wb_sample(int* R, int* G, int* B)
 static int crit_kelvin(int k)
 {
 #ifdef CONFIG_5D4
-    if (!lv_5d4) return 0;
+    if (!lv_5d4) { wb_no_preview = 1; return 0; }
 #else
-    if (!lv) return 0;
+    if (!lv) { wb_no_preview = 1; return 0; }
 #endif
 
     if (k > 0)
@@ -2102,9 +2102,9 @@ static int crit_kelvin(int k)
 static int crit_wbs_gm(int k)
 {
 #ifdef CONFIG_5D4
-    if (!lv_5d4) return 0;
+    if (!lv_5d4) { wb_no_preview = 1; return 0; }
 #else
-    if (!lv) return 0;
+    if (!lv) { wb_no_preview = 1; return 0; }
 #endif
 
     k = COERCE(k, -10, 10);
