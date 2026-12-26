@@ -523,7 +523,7 @@ static int truncate_file(struct ptp_context *context)
 /* On this port FIO_RenameFile delegates to copy + erase. An early EOF
  * must never turn into source deletion, so check sizes and compare the
  * closed copy byte-for-byte first. Non-atomic, requires free space. */
-static int checked_move(const char *src, const char *dst, uint32_t size)
+static int checked_move(const char *src, const char *dst, uint64_t size)
 {
     /* The idle session window turns each O_SYNC copy step from 32 KiB
      * into 512 KiB. Nothing else uses it during this command. */
@@ -545,10 +545,10 @@ static int checked_move(const char *src, const char *dst, uint32_t size)
         FILE *a = FIO_OpenFile(src, O_RDONLY | O_SYNC);
         FILE *b = !a ? NULL : check ? FIO_OpenFile(dst, O_RDONLY | O_SYNC) : FIO_CreateFile(dst);
         ok = a && b;
-        uint32_t remaining = size;
+        uint64_t remaining = size;
         while (remaining && ok)
         {
-            unsigned n = remaining < half ? remaining : half;
+            unsigned n = remaining < half ? (unsigned)remaining : half;
             ok = FIO_ReadFile(a, scratch, n) == (int)n;
             if (ok && check)
                 ok = FIO_ReadFile(b, scratch + half, n) == (int)n &&
@@ -559,9 +559,9 @@ static int checked_move(const char *src, const char *dst, uint32_t size)
         }
         if (b) FIO_CloseFile(b);
         if (a) FIO_CloseFile(a);
-        uint32_t src_size, dst_size;
-        ok = ok && !FIO_GetFileSize(src, &src_size) && src_size == size &&
-             !FIO_GetFileSize(dst, &dst_size) && dst_size == size;
+        uint64_t src_size, dst_size;
+        ok = ok && !FIO_GetFileSize64(src, &src_size) && src_size == size &&
+             !FIO_GetFileSize64(dst, &dst_size) && dst_size == size;
     }
     if (owned) fio_free(owned);
     /* Leave a partial destination for inspection after any media failure. */
@@ -602,8 +602,8 @@ static int rename_paths(struct ptp_context *context)
      * Preserve existing destinations (including case aliases). */
     if (slen <= 3 || dlen <= 3 || src[0] != dst[0] ||
         src[slen-1] == '/' || dst[dlen-1] == '/') return 0;
-    uint32_t before, after;
-    if (FIO_GetFileSize(src, &before) || !FIO_GetFileSize(dst, &after))
+    uint64_t before, after;
+    if (FIO_GetFileSize64(src, &before) || !FIO_GetFileSize64(dst, &after))
         return 0;
     memcpy(current_path, dst, dlen + 1);
     int is_dir = path_is_dir();
