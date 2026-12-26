@@ -36,4 +36,15 @@ static inline uint32_t take_kbps(uint64_t bytes, uint64_t audio, uint64_t us)
 {
     return us && audio<bytes ? (uint32_t)((bytes-audio)*1000/us) : 0;
 }
+/* Audio counters describe the recorder. They cannot prove lip sync or
+ * distinguish every missing ADC sample. Drops count refused callbacks. */
+enum take_audio_state { TA_OFF, TA_MISSING, TA_INCOMPLETE, TA_PAD, TA_MATCH };
+static inline enum take_audio_state take_audio(int enabled, unsigned target,
+    unsigned bytes, unsigned dropped, unsigned errors)
+{
+    if (!enabled) return TA_OFF;
+    if (!bytes) return TA_MISSING;
+    if (dropped || !target || bytes != target || (errors & ~1u)) return TA_INCOMPLETE;
+    return errors & 1 ? TA_PAD : TA_MATCH;
+}
 #endif

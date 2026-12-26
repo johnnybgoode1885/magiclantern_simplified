@@ -66,7 +66,11 @@ def scan(src, dst=None, audio_only=False):
     last = stamp = raster = None
     offset = 52
     reason = 'eof'
-    wav = False
+    wav = None
+    audio_bytes = 0
+    # A recovered split can begin partway through the audio timeline.
+    origin = None
+    metadata = {b'RTCI': 44, b'EXPO': 40, b'LENS': 96, b'WBAL': 44, b'INFO': 128, b'MARK': 20}
     audio_last = audio_stamp = -1
     while hdr := src.read(8):
         reason = 'short header'
@@ -92,10 +96,15 @@ def scan(src, dst=None, audio_only=False):
                 break
             raster = size
         elif kind == b'WAVI':
-            if (not audio or length != 32 or wav
-                    or unpack_from('<HHIIHH', data, 16) != (1, 1, 48000, 96000, 2, 16)):
+            if not audio or length != 32 or wav:
                 break
-            wav = True
+            fmt = unpack_from('<HHIIHH', data, 16)
+            if fmt not in ((1, 1, 48000, 96000, 2, 16), (1, 2, 48000, 192000, 4, 16)):
+                break
+            wav = fmt
+        elif kind in metadata:
+            if length != metadata[kind]:
+                break
         elif kind == b'VIDF':
             if length < 32 or not raster or (audio and not wav):
                 break
@@ -121,8 +130,13 @@ def scan(src, dst=None, audio_only=False):
                 break
             n = length-24-unpack_from('<I', data, 20)[0]
             tick, number = unpack_from('<QI', data, 8)
-            if n <= 0 or n % 2 or number <= audio_last or tick < audio_stamp:
+            if n <= 0 or n % wav[4] or number <= audio_last or tick < audio_stamp:
                 break
+            if origin is None:
+                origin = tick if number else 0
+            if abs(tick - origin - audio_bytes * 1000000 // wav[3]) > 1:
+                break
+            audio_bytes += n
             audio_last, audio_stamp = number, tick
             aud += 1
         elif kind not in (b'IDNT', b'RAWC', b'NULL'):
@@ -140,7 +154,8 @@ def scan(src, dst=None, audio_only=False):
         pack_into('<II', head, 36, frames, aud)
         dst.seek(0)
         dst.write(head)
-    return dict(video=frames, audio=aud, declared_video=declared,
+    return dict(video=frames, audio=aud, audio_channels=wav[1] if wav else 0,
+                audio_samples=audio_bytes // wav[4] if wav else 0, declared_video=declared,
                 declared_audio=sounds, complete_bytes=offset, missing_numbers=gaps, stop=reason)
 
 

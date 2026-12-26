@@ -138,10 +138,10 @@ static int play_read(unsigned n)
         if (!memcmp(v.blockType,"NULL",4)) continue;
         if (!memcmp(v.blockType,"AUDF",4))
         {
-            /* This writer uses unpadded mono 16-bit PCM. */
+            /* This writer uses unpadded, word-aligned mono or stereo PCM. */
             uint32_t pad;
             memcpy(&pad,(const uint8_t *)&v+20,sizeof pad);
-            if (h.audioClass!=1 || v.blockSize<=24 || (v.blockSize&1) || pad) break;
+            if (h.audioClass!=1 || v.blockSize<=24 || (v.blockSize&3) || pad) break;
             continue;
         }
         if (memcmp(v.blockType,"VIDF",4) || v.blockSize<=sizeof v ||

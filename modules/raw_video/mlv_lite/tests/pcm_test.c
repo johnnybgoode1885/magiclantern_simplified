@@ -19,6 +19,13 @@ static int pcm_test(void)
     if (m.quiet!=96000 || pcm_hold(&m)!=32767 || m.latest) return 208;
     for (int i=0;i<720;i++) pcm_samples(&m,silence,100);
     if (pcm_hold(&m) || m.longest!=168000 || m.peak!=32768) return 209;
+    struct pcm_monitor left={.enabled=1},right={0};
+    if (pcm_poll_input(&left,&right,ring,8,4,8,7,5)!=4 ||
+        left.peak!=33 || right.peak!=32768 || left.rails || right.rails!=1) return 210;
+    if (pcm_poll_input(&left,&right,ring,8,4,8,4,6)!=4 ||
+        left.peak!=32767 || left.rails!=1 || right.quiet!=1 || right.samples!=2) return 211;
+    pcm_release_input(&left,&right,12);
+    if (left.skipped!=1 || right.quiet || left.ahead || pcm_hold(&right)) return 212;
     return 0;
 }
 #ifndef EMBEDDED_TEST

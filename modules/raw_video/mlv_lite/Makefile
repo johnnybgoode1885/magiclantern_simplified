@@ -14,11 +14,20 @@ endif
 MODULE_OBJS += $(BUILD_DIR)/jp_recorder.o \
                $(BUILD_DIR)/mlv_lite_5d4.o
 MODULE_CFLAGS += -DMLV_5D4_RECORDER
+# The two-card capture engine is ARMv7-R code.
+MODULE_OBJS += $(BUILD_DIR)/raw4k2c.o
+MODULE_CFLAGS += -DMLV_5D4_DUAL -DUSB_LJ_MIRROR
 endif
 
 # include modules environment
 include $(TOP_DIR)/modules/Makefile
 .DEFAULT_GOAL := $(BUILD_DIR)/module_complete
+
+ifeq ($(MLV_5D4),1)
+$(BUILD_DIR)/raw4k2c.o: private MODULE_ARCH = armv7-r
+$(BUILD_DIR)/raw4k2c.o: two_card/raw4k2c.c
+	$(CC) $(CFLAGS) $(CDEPS_FLAGS) -march=armv7-r -mword-relocations -DWIDE_D=72 -DAFP=10 -DSPARE=188 -DAFW=0 -DRX=0 -Os -Wno-unused-function -c -o $@ $<
+endif
 
 R2D_CFLAGS = -I$(SRC_DIR) -m32 -mno-ms-bitfields -D_FILE_OFFSET_BITS=64
 R2D_LFLAGS = -lm -m32

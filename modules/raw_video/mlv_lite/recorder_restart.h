@@ -31,7 +31,7 @@ ml_cbr_action mlv_lite_5d4_restart(const char *event, void *data)
         if (!restart_idle()) return ML_CBR_STOP;
         unsigned now = get_ms_clock();
         uint32_t irq = cli();
-        if (restart_parked && restart_phase != RR_QUEUED && restart_phase != RR_STARTING)
+        if (!usb_pending && restart_parked && restart_phase != RR_QUEUED && restart_phase != RR_STARTING)
         {
             restart_when = now;
             restart_phase = RR_QUEUED;
