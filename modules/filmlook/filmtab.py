@@ -1,9 +1,10 @@
 """Maintainer-only. Film tables that M-Film rendered with spektrafilm (CC BY-SA 4.0)."""
 import hashlib
+import os
 from pathlib import Path
 import numpy as np
 
-FILMS = Path.home()/'mfilm-canon-film-simulation/ml-dev/films'
+FILMS = Path(os.environ.get('ML_FILM_TABLES', Path.home()/'mfilm-canon-film-simulation/ml-dev/films'))
 EXTRA = ['kodachrome64']        # added to the eight stocks of the M-Film model
 
 EXPOSURE = .62

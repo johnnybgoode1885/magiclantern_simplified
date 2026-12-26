@@ -16,6 +16,11 @@ Andrea Volpato at commit 3bb2c2d2801ff68b92019cf1dbcbb133d60832bc.
 That table and the data derived from it here are CC BY-SA 4.0. Changed:
 exposure times 0.62, white raised to 250 of 255, resampled to 9 points.
 
+The source table changed exposure in a later revision. For replay, set
+`ML_FILM_TABLES` to a films directory with the matching spektra.sha256 and
+spektra/kodachrome64.tab from fffbf08. The table SHA-256 is
+`4b21eee8be81cc15c8a223026243da8211262aebaaff4701b4d4816204b4f4ab`.
+
 ## Color process
 
 The two Technicolor mixes in `minolta.h` are original creative choices, not
