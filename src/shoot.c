@@ -5069,7 +5069,15 @@ static void movie_start_impl(int tracked)
     while (get_halfshutter_pressed()) msleep(100);
     if (!job_state_ready_to_take_pic()) return; 
 
+#ifdef CONFIG_5D4
+    if (!is_movie_mode() || !lv_5d4)
+    {
+        NotifyBox(2000, "Please switch to Movie mode.");
+        return;
+    }
+#else
     ensure_movie_mode();
+#endif
     
     if (RECORDING)
     {
@@ -5123,6 +5131,9 @@ void movie_end()
     while (get_halfshutter_pressed()) msleep(100);
 
     msleep(500);
+
+    /* stopped during the wait? the button would start a new clip */
+    if (NOT_RECORDING) return;
 
     press_rec_button();
 
