@@ -1188,7 +1188,7 @@ static void mlv_play_build_index(char *filename, FILE **chunk_files, uint32_t ch
                     bmp_printf(FONT_MED, 30, 190, "File #%d ends prematurely, %d bytes read", chunk, read);
                     beep();
                     msleep(2000);
-                    return;
+                    goto done;
                 }
             }
             
@@ -1198,7 +1198,7 @@ static void mlv_play_build_index(char *filename, FILE **chunk_files, uint32_t ch
                 bmp_printf(FONT_MED, 30, 190, "Invalid header size: %d bytes at 0x%08X", buf.blockSize, position);
                 beep();
                 msleep(2000);
-                return;
+                goto done;
             }
 
             /* file header */
@@ -1215,7 +1215,7 @@ static void mlv_play_build_index(char *filename, FILE **chunk_files, uint32_t ch
                     bmp_printf(FONT_MED, 30, 190, "File ends prematurely during MLVI");
                     beep();
                     msleep(2000);
-                    return;
+                    goto done;
                 }
 
                 /* is this the first file? */
@@ -1231,7 +1231,7 @@ static void mlv_play_build_index(char *filename, FILE **chunk_files, uint32_t ch
                         bmp_printf(FONT_MED, 30, 190, "Error: GUID within the file chunks mismatch!");
                         beep();
                         msleep(2000);
-                        return;
+                        goto done;
                     }
                 }
                 
@@ -1252,8 +1252,7 @@ static void mlv_play_build_index(char *filename, FILE **chunk_files, uint32_t ch
                     bmp_printf(FONT_MED, 30, 190, "Not enough memory for the index");
                     beep();
                     msleep(2000);
-                    free(frame_xref_table);
-                    return;
+                    goto done;
                 }
                 
                 /* add xref data */
@@ -1275,6 +1274,8 @@ static void mlv_play_build_index(char *filename, FILE **chunk_files, uint32_t ch
     
     mlv_play_xref_sort(frame_xref_table, frame_xref_entries);
     mlv_play_save_index(filename, &main_header, chunk_count, frame_xref_table, frame_xref_entries);
+
+done:
     free(frame_xref_table);
 }
 
