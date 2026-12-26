@@ -218,8 +218,8 @@ def mlv_get(ptp, index, out):
 
     if already_here(dest, size, MLV_CHUNK_BYTES, read):
         return dest
-    partial = dest.with_name(dest.name + ".part")
-    with partial.open("wb") as f:
+    partial, f = new_partial(dest)
+    with f:
         for chunk in range(chunks):
             for attempt in range(3):
                 code, data = ptp.call(RAWUSB_OPCODE, RAWUSB_MLV_CHUNK | index << 16 | chunk)
@@ -257,6 +257,17 @@ def already_here(dest, size, step, read):
                 raise FileExistsError(dest)
     print(f"{dest} is already complete", file=sys.stderr)
     return True
+
+
+def new_partial(dest):
+    """Open a new incomplete file without touching an older one."""
+    for n in range(100):
+        partial = dest.with_name(f"{dest.name}.{n}.part" if n else dest.name + ".part")
+        try:
+            return partial, partial.open("xb")
+        except FileExistsError:
+            continue
+    raise RuntimeError(f"too many incomplete files of {dest}")
 
 
 def publish(partial, dest):
@@ -474,8 +485,8 @@ def main():
             dest = a.out / o["name"]
             if dest.exists():
                 raise FileExistsError(dest)
-            partial = dest.with_name(dest.name + ".part")
-            with partial.open("wb") as f:
+            partial, f = new_partial(dest)
+            with f:
                 code, _ = ptp.call(0x1009, o["handle"], sink=f.write)
             if code != 0x2001:
                 sys.exit(f"GetObject: {code:#06x}. The incomplete file is {partial}")
