@@ -9,6 +9,7 @@ import time
 import numpy as np
 
 from .preview import raw_monitor, lossless_monitor
+from .scopes import SoundMeter
 from .rawusb_session import stream, mirror, RawUsbSession, SharedPTP
 
 RESERVE = 256 << 20
@@ -55,6 +56,9 @@ class Take:
         self.decoder = Path(__file__).parent / "build" / "lj92"
         self.monitor_error = "" if self.decoder.is_file() else "Build preview with make preview"
         self.decoded = deque(maxlen=1)
+        self.scope = None
+        self.sound = SoundMeter()
+        self.sound_blocks = deque()     # filled here, read by the window
         self.next_decode = 0
         self.decode_job = None
         self.card = None
@@ -128,7 +132,8 @@ class Take:
 
     def decode(self, block):
         try:
-            self.decoded.append(lossless_monitor(self.decoder, block, self.geometry))
+            image, self.scope = lossless_monitor(self.decoder, block, self.geometry)
+            self.decoded.append(image)
         except Exception as error:
             self.monitor_error = f"Preview unavailable · {error}"
 
@@ -146,6 +151,8 @@ class Take:
               and (not self.decode_job or self.decode_job.done())):
             self.next_decode = time.monotonic() + 0.08
             self.decode_job = self.pool.submit(self.decode, data)
+        elif data[:4] == b"AUDF":
+            self.sound_blocks.append(bytes(data[24 + struct.unpack_from("<I", data, 20)[0]:]))
         self.progress(frames, size)
 
     def mirror_take(self, transport):

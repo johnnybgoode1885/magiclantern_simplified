@@ -1,4 +1,5 @@
 """Console surfaces and preview overlays."""
+from .scopes import draw_scope, draw_sound
 from PySide6.QtCore import Qt, QRectF, QPointF
 from PySide6.QtGui import QPainter, QColor, QPen, QFont, QLinearGradient, QPainterPath
 from PySide6.QtWidgets import (QWidget, QPushButton, QLabel, QComboBox, QHBoxLayout,
@@ -108,6 +109,9 @@ class Page(QScrollArea):
 
 
 class Monitor(QWidget):
+    scopes = True
+    scope = sound = None
+
     def __init__(self):
         super().__init__()
         self.image = None
@@ -131,6 +135,10 @@ class Monitor(QWidget):
             box.moveCenter(rect.center())
             p.setRenderHint(QPainter.SmoothPixmapTransform)
             p.drawImage(box, self.image)
+            if self.scopes and self.scope:
+                draw_scope(p, box, self.scope)
+            if self.scopes and self.sound:
+                draw_sound(p, box, self.sound)
         else:
             glow = QLinearGradient(0, 0, rect.width(), rect.height())
             glow.setColorAt(0, QColor("#192630"))
@@ -180,6 +188,9 @@ def make_monitor(software=False):
                     context.doneCurrent()
 
                     class GLMonitor(QOpenGLWidget):
+                        scopes = True
+                        scope = sound = None
+
                         def paintGL(self):
                             Monitor.paintEvent(self, None)
 

@@ -1219,6 +1219,7 @@ mcp_menu_item host_menu[] = {
     {.menu = "Movie", .name = "RAW video", .number = 1, .max = 1, .choices = menu_onoff},
     {.menu = "RAW video", .name = "Frame rate", .number = 1, .handler = 1, .max = 1},
     {.menu = "RAW video", .name = "1080p format", .number = 1, .handler = 1, .max = 6},
+    {.menu = "RAW video", .name = "Pre-record", .number = 1, .max = 4},
     {.menu = "RAW video", .name = "4K on two cards", .number = 1, .handler = 1, .max = 1},
     {.menu = "Movie", .name = "Two-card RAW", .number = 1, .max = 1},
     {.menu = "RAW video", .name = "Sound", .number = 1, .value = 1, .max = 2},

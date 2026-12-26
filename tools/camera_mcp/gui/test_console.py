@@ -6,17 +6,22 @@ import time
 import unittest
 import subprocess
 import threading
+import numpy as np
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtCore import QSettings
+from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 from .main_window import MainWindow
 from .preview import uyvy_to_qimage
 from .recorder import Take, stream, RawUsbSession, SharedPTP, RESERVE
 from .session import CameraSession
-from .settings import SHUTTER, APERTURE, ISO
+from .scopes import SoundMeter, display_scope, raw_scope, FLOOR
+from .usb_setup import UsbSetup
+from .settings import Controller, SHUTTER, APERTURE, ISO
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "modules/usbplus/tests"))
@@ -27,6 +32,11 @@ import stream_ingest as fixture
 class TestConsole(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # Keep the operator's own console preferences out of the tests.
+        cls.prefs = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.prefs.cleanup)
+        for form in (QSettings.NativeFormat, QSettings.IniFormat):
+            QSettings.setPath(form, QSettings.UserScope, cls.prefs.name)
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
@@ -187,6 +197,160 @@ class TestConsole(unittest.TestCase):
             w.backend.setCurrentIndex(i)
             self.app.processEvents()
             self.assertGreater(w.routes.count(), 0)
+
+    def camera(self):
+        s = Controller("fake", "control")
+        s.open()
+        self.addCleanup(s.close)
+        time.sleep(1)       # stay under the camera's request limit
+        return s
+
+    def settings(self, s):
+        u = UsbSetup(s)
+        state = u.inspect()
+        return (state["liveview"], [u.canon(k) for k in ("iso", "movie_format", "high_frame_rate")], state["mode"],
+                [u.invoke("ml_menu_get", menu=m, entry=e)["value"] for m, e in
+                 (("Movie", "RAW video"), ("RAW video", "1080p format"), ("RAW video", "Pre-record"))])
+
+    def test_usb_setup_and_restore(self):
+        for start in ("photo", "video"):
+            with self.subTest(start=start):
+                s = self.camera()
+                s.invoke("camera_mode_set", mode=start)
+                s.invoke("liveview_" + ("enable" if start == "video" else "disable"))
+                s.invoke("canon_settings_set", key="movie_format", value="4k-25-mjpeg")
+                s.invoke("ml_menu_set", menu="RAW video", entry="Pre-record", value=2)
+                before = self.settings(s)
+                saved, sent = [], []
+                u = UsbSetup(s, saved=saved.append)
+                invoke = s.invoke
+                def spy(name, **args):
+                    if name == "canon_settings_set" and args["key"] == "movie_format":
+                        now = invoke("camera_state")
+                        sent.append((now["mode"], now["liveview"]))
+                    return invoke(name, **args)
+                s.invoke = spy
+                time.sleep(1)
+                u.prepare(800)
+                self.assertEqual(self.settings(s), ("on", ["800", "fhd-25-all-i", "off"], "video", [1, 1, 0]))
+                time.sleep(1)
+                u.restore()
+                self.assertEqual(self.settings(s), before)
+                self.assertEqual(sent, [("photo", "off")] * 2)     # never in movie Live View
+                self.assertEqual((len(saved), saved[1]), (2, None))
+
+    def test_usb_setup_undoes_a_failure(self):
+        s = self.camera()
+        before = self.settings(s)
+        invoke = s.invoke
+        def fails(name, **args):
+            if name == "ml_menu_set" and args["value"] == 1 and args["entry"] == "1080p format":
+                raise RuntimeError("menu refused")
+            return invoke(name, **args)
+        s.invoke = fails
+        u = UsbSetup(s)
+        self.assertRaisesRegex(RuntimeError, "menu refused. Your settings are restored", u.prepare, 800)
+        self.assertEqual(self.settings(s), before)
+        self.assertIsNone(u.before)
+
+    def test_usb_setup_refuses_auto_iso(self):
+        s = self.camera()
+        before = self.settings(s)
+        u = UsbSetup(s)
+        u.canon = lambda key: "0" if key == "iso" else "off"
+        self.assertRaisesRegex(RuntimeError, "fixed ISO", u.prepare, None)
+        self.assertEqual(self.settings(s), before)
+
+    def test_expired_lease_is_renewed_once(self):
+        s = self.camera()
+        rpc, calls = s.tx.rpc, []
+        def refuse(times):
+            def call(message):
+                calls.append(message)
+                if len(calls) <= times:
+                    raise RuntimeError("SUBMIT failed 0x2002")
+                return rpc(message)
+            return call
+        s.tx.rpc = refuse(1)
+        self.assertTrue(s.call_tool("camera_state")["ok"])
+        self.assertEqual(len(calls), 2)
+        calls.clear()
+        s.tx.rpc = refuse(9)
+        self.assertRaisesRegex(RuntimeError, "0x2002", s.call_tool, "camera_state")
+        self.assertEqual(len(calls), 2)
+
+    def test_raw_scope(self):
+        black, white = 2048, 16383
+        plane = np.full((64, 64), black + (white - black) // 16, np.uint16)
+        red = plane.copy()
+        red[:16] = white
+        s = raw_scope(red, plane, plane, plane, black, white)
+        self.assertAlmostEqual(s.clipped, .25)
+        self.assertEqual([int(r.argmax()) for r in s.histogram[1:]], [int(8 / 12 * 95)] * 2)   # 4 stops below white
+        self.assertGreater(s.histogram[0][95], .2)
+        self.assertEqual((s.overlay.pixelColor(0, 0).alpha(), s.overlay.pixelColor(0, 40).alpha()), (255, 0))
+        self.assertEqual(raw_scope(plane, plane, plane, plane, black, white).clipped, 0)
+        image = QImage(64, 32, QImage.Format.Format_RGB888)
+        image.fill(0xffffffff)
+        self.assertEqual(display_scope(image).clipped, 1)
+
+    def test_sound_meter(self):
+        m = SoundMeter()
+        self.assertEqual(m.read(0)[:2], (FLOOR, FLOOR))
+        half = np.full(48000, 16384, "<i2")
+        m.add(half.tobytes())
+        rms, peak, behind = m.read(10)
+        self.assertAlmostEqual(peak, -6.02, 2)
+        self.assertAlmostEqual(rms, -6.02, 2)
+        self.assertAlmostEqual(behind, .96)
+        self.assertAlmostEqual(m.read(10.5)[2], .48)       # real speed
+        m.add(np.array([0, 32767, -32768], "<i2").tobytes())
+        self.assertEqual(m.clipped, 2)
+
+    def test_window_usb_setup(self):
+        w = MainWindow("fake", "control")
+        self.addCleanup(w.close)
+        w.show()
+        def idle():
+            deadline = time.monotonic() + 12
+            while w.job and time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(.005)
+            self.assertFalse(w.job, w.history.toPlainText())
+        self.assertIn("min", w.free.text())
+        w.connection.click()
+        idle()
+        before = self.settings(w.session)
+        time.sleep(1)
+        w.prepare.click()
+        idle()
+        self.assertTrue(w.setup, w.history.toPlainText())
+        self.assertEqual(w.prepare.text(), "Restore camera")
+        w.folder.setText(self.folder)
+        w.rec.click()
+        seen = []
+        deadline = time.monotonic() + 12
+        while w.job and time.monotonic() < deadline:
+            self.app.processEvents()
+            if w.monitor.scope and w.monitor.sound:
+                seen.append((w.monitor.scope.title, w.monitor.sound[1]))
+                w.grab()
+            time.sleep(.005)
+        self.assertIn(("RAW", FLOOR), seen)
+        self.assertIsNone(w.monitor.sound)
+        time.sleep(1)
+        # A second panel finds the saved settings.
+        w.setup = None
+        w.find_setup()
+        self.assertEqual(w.prepare.text(), "Restore camera")
+        w.prepare.click()
+        idle()
+        self.assertIsNone(w.setup, w.history.toPlainText())
+        self.assertEqual(self.settings(w.session), before)
+        w.find_setup()
+        self.assertIsNone(w.setup)
+        w.connection.click()
+        idle()
 
     def test_shared_ptp(self):
         tx = SimpleNamespace(tid=21, broken=False, _rx=b"", ep_in=None, ep_out=None,

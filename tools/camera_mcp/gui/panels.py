@@ -2,6 +2,7 @@
 from pathlib import Path
 from PySide6.QtWidgets import QSpinBox, QLineEdit, QFileDialog
 from .widgets import Page, combo, button, label
+from .usb_setup import DEFAULT_ISO
 from .settings import MOVIE, RAW_FORMATS, AREAS, DCI, exposure_choices
 from .rawusb_session import control
 from .catalog import Browser
@@ -46,6 +47,13 @@ class Panels:
             self.movie_page()
             self.ml_page()
             self.system_page()
+        self.setup_iso.clear()
+        self.setup_iso.addItem("ISO as set", None)
+        if not raw:
+            for name, code in exposure_choices(fake)["iso"].items():
+                if code:
+                    self.setup_iso.addItem("ISO " + name, code)
+            self.setup_iso.setCurrentIndex(self.setup_iso.findText(DEFAULT_ISO))
         self.configure()
 
     def page(self, name):

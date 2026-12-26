@@ -13,8 +13,10 @@ from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
 from .panels import Panels
 from .preview import mcp_image, uyvy_to_qimage
 from .rawusb_session import RawUsbSession, SharedPTP, stream
-from .recorder import Take
+from .recorder import Take, RESERVE
+from .scopes import display_scope
 from .settings import Controller
+from .usb_setup import UsbSetup
 from .widgets import STYLE, button, combo, label, make_monitor, row
 
 
@@ -27,7 +29,9 @@ class MainWindow(QMainWindow, Panels):
         self.started = self.next_frame = self.next_disk = 0
         self.fast_session = None
         self.live = False
+        self.rate = 0
         self.prefs = QSettings("MagicLantern", "5D4 Console")
+        self.setup = None
         self.setWindowTitle("5D IV   /   Camera console")
         self.resize(1280, 810)
         self.setStyleSheet(STYLE)
@@ -66,10 +70,14 @@ class MainWindow(QMainWindow, Panels):
         self.preview = button("Preview", self.toggle_preview)
         grid = button("Grid", self.toggle_grid)
         grid.setCheckable(True)
+        scopes = button("Scopes", self.toggle_scopes)
+        scopes.setToolTip("Histogram, clipped areas in red stripes, and the sound level while recording to the PC")
+        scopes.setCheckable(True)
+        scopes.setChecked(True)
         self.source = label("STANDBY", "section")
         self.resolution = label(renderer, "muted")
         self.photo = button("Take photo", lambda: self.call("photo_capture", destination="card", autofocus=False))
-        left.addLayout(row(self.source, self.resolution, None, grid, self.fast, self.preview, self.photo))
+        left.addLayout(row(self.source, self.resolution, None, grid, scopes, self.fast, self.preview, self.photo))
         left.addWidget(self.monitor, 1)
         self.info = label("No camera data", "muted", True)
         left.addWidget(self.info)
@@ -81,7 +89,14 @@ class MainWindow(QMainWindow, Panels):
         self.rec.setMinimumWidth(146)
         left.addLayout(row(self.routes, None, self.clock, self.rec))
         self.guide = label("", "muted", True)
-        left.addWidget(self.guide)
+        self.guide.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.setup_iso = combo([])
+        self.setup_iso.setFixedWidth(128)
+        self.setup_iso.setAccessibleName("ISO for USB recording")
+        self.prepare = button("Set up camera", self.prepare_usb)
+        self.prepare.setToolTip("1080p25 movie Live View, ML RAW 14-bit lossless and a fixed ISO. "
+                                "Restore puts your settings back.")
+        left.addLayout(row(self.guide, self.setup_iso, self.prepare))
         self.folder = QLineEdit(self.prefs.value("folder", str(Path.home())))
         self.folder.setAccessibleName("PC output folder")
         self.free = label("", "muted")
@@ -106,6 +121,7 @@ class MainWindow(QMainWindow, Panels):
         layout.addWidget(self.history)
         self.backend.currentIndexChanged.connect(self.rebuild)
         self.routes.currentIndexChanged.connect(self.configure)
+        self.routes.currentIndexChanged.connect(self.disk)
         self.profile.currentIndexChanged.connect(self.configure)
         self.folder.textChanged.connect(self.disk)
         self.rebuild()
@@ -138,10 +154,18 @@ class MainWindow(QMainWindow, Panels):
             w.setEnabled(idle and route in ("usb_only","mirror","direct"))
         if raw and hasattr(self, "limit"):
             self.limit.setEnabled(route == "direct")
+        setup = route == "usb_only" and not raw and writable
+        self.setup_iso.setVisible(setup)
+        self.prepare.setVisible(setup)
+        self.setup_iso.setEnabled(online and idle and not self.setup)
+        self.prepare.setEnabled(online and idle)
+        self.prepare.setText("Restore camera" if self.setup else "Set up camera")
         if route == "usb_only":
             msg = "2232 × 1261  ·  14-bit lossless  ·  25p  ·  48 kHz mono  ·  PC only"
             msg += ("  ·  SIMULATED" if self.backend.currentData()=="fake" else
-                    "  ·  Use 1080p25 Live View, ML RAW 14-bit lossless, pre-record off.")
+                    "  ·  Camera is set up." if self.setup else
+                    "  ·  Use 1080p25 Live View, ML RAW 14-bit lossless, pre-record off." if raw else
+                    "  ·  Set up the camera, then record.")
         elif route == "mirror":
             msg = "Extended RAW  ·  up to 2232 × 1261  ·  LJ92 + optional PCM  ·  1080p25"
             msg += ("  ·  Start and stop on body after arming." if raw else
@@ -200,7 +224,7 @@ class MainWindow(QMainWindow, Panels):
     def connect_camera(self):
         if self.session:
             self.pause()
-            self.submit("Disconnect", self.session.close, self.disconnected)
+            self.submit("Disconnect", self.leave, self.disconnected)
             return
         backend = self.backend.currentData()
         if backend == "usb" and self.profile.currentText() != "read-only" and not os.getenv("CAMERA_MCP_GRANT_KEY_FILE"):
@@ -219,9 +243,63 @@ class MainWindow(QMainWindow, Panels):
             self.monitor.detail = "Start preview in movie Live View"
             self.monitor.update()
             self.telemetry(state)
+            self.find_setup()
         self.submit("Connect", s.connect if backend=="rawusb" else s.open, ready)
 
+    def setup_key(self):
+        return "usb_setup/" + ("fake" if self.backend.currentData() == "fake" else
+                               str(self.session.hello.get("serial") or "camera"))
+
+    def usb_setup(self, before=None):
+        key = self.setup_key()
+        def saved(settings):    # runs on the camera thread, so it needs its own QSettings
+            prefs = QSettings("MagicLantern", "5D4 Console")
+            if settings:
+                prefs.setValue(key, json.dumps(settings))
+            else:
+                prefs.remove(key)
+        return UsbSetup(self.session, before, saved)
+
+    def find_setup(self):
+        """A panel that was killed after a setup can still restore the camera."""
+        if isinstance(self.session, Controller) and self.profile.currentText() != "read-only":
+            before = self.prefs.value(self.setup_key())
+            if before:
+                self.setup = self.usb_setup(json.loads(before))
+                self.log("The camera still has the USB recording setup. Restore camera puts your settings back.")
+
+    def prepare_usb(self):
+        self.pause()
+        if self.setup:
+            def restored(state):
+                self.setup = None
+                self.telemetry(state)
+                self.log("Your camera settings are back")
+            self.submit("Restore camera", self.setup.restore, restored)
+            return
+        iso = self.setup_iso.currentData()
+        setup = self.usb_setup()
+        def work():
+            try:
+                return setup.prepare(iso)
+            finally:
+                # A failed setup that could not be undone can still be restored by hand.
+                self.setup = setup if setup.before else None
+        def ready(state):
+            self.telemetry(state)
+            self.log("Ready to record to the PC")
+        self.submit("Set up camera", work, ready)
+
+    def leave(self):
+        """Restore first, then close. The snapshot stays saved if that fails."""
+        try:
+            if self.setup:
+                self.setup.restore()
+        finally:
+            self.session.close()
+
     def disconnected(self, result):
+        self.setup = None
         if self.browser:
             self.browser.reset()
         self.session = None
@@ -285,6 +363,10 @@ class MainWindow(QMainWindow, Panels):
         self.monitor.grid = not self.monitor.grid
         self.monitor.update()
 
+    def toggle_scopes(self):
+        self.monitor.scopes = not self.monitor.scopes
+        self.monitor.update()
+
     def pause(self):
         if self.live and isinstance(self.session, Controller):
             self.io.submit(self.session.close_stream)
@@ -292,7 +374,7 @@ class MainWindow(QMainWindow, Panels):
         self.live = False
         self.fast.setEnabled(True)
         self.preview.setText("Preview")
-        self.monitor.image = None
+        self.monitor.image = self.monitor.scope = None
         self.monitor.update()
         self.source.setText("STANDBY")
         self.resolution.clear()
@@ -326,8 +408,10 @@ class MainWindow(QMainWindow, Panels):
     @staticmethod
     def frame(session):
         if isinstance(session, RawUsbSession):
-            return uyvy_to_qimage(*session.fetch_preview())
-        return mcp_image(*session.fetch_preview_bytes())
+            image = uyvy_to_qimage(*session.fetch_preview())
+        else:
+            image = mcp_image(*session.fetch_preview_bytes())
+        return image, display_scope(image) if image is not None else None
 
     def choose_folder(self):
         folder = QFileDialog.getExistingDirectory(self, "PC destination", self.folder.text())
@@ -338,10 +422,21 @@ class MainWindow(QMainWindow, Panels):
     def reveal_folder(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(self.folder.text()).expanduser().resolve())))
 
+    def pc_rate(self):
+        """Bytes per second of the running take, of the last lossless take, or the highest rate measured so far."""
+        if self.routes.currentData() == "direct":
+            return stream.SIZE * stream.FPS
+        if self.take and self.rate:
+            return self.rate
+        return float(self.prefs.value("lossless_rate", 87e6))
+
     def disk(self):
         try:
             free = shutil.disk_usage(Path(self.folder.text()).expanduser()).free
-            self.free.setText(f"{free / 1e9:.1f} GB free")
+            left = max(0, free - RESERVE) / self.pc_rate()
+            left = f"≈ {left/60:.0f} min" if left >= 120 else f"≈ {left:.0f} s"
+            self.free.setText(f"{free / 1e9:.1f} GB free" +
+                              (f"  ·  {left}" if self.routes.currentData() in ("usb_only","mirror","direct") else ""))
         except OSError:
             self.free.setText("Invalid folder")
         self.next_disk = time.monotonic()+2
@@ -413,7 +508,7 @@ class MainWindow(QMainWindow, Panels):
             self.log(err, True)
             return
         self.take = t
-        self.started = 0
+        self.started = self.rate = 0
         self.stats_label.setText(t.path.name)
         limit = self.limit.value() if isinstance(self.session, RawUsbSession) else 0
         self.submit("PC take " + str(t.path), lambda: t.run(self.session, limit), self.saved)
@@ -423,6 +518,8 @@ class MainWindow(QMainWindow, Panels):
         missing = report.get("missing_time_slots", report.get("estimated_skips", 0))
         gaps = report.get("missing_ordinals", 0)
         size = f'{report["width"]} × {report["height"]}' if t.lossless else "1824 × 774"
+        if t.lossless and not t.simulate and report["frames"] >= 250:
+            self.prefs.setValue("lossless_rate", report["video_bytes"] / report["frames"] * 25 + 96000)
         self.stats_label.setText(f'{size}   ·   {report["frames"]} frames   ·   {missing} estimated skips')
         warning = report.get("warning") or ("Check card stop" if not report.get("card_stop", {}).get("ok",True) else "")
         self.history.appendPlainText(f"{t.path}\n" + json.dumps(report, indent=2))
@@ -437,9 +534,9 @@ class MainWindow(QMainWindow, Panels):
             f, self.preview_job = self.preview_job, None
             if self.live:
                 try:
-                    img = f.result()
+                    img, scope = f.result()
                     if img is not None:
-                        self.monitor.image = img
+                        self.monitor.image, self.monitor.scope = img, scope
                         self.monitor.update()
                         self.source.setText("LIVE")
                         self.resolution.setText(f"{img.width()} × {img.height()}")
@@ -455,8 +552,13 @@ class MainWindow(QMainWindow, Panels):
             if t.geometry:
                 self.resolution.setText(f"{t.geometry[0]} × {t.geometry[1]}   ·   LJ92")
             if t.decoded:
-                self.monitor.image = t.decoded.pop()
+                self.monitor.image, self.monitor.scope = t.decoded.pop(), t.scope
                 self.monitor.update()
+            while t.sound_blocks:
+                t.sound.add(t.sound_blocks.popleft())
+                self.monitor.sound = True
+            if self.monitor.sound:
+                self.monitor.sound = (*t.sound.read(now), t.sound.clipped)
             if t.latest:
                 n, size, skips, img = t.latest.pop()
                 if n and not self.started:
@@ -468,6 +570,8 @@ class MainWindow(QMainWindow, Panels):
                     self.source.setText("REC   /   PC")
                 elapsed = now-self.started
                 rate = f"   ·   {size/elapsed/1e6:.1f} MB/s" if self.started and elapsed>0.5 else ""
+                if self.started and elapsed > 2:
+                    self.rate = size / elapsed
                 self.stats_label.setText(f"{n} frames   ·   {size/1e6:.1f} MB" + rate +
                                     (f"   ·   ≈{skips} skips" if skips is not None else ""))
             self.monitor.caption = t.phase
@@ -497,7 +601,7 @@ class MainWindow(QMainWindow, Panels):
                     self.source.setText("STANDBY")
                     self.monitor.caption = "Monitor ready"
                     self.monitor.detail = "Start preview in movie Live View"
-                    self.monitor.image = None
+                    self.monitor.image = self.monitor.scope = self.monitor.sound = None
                     self.monitor.update()
                 self.configure()
 
@@ -513,6 +617,6 @@ class MainWindow(QMainWindow, Panels):
         self.timer.stop()
         self.pause()
         if self.session:
-            self.io.submit(self.session.close)
+            self.io.submit(self.leave)
         self.io.shutdown(wait=True)
         event.accept()

@@ -36,9 +36,10 @@ def mcp_image(data, meta):
 
 
 def lossless_monitor(decoder, data, geometry):
-    """Decode one disposable preview copy, downsample 2×2 GBRG cells to RGB."""
+    """Decode one disposable preview copy, downsample 2×2 GBRG cells to RGB. Returns the picture and its scope."""
     import struct
     import subprocess
+    from .scopes import raw_scope
     from .rawusb_session import mirror
     width, height, black, white = geometry
     gap, = struct.unpack_from("<I", data, 28)
@@ -52,4 +53,5 @@ def lossless_monitor(decoder, data, geometry):
                     cells[::2, 1::2]), axis=2)
     lut = np.sqrt(np.clip((np.arange(16384)-black)/max(1,white-black), 0, 1))
     buf = (lut*255).astype(np.uint8)[rgb]
-    return QImage(buf.data, width//2, height//2, buf.strides[0], QImage.Format.Format_RGB888).copy()
+    image = QImage(buf.data, width//2, height//2, buf.strides[0], QImage.Format.Format_RGB888).copy()
+    return image, raw_scope(cells[1::2, ::2], cells[::2, ::2], cells[1::2, 1::2], cells[::2, 1::2], black, white)
