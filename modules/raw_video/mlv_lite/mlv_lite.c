@@ -3351,6 +3351,12 @@ int write_frames(FILE **pf, void *ptr, int group_size, int num_frames, int card_
 
         int next = mlv_chunk + 1;
         get_next_chunk_file_name(raw_movie_filename, next, chunk_filename[card_index], card_index);
+        uint32_t old_size;
+        if (FIO_GetFileSize(chunk_filename[card_index], &old_size) == 0 && old_size != 0)
+        {
+            NotifyBox(5000, "%s already exists", chunk_filename[card_index]);
+            return 0;
+        }
         FILE *g = FIO_CreateFile(chunk_filename[card_index]);
         if (!g)
             return 0;
