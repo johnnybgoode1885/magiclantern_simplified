@@ -19,6 +19,7 @@ static volatile int files_ready;
 static unsigned files_checked,files_waiting;
 enum { LOOK_VHS=4 };                                 /* BURN_VHS of burn.h */
 enum { CHECK_MS=1000, BUSY_MS=3000 };
+enum { FILES_STALE=-2 };                                /* apply again, also without a look (-1) */
 
 /* Give a photo in progress time to finish, but never wait for good. */
 static int files_busy(void) {
@@ -94,7 +95,7 @@ static void files_poll(int allowed) {
     if(load_request && !RECORDING && !stop && !ml_shutdown_requested) {
         int i=load_request-1;load_request=0;
         if((unsigned)i<4) load_cube(i);
-        if(files) files->id=-1;
+        if(files) files->id=FILES_STALE;
     }
     struct look look;
     const char *name="Original";
@@ -116,7 +117,7 @@ static void files_poll(int allowed) {
     if(!files) {
         files=malloc(sizeof(*files));
         if(!files) {status="No memory";enabled=0;return;}
-        files->base=0;files->id=-1;
+        files->base=0;files->id=FILES_STALE;
         for(int i=0;i<LIVE_TABLES;i++) files->source[i]=-1;
         files_checked=get_ms_clock()-CHECK_MS;
     }
@@ -125,7 +126,7 @@ static void files_poll(int allowed) {
         if(now-files_checked>=CHECK_MS) {
             files_checked=now;
             /* Canon loaded its tables again. Apply the look once more. */
-            if(lucky_base()!=files->base || !tables_equal(files->base,files->ours)) files->id=-1;
+            if(lucky_base()!=files->base || !tables_equal(files->base,files->ours)) files->id=FILES_STALE;
         }
         if(files->id==id) {status=name;files_ready=1;return;}
     }
