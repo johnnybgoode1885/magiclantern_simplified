@@ -1,4 +1,5 @@
 """Canon's own tethering commands (PTP), next to the MCP wire. They work without a memory card write."""
+import re
 import struct
 import time
 from pathlib import Path
@@ -29,8 +30,14 @@ def records(data):
 
 def file_of(kind, body):
     """(handle, size, name) of a finished picture."""
-    size, name = (0x14, 0x20) if kind == ADDED else (0x0C, 0x14)
-    return u32(body, 0), u32(body, size), body[name:].split(b"\0")[0].decode("ascii", "replace")
+    size = 0x14 if kind == ADDED else 0x0C
+    # Bodies differ in where the name starts, so look for it by its shape.
+    name = re.search(rb"[A-Za-z0-9_]{8}\.[A-Za-z0-9]{3}", body[size + 4:])
+    return u32(body, 0), u32(body, size), name.group().decode() if name else ""
+
+
+def suffix(start):
+    return ".CR2" if start[:4] == b"II*\0" and start[8:10] == b"CR" else ".JPG" if start[:2] == b"\xff\xd8" else ".bin"
 
 
 class CanonRemote:
@@ -121,9 +128,10 @@ class CanonRemote:
         return saved
 
     def fetch(self, handle, size, name, folder):
-        safe = "".join(c for c in name if c.isalnum() or c in "._-") or "picture"
-        target = new_file(folder, safe)
+        first = self.command(PART, handle, 0, min(CHUNK, size), reply=True)
+        target = new_file(folder, name or time.strftime("photo-%Y%m%d-%H%M%S") + suffix(first))
         with target.open("xb") as f:
+            f.write(first)
             while f.tell() < size:
                 part = self.command(PART, handle, f.tell(), min(CHUNK, size - f.tell()), reply=True)
                 if not part:

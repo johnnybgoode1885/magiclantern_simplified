@@ -61,7 +61,7 @@ class CanonBody:
             self.pressed.clear()
         elif code == canon_remote.RELEASE_OFF and not self.silent:
             assert self.props[canon_remote.DESTINATION] == canon_remote.TO_PC
-            self.events.append(self.event(canon_remote.TRANSFER, 77, 0, 0, len(self.picture), 0, tail=b"IMG_1.CR2\0"))
+            self.events.append(self.event(canon_remote.TRANSFER, 77, 0, 0, len(self.picture), 0, tail=b"IMGL9801.CR2\0"))
         elif code == canon_remote.PART:
             _, at, size = params
             return 0x2001, self.picture[at:at + size]
@@ -415,12 +415,20 @@ class TestConsole(unittest.TestCase):
         self.assertEqual(len(files), 2, w.history.toPlainText())
         self.assertTrue(all(f.stat().st_size == 7 for f in files))
 
+    def test_picture_name(self):
+        cases = [(b"\0" * 8 + b"IMGL9801.CR2\0", "IMGL9801.CR2"), (b"\0" * 4 + b"IMGL9801.JPG\0", "IMGL9801.JPG"), (b"0\0\0\0", "")]
+        for tail, name in cases:
+            body = struct.pack("<4I", 77, 0xB103, 0, 1000) + tail
+            self.assertEqual(canon_remote.file_of(canon_remote.TRANSFER, body), (77, 1000, name))
+        self.assertEqual(canon_remote.suffix(b"II*\0\x10\0\0\0CR\2\0"), ".CR2")
+        self.assertEqual(canon_remote.suffix(b"\xff\xd8\xff"), ".JPG")
+
     def test_photo_straight_to_the_pc(self):
         tx = CanonBody()
         remote = canon_remote.CanonRemote(tx)
         self.assertEqual(remote.programs(), ["Tv", "Av"])
         files = remote.shoot_to_pc(self.folder, 5)
-        self.assertEqual([Path(f).name for f in files], ["IMG_1.CR2"])
+        self.assertEqual([Path(f).name for f in files], ["IMGL9801.CR2"])
         self.assertEqual(Path(files[0]).read_bytes(), tx.picture)
         self.assertEqual(tx.props[canon_remote.DESTINATION], 2)     # back to the card
         self.assertEqual(tx.done, [77])
