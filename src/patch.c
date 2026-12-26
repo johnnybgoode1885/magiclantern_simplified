@@ -80,6 +80,7 @@ int apply_patches(struct patch *patches, uint32_t count)
 
     /* ensure thread safety */
     uint32_t old_int = cli();
+    const uint32_t first_patch = num_patches;
     uint32_t c = 0;
     for (; c < count; c++)
     {
@@ -218,9 +219,12 @@ end:
 
         // undo any prior patches, we want all or none to be applied,
         // so state is consistent.
-        for (uint32_t c = 0; c < count; c++)
+        // Patches from index c on were not applied by us. In particular,
+        // a refused address may hold somebody else's patch; leave it alone.
+        // Use our own records: apply_patch may have changed patches[c].addr.
+        while (c-- > 0)
         {
-            unpatch_memory((uint32_t)(patches[c].addr));
+            unpatch_memory((uint32_t)(patches_global[first_patch + c].addr));
         }
     }
     sei(old_int);
