@@ -122,8 +122,14 @@ static int GetMaxRegionForAllocateMemory()
 
 int GetFreeMemForMalloc()
 {
+#ifndef MALLOC_STRUCT_ADDR
+    // Address not found yet for this camera.  Report no free memory,
+    // so the other allocators are used.
+    return 0;
+#else
     struct malloc_status *m_status = (struct malloc_status *)MALLOC_STRUCT_ADDR;
     return m_status->total_size_external - m_status->used_size;
+#endif
 }
 
 // This is for tracking allocs from malloc_aligned(),
