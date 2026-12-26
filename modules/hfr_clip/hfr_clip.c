@@ -372,11 +372,27 @@ static void clip_task(void *unused)
     busy = 0;
 }
 
+int hfr_clip_run(void)
+{
+    if (busy || not_ready()) return 0;
+    unsigned irq = cli();
+    if (busy) { sei(irq); return 0; }
+    busy = 1;
+    sei(irq);
+#ifdef HOST
+    task_create("hfr_clip", 0x1C, 0x2000, clip_task, 0);
+#else
+    if (task_create("hfr_clip", 0x1C, 0x2000, clip_task, 0) & 1) {
+        busy = 0;
+        return 0;
+    }
+#endif
+    return 1;
+}
+
 static MENU_SELECT_FUNC(clip_select)
 {
-    if (busy || not_ready()) return;
-    busy = 1;
-    task_create("hfr_clip", 0x1C, 0x2000, clip_task, 0);
+    hfr_clip_run();
 }
 
 static MENU_UPDATE_FUNC(clip_update)
@@ -424,6 +440,7 @@ static unsigned int hfr_clip_init(void)
 
 static unsigned int hfr_clip_deinit(void)
 {
+    if (busy) return 1;
     menu_remove("Movie", hfr_clip_menu, COUNT(hfr_clip_menu));
     return 0;
 }
