@@ -216,6 +216,7 @@ fn runDarkSubtract(allocator: std.mem.Allocator, args: [][:0]u8) !u8 {
     var sample_count: u64 = 0;
     defer if (running_sum) |s| allocator.free(s);
 
+    var raster: mlv.Raster = .{};
     for (inputs) |in_path| {
         var file = std.fs.cwd().openFile(in_path, .{}) catch |err| {
             try stderr.print("raw-stack dark-subtract: cannot open '{s}': {s}\n", .{ in_path, @errorName(err) });
@@ -224,6 +225,7 @@ fn runDarkSubtract(allocator: std.mem.Allocator, args: [][:0]u8) !u8 {
         defer file.close();
 
         var reader = mlv.Reader.init(allocator, file.reader().any());
+        reader.raster = &raster;
         defer reader.deinit();
 
         while (try reader.next()) |hdr| {
@@ -391,6 +393,7 @@ fn runSigmaStack(allocator: std.mem.Allocator, args: [][:0]u8) !u8 {
     }
     var samples_initialized = false;
 
+    var raster: mlv.Raster = .{};
     for (inputs) |in_path| {
         var file = std.fs.cwd().openFile(in_path, .{}) catch |err| {
             try stderr.print("raw-stack sigma-stack: cannot open '{s}': {s}\n", .{ in_path, @errorName(err) });
@@ -399,6 +402,7 @@ fn runSigmaStack(allocator: std.mem.Allocator, args: [][:0]u8) !u8 {
         defer file.close();
 
         var reader = mlv.Reader.init(allocator, file.reader().any());
+        reader.raster = &raster;
         defer reader.deinit();
 
         while (try reader.next()) |hdr| {
@@ -627,6 +631,7 @@ fn runMedianFrame(allocator: std.mem.Allocator, args: [][:0]u8) !u8 {
     }
     var samples_initialized = false;
 
+    var raster: mlv.Raster = .{};
     for (inputs) |in_path| {
         var file = std.fs.cwd().openFile(in_path, .{}) catch |err| {
             try stderr.print("raw-stack median-frame: cannot open '{s}': {s}\n", .{ in_path, @errorName(err) });
@@ -635,6 +640,7 @@ fn runMedianFrame(allocator: std.mem.Allocator, args: [][:0]u8) !u8 {
         defer file.close();
 
         var reader = mlv.Reader.init(allocator, file.reader().any());
+        reader.raster = &raster;
         defer reader.deinit();
 
         while (try reader.next()) |hdr| {
@@ -855,6 +861,7 @@ fn runMeanFrame(allocator: std.mem.Allocator, args: [][:0]u8) !u8 {
     var sample_count: u64 = 0;
     defer if (running_sum) |s| allocator.free(s);
 
+    var raster: mlv.Raster = .{};
     for (inputs) |in_path| {
         var file = std.fs.cwd().openFile(in_path, .{}) catch |err| {
             try stderr.print("raw-stack mean-frame: cannot open '{s}': {s}\n", .{ in_path, @errorName(err) });
@@ -863,6 +870,7 @@ fn runMeanFrame(allocator: std.mem.Allocator, args: [][:0]u8) !u8 {
         defer file.close();
 
         var reader = mlv.Reader.init(allocator, file.reader().any());
+        reader.raster = &raster;
         defer reader.deinit();
 
         while (try reader.next()) |hdr| {

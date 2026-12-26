@@ -184,6 +184,12 @@ pub const Summary = struct {
     }
 };
 
+/// Frame size of a recording, kept for its other pieces, which may have no RAWI.
+pub const Raster = struct {
+    guid: u64 = 0,
+    frame_bytes: usize = 0,
+};
+
 pub const Reader = struct {
     allocator: std.mem.Allocator,
     underlying: std.io.AnyReader,
@@ -193,6 +199,10 @@ pub const Reader = struct {
     encoded: bool = false,
     /// The caller only looks at the stored bytes and does not unpack pixels.
     accept_encoded: bool = false,
+    /// Recording ID from MLVI.
+    guid: u64 = 0,
+    /// Shared by the readers of all input files.
+    raster: ?*Raster = null,
 
     /// Offset of videoClass behind the 16-byte block header in MLVI.
     const VIDEO_CLASS_OFFSET: usize = 16;
@@ -221,6 +231,7 @@ pub const Reader = struct {
             if (got < want) return error.UnexpectedEof;
             const class = std.mem.readInt(u16, buf[VIDEO_CLASS_OFFSET..][0..2], .little);
             self.encoded = (class & VIDEO_CLASS_ENCODED) != 0;
+            self.guid = std.mem.readInt(u64, buf[0..8], .little);
             skipped = want;
         }
         while (skipped < remaining) {
@@ -285,6 +296,7 @@ pub const Reader = struct {
         const y_res: usize = std.mem.readInt(u16, buf[2..4], .little);
         const bits = std.mem.readInt(i32, buf[28..32], .little);
         self.frame_bytes = if (bits > 0 and bits <= 16) x_res * y_res * @as(usize, @intCast(bits)) / 8 else 0;
+        if (self.raster) |r| r.* = .{ .guid = self.guid, .frame_bytes = self.frame_bytes };
 
         return .{
             .x_res = std.mem.readInt(u16, buf[0..2], .little),
@@ -339,6 +351,10 @@ pub const Reader = struct {
         if (remaining < Vidf.PAYLOAD_SIZE) return error.TruncatedVidf;
         // The bytes would be read as packed pixels.
         if (self.encoded and !self.accept_encoded) return error.CompressedVideoNotSupported;
+        if (self.raster) |r| {
+            if (self.frame_bytes == 0 and r.guid == self.guid) self.frame_bytes = r.frame_bytes;
+            if (self.frame_bytes == 0) return error.MissingRawInfo;
+        }
 
         var hdrbuf: [Vidf.PAYLOAD_SIZE]u8 = undefined;
         const n = try self.underlying.readAll(&hdrbuf);
