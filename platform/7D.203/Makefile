@@ -1,36 +1,28 @@
 #Makefile for 7D
 
-MODEL=7D
+MODEL = 7D
+FW_VERSION = 203
+
+TOP_DIR = ../..
+
+AUTOEXEC_BASE = 0x800000
+FIR_BASE = 0x800120
+
+CANON_FIR = 7D000203.FIR
+MAIN_FIRMWARE_ADDR = 0xFF010000
+PLATFORM_ARCH = armv5te
+
+# DryOSmemory map
+# RESTARTSTART is selected to be just above the end of the bss
+#
+RESTARTSTART    = 0x1F800100
+ML_BOOT_OBJ     = boot-d45-ch.o
+
+ML_SRC_EXTRA_OBJS = \
+	$(BUILD_DIR)/ml_rpc.o \
+	$(BUILD_DIR)/video_hacks.o \
+	$(BUILD_DIR)/ptpbuf.o \
+	$(BUILD_DIR)/afma.o
 
 include ../Makefile
-
-FIR-MASTER: autoexec-fir-master
-FIR-SLAVE: autoexec-fir-slave
-
-# autoexec-fir-master: CFLAGS += -DCONFIG_7D_FIR_MASTER
-# autoexec-fir-slave: CFLAGS += -DCONFIG_7D_FIR_SLAVE
-
-# autoexec-fir-master: clean autoexec-fir
-	# $(call build,OBJCOPY,$(OBJCOPY) -O binary autoexec-fir $@.bin)
-	# $(STAT_CMD) $@.bin;
-	# $(READELF) -l autoexec-fir | grep -C 2 MemSiz
-	# cp location.map ../../location.master
-
-    
-# autoexec-fir-slave: clean autoexec-fir
-	# $(call build,OBJCOPY,$(OBJCOPY) -O binary autoexec-fir $@.bin)
-	# $(STAT_CMD) $@.bin;
-	# $(READELF) -l autoexec-fir | grep -C 2 MemSiz
-
-all::
-	$(MAKE) -C $(PLATFORM_PATH)/7D_MASTER.203
-
-# special build_fir target
-build_fir: all
-	$(MAKE) -C $(PLATFORM_PATH)/7D_MASTER.203 autoexec-fir.bin
-	python $(TOP_DIR)/../dumper/build_fir7.py -r \
-		-s $(PLATFORM_PATH)/7D.203/autoexec-fir.bin \
-		-m $(PLATFORM_PATH)/7D_MASTER.203/autoexec-fir.bin \
-		$(TOP_DIR)/../dumper/7D000203.FIR \
-		$(UPDATE_NAME_FIR)
 .DEFAULT_GOAL := $(BUILD_DIR)/cam_complete
