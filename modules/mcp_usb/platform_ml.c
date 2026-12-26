@@ -1363,7 +1363,7 @@ int plat_photo_capture(int autofocus, char *file_out, int fcap)
         msleep(50);
         waited += 50;
     }
-    if (!card || before < 0 || card->file_number <= before) {
+    if (!card || before < 0 || card->file_number == before) {    /* 9999 is followed by 1 */
         snprintf(capture_diag, sizeof(capture_diag), "file counter did not advance: card %s, before %d, after %d",
                  card && card->drive_letter ? card->drive_letter : "?", before, card ? card->file_number : -1);
         return 0;
