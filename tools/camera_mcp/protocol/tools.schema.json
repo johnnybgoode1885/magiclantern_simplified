@@ -1609,7 +1609,7 @@
     },
     {
       "name": "video_formats",
-      "description": "List validated format combinations for Canon or ML RAW backends.",
+      "description": "Report the observed Canon movie mode or the 5D4 ML recording options and their required routes.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -3244,7 +3244,7 @@
     },
     {
       "name": "ml_menu_run",
-      "description": "Run one listed ML action: make a creative picture from the newest RAW clip, stop making it, save the armed pre-capture, merge the newest HDR+ burst, or cancel that merge.",
+      "description": "Run one listed ML action: make a creative picture from the newest RAW clip, stop making it, save the armed pre-capture, merge or cancel HDR+, or request a high-speed RAW clip on card.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -3255,7 +3255,8 @@
               "creative_stop",
               "precapture_save",
               "hdr_merge",
-              "hdr_cancel"
+              "hdr_cancel",
+              "hfr_clip"
             ]
           }
         },

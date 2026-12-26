@@ -81,6 +81,9 @@ PROP_HANDLER(PROP_FIRMWARE_VER)
 
 volatile PROP_INT(PROP_LV_DISPSIZE, lv_dispsize);
 volatile PROP_INT(PROP_LIVE_VIEW_VIEWTYPE, _expsim);
+#ifdef CONFIG_5D4_133
+int ml_5d4_expsim_raw(void) { return _expsim; }
+#endif
 volatile PROP_INT(PROP_EFIC_TEMP, efic_temp);
 volatile PROP_INT(PROP_GUI_STATE, gui_state);
 #ifdef CONFIG_DIGIC_678X

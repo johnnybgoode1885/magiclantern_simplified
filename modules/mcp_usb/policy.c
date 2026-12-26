@@ -566,6 +566,13 @@ int mcp_policy_check(const struct mcp_tool_desc *tool, const jobject *args, cons
         }
     }
     if (tool->read_only && tool->profile == 0) return 0;
+#ifndef MCP_HOST
+    extern int fio_usb_busy(void);
+    if (fio_usb_busy()) {
+        mcp_err_set(err,"BUSY","finish USB-only recording first",1,"not_applied");
+        return -1;
+    }
+#endif
     {
         int need_profile = tool->profile;
         int overwrite = 0;

@@ -9,8 +9,10 @@ static void crash_log_visit(void *ctx, const char *name, int dir, uint32_t size,
     crash_list *l = ctx;
     size_t n = strlen(name);
     (void)size; (void)mtime;
-    if (dir || n < 5 || strcmp(name + n - 4, ".LOG") != 0 ||
-        (strncmp(name, "CRASH", 5) != 0 && strncmp(name, "ASSERT", 6) != 0)) return;
+    if (dir || !((n == 11 && strncmp(name, "CRASH", 5) == 0) ||
+                 (n == 12 && strncmp(name, "ASSERT", 6) == 0)) ||
+        name[n-6] < '0' || name[n-6] > '9' || name[n-5] < '0' || name[n-5] > '9' ||
+        strcmp(name + n - 4, ".LOG") != 0) return;
     if (l->found++ >= CRASH_LOGS_SHOWN) return;
     if (l->found > 1) mcp_putc(l->r, ',');
     mcp_put_json_str(l->r, name);
@@ -19,12 +21,13 @@ static void crash_log_visit(void *ctx, const char *name, int dir, uint32_t size,
 /* Not while recording or taking a picture: the card is needed then. */
 static void put_crash_logs(mcp_out *r)
 {
-    char root[4] = { mcp_ml_drive(), ':', '/', 0 };
+    char root[] = "?:/";
     crash_list l = { r, 0 };
     if (plat_is_recording() || mcp_capture_busy) {
         mcp_puts(r, ",\"crash_logs\":null,\"crash_log_count\":null");
         return;
     }
+    root[0] = mcp_ml_drive();
     mcp_puts(r, ",\"crash_logs\":[");
     plat_fs_walk(root, 0, 256, 13, 256, crash_log_visit, &l, NULL, NULL);
     mcp_puts(r, "],\"crash_log_count\":");

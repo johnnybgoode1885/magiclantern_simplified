@@ -127,3 +127,42 @@ Qt console MCP USB needs a selector:
 ```
 
 Unavailable tools return `UNSUPPORTED` or `PHYSICAL_ACTION_REQUIRED` with a reason; do not retry them as if they succeeded.
+
+## Optional camera modules
+
+Use `ml_menu_get` and `ml_menu_set` for listed settings. The actions available
+through `ml_menu_run` are `creative_make`, `creative_stop`, `precapture_save`,
+`hdr_merge` and `hdr_cancel`. Check the loaded modules and prerequisites first.
+A completed `focus_dottune` scan saves the AF microadjustment. For
+`focus_drive`, completed steps count commands sent. Check confirmation separately.
+
+For `video_start` with backend `ml_raw`, enable just one RAW recorder. Experimental
+split RAW needs 4K25, CF and SD. Wait for saving to finish. The returned clip
+identifies the CF master only. Keep its SD companion with it.
+
+`fs_volumes` reports `max_create_bytes` (64 MiB for new files) and
+`max_file_bytes` (1 MiB for staged changes to existing files).
+
+## Canon settings
+
+In Camera and ML settings, select Canon, load the list, choose a setting and
+press Read. Select a value and press Apply. The panel shows the observed value.
+Only send writes intentionally. Canon can retain settings after power off.
+Use `canon_settings_list` for discovery and `canon_settings_set` for one key.
+The 12 additions are experimental. Stop recording before editing.
+
+| Key | Values |
+|---|---|
+| exposure_compensation | Signed eighths of a stop. Absolute remainders 0, 3, 4 or 5 modulo 8. Limit ±24 in Live View or movie mode, ±40 otherwise. |
+| drive | 0 single, 4 high, 5 low, 19 silent single, 20 silent continuous, 16 timer 10 s, 17 timer 2 s |
+| af_mode | Photo AF only. 0 One Shot, 1 AI Servo, 2 AI Focus. Reads the selected byte. |
+| metering | 1 spot, 3 evaluative, 4 partial, 5 center weighted |
+| picture_style | Standard, Portrait, Landscape, Neutral, Faithful, Monochrome, Auto, Fine Detail, UserDef1, UserDef2, UserDef3 |
+| picture_style_sharpness | 0 to 7 on the active style |
+| picture_style_contrast, picture_style_saturation, picture_style_color_tone | −4 to 4. Monochrome excludes saturation and tone. |
+| movie_audio | Movie mode only. off or on. Enabling from off requests raw 2. An existing 3 is preserved when already on. This controls Canon audio, independently of USB RAW PCM. |
+| exposure_simulation | Photo only. 1 enabled, 0 depth of field preview, 3 disabled. Movie value 2 is read-only. |
+| clock | Local YYYY-MM-DDTHH:MM:SS, 2020 through 2099. Set separately. Reconnect after changing time because grant expiry uses the RTC. |
+
+A timeout or mismatched echo leaves the outcome unknown. Read again before
+retrying. A clock tick between writing and reading can cause this result.

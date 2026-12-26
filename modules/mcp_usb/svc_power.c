@@ -160,7 +160,7 @@ int mcp_svc_power(const char *name, const jobject *args, mcp_out *r, mcp_err *er
                 }
                 memset(&path_err, 0, sizeof(path_err));
                 if (clip[0] == '/' &&
-                    mcp_path_to_native(dest, clip, native, (int)sizeof(native), &path_err) == 0 &&
+                    mcp_path_to_native(movie_split_clip(clip) ? "cf" : dest, clip, native, (int)sizeof(native), &path_err) == 0 &&
                     plat_fs_stat(native, &isdir, &bytes, &mt, &at) == 0 && !isdir && bytes > 0)
                     have = 1;
                 if (!have) {

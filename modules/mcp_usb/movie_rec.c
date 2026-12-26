@@ -74,3 +74,14 @@ int movie_start_result(int recording, int since_post_ms)
     if (since_post_ms >= 8000) return -1;
     return 1;
 }
+
+/* raw4k2c opens the first member on CF, even when Canon shoots on SD.
+ * Match only its /RAW4K/Shhmmss.MLV path, never an ordinary DCIM file. */
+int movie_split_clip(const char *logical)
+{
+    int i;
+    if (!logical || strncmp(logical, "/RAW4K/S", 8)) return 0;
+    for (i = 8; i < 14; i++)
+        if (logical[i] < '0' || logical[i] > '9') return 0;
+    return !strcmp(logical + 14, ".MLV");
+}

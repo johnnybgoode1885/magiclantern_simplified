@@ -93,7 +93,7 @@ class Session:
         return ok, body, err
 
     def _tool(self, name: str, args: dict) -> tuple[bool, object, dict | None]:
-        # The dispatcher allows 40 calls per second; the fake clock only advances per call.
+        # The dispatcher allows 40 calls per second; simulated calls can also hit this limit.
         for _ in range(400):
             reply = self._call("tools/call", {"name": name, "arguments": args})
             if "rate limited" not in str((reply.get("error") or {}).get("message", "")):
@@ -361,6 +361,8 @@ def alternates(key: str, cur: str) -> list:
         v = int(cur)
     except (TypeError, ValueError):
         v = None
+    if key == "picture_style" and cur:
+        return ["Neutral" if cur == "Standard" else "Standard"]
     if key == "wb_mode":
         return ["sunny" if cur != "sunny" else "cloudy"]
     if key == "movie_format":
@@ -381,8 +383,13 @@ def alternates(key: str, cur: str) -> list:
     if key == "wb_kelvin":
         return [v - 100, v + 100]
     if key == "drive":
-        # 5D3-family codes: 4 high-speed and 5 low-speed continuous, 0x11 2 s self-timer.
-        return [x for x in (4, 5, 0x11, 1, 0) if x != v]
+        return [x for x in (4, 5, 0x11, 0) if x != v]
+    if key in ("af_mode", "exposure_simulation"):
+        return [1 if v != 1 else 0]
+    if key == "metering":
+        return [3 if v != 3 else 4]
+    if key.startswith("picture_style_"):
+        return [1 if v != 1 else 0]
     if key in ("wb_shift_gm", "wb_shift_ba"):
         return [1 if v != 1 else 0]
     return []
@@ -428,6 +435,20 @@ def gate_h04(s: Session) -> Gate:
     if "movie_servo_af" in writable:
         writable.remove("movie_servo_af")
         g.metrics.setdefault("skipped", []).append("movie_servo_af: needs movie mode")
+    _, mode, _ = s.tool("camera_mode_get", {})
+    skip = {"clock": "time cannot be restored exactly", "movie_audio": "on hides the gain mode"}
+    if (mode or {}).get("mode") != "photo":
+        skip.update(af_mode="photo only", exposure_simulation="photo only")
+    if canon_get(s, "picture_style") == "Monochrome":
+        skip.update(picture_style_saturation="monochrome", picture_style_color_tone="monochrome")
+    for key, reason in skip.items():
+        if key in writable:
+            writable.remove(key)
+            g.metrics.setdefault("skipped", []).append(f"{key}: {reason}")
+    # Edit the initial style, switch last, then restore the initial style before its sliders.
+    if "picture_style" in writable:
+        writable.remove("picture_style")
+        writable.append("picture_style")
     original = {k: canon_get(s, k) for k in writable + readonly}
     g.metrics["writable"] = writable
     # Exposure compensation needs Auto ISO in M mode, so test it before ISO moves off Auto.

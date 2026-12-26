@@ -306,6 +306,7 @@ static void test_fs_and_policy(void)
     char json[8192];
     rpc("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_volumes\",\"arguments\":{}}}", json, sizeof(json));
     expect(strstr(json, "\"sd\"") != NULL, "fs_volumes");
+    expect(strstr(json, "\"max_create_bytes\":\"67108864\"") != NULL, "fs create limit");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_list\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM\"}}}", json, sizeof(json));
     expect(strstr(json, "README.TXT") != NULL, "fs_list");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"fs_stat\",\"arguments\":{\"volume\":\"sd\",\"path\":\"/DCIM/README.TXT\"}}}", json, sizeof(json));
@@ -487,7 +488,50 @@ static void test_lens_and_style(void)
     expect(strstr(json, "Standard") != NULL, "picture style name");
     expect(strstr(json, "\"value\":\"0\"") != NULL, "picture style contrast");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":422,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"picture_style_contrast\",\"value\":\"1\"},\"_mcp\":{\"op_id\":\"ps1\"}}}", json, sizeof(json));
-    expect(strstr(json, "UNSUPPORTED") != NULL, "picture style contrast is not written from the cache");
+    expect(strstr(json, "\"observed\":\"1\"") != NULL && strstr(json, "confirmed") != NULL, "picture style contrast is confirmed");
+    {
+        /* movie: 0 photo through the viewfinder, 1 movie Live View. */
+        static const struct { const char *key, *value; int movie, ok; } cases[] = {
+            {"picture_style_contrast", "5", 0, 0}, {"picture_style_contrast", "0", 0, 1},
+            {"picture_style_sharpness", "7", 0, 1}, {"picture_style_sharpness", "8", 0, 0},
+            {"picture_style_sharpness", "-1", 0, 0}, {"picture_style_sharpness", "3", 0, 1},
+            {"picture_style_saturation", "-4", 0, 1}, {"picture_style_saturation", "0", 0, 1},
+            {"picture_style_color_tone", "-5", 0, 0}, {"picture_style", "Fine Detail", 0, 1},
+            {"picture_style", "FineDetail", 0, 0}, {"picture_style", "standard", 0, 0},
+            {"picture_style", "Monochrome", 0, 1}, {"picture_style_saturation", "1", 0, 0},
+            {"picture_style_color_tone", "1", 0, 0}, {"picture_style", "Standard", 0, 1},
+            {"drive", "17", 0, 1}, {"drive", "1", 0, 0}, {"drive", "0", 0, 1},
+            {"af_mode", "2", 0, 1}, {"af_mode", "3", 0, 0}, {"af_mode", "1", 1, 0}, {"af_mode", "0", 0, 1},
+            {"metering", "2", 0, 0}, {"metering", "5", 0, 1}, {"metering", "3", 0, 1},
+            {"exposure_simulation", "2", 0, 0}, {"exposure_simulation", "3", 0, 1},
+            {"exposure_simulation", "1", 1, 0}, {"exposure_simulation", "0", 0, 1},
+            {"exposure_compensation", "-21", 0, 1}, {"exposure_compensation", "-40", 0, 1},
+            {"exposure_compensation", "48", 0, 0}, {"exposure_compensation", "2", 0, 0},
+            {"exposure_compensation", "32", 1, 0}, {"exposure_compensation", "24", 1, 1},
+            {"exposure_compensation", "0", 1, 1},
+            {"movie_audio", "off", 0, 0}, {"movie_audio", "off", 1, 1}, {"movie_audio", "auto", 1, 0},
+            {"movie_audio", "on", 1, 1}
+        };
+        int i, tick;
+        for (i = 0; i < (int)(sizeof(cases) / sizeof(cases[0])); i++) {
+            char req[512], label[96], mark[64];
+            if (i % 16 == 0) for (tick = 0; tick < 1001; tick++) plat_now_ms(); /* stay under 40 calls a second */
+            if (cases[i].movie) { plat_mode_set("video"); plat_lv_enable(); }
+            else { plat_lv_disable(); plat_mode_set("photo"); }
+            snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":%d,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"%s\",\"value\":\"%s\"},\"_mcp\":{\"op_id\":\"pset%d\"}}}",
+                     4220 + i, cases[i].key, cases[i].value, i);
+            rpc(req, json, sizeof(json));
+            snprintf(mark, sizeof(mark), "\"observed\":\"%s\"", cases[i].value);
+            snprintf(label, sizeof(label), "%s %s in %s is %s", cases[i].key, cases[i].value,
+                     cases[i].movie ? "movie" : "photo", cases[i].ok ? "confirmed" : "refused");
+            expect(cases[i].ok ? strstr(json, mark) != NULL && strstr(json, "confirmed") != NULL
+                               : strstr(json, "UNSUPPORTED") != NULL, label);
+        }
+        plat_lv_disable(); plat_mode_set("photo");
+    }
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":4219,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_get\",\"arguments\":{\"keys\":[\"picture_style\",\"picture_style_contrast\",\"picture_style_sharpness\"]}}}", json, sizeof(json));
+    expect(strstr(json, "\"value\":\"Standard\"") && strstr(json, "\"value\":\"0\"") && strstr(json, "\"value\":\"3\""),
+           "picture style sliders are restored");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":423,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"wb_mode\",\"value\":\"cloudy\"},\"_mcp\":{\"op_id\":\"wb1\"}}}", json, sizeof(json));
     expect(strstr(json, "\"observed\":\"cloudy\"") != NULL, "white balance mode readback");
     expect(strstr(json, "confirmed") != NULL, "white balance mode confirmed");
@@ -501,7 +545,7 @@ static void test_lens_and_style(void)
     expect(strstr(json, "\"value\":\"sd\"") != NULL, "shooting card");
     expect(strstr(json, "\"value\":\"0\"") != NULL, "exposure simulation raw value");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":427,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"movie_audio\",\"value\":\"on\"},\"_mcp\":{\"op_id\":\"iq1\"}}}", json, sizeof(json));
-    expect(strstr(json, "UNSUPPORTED") != NULL, "movie audio is not written");
+    expect(strstr(json, "UNSUPPORTED") != NULL, "movie audio is written only in movie mode");
 }
 
 static void test_no_space(void)
@@ -549,7 +593,7 @@ static void test_ml_batch_rollback(void)
 static void test_faults(void)
 {
     extern int fake_asserts, fake_crashes;
-    static const char *const files[] = {"B:/CRASH00.LOG", "B:/ASSERT01.LOG", "B:/OTHER.LOG"};
+    static const char *const files[] = {"B:/CRASH00.LOG", "B:/ASSERT01.LOG", "B:/OTHER.LOG", "B:/CRASHme.LOG"};
     char json[8192];
     const char *status = "{\"jsonrpc\":\"2.0\",\"id\":901,\"method\":\"tools/call\",\"params\":{\"name\":\"diag_status\",\"arguments\":{}}}";
     const char *logs = "{\"jsonrpc\":\"2.0\",\"id\":902,\"method\":\"tools/call\",\"params\":{\"name\":\"diag_logs\",\"arguments\":{\"limit\":1}}}";
@@ -562,11 +606,16 @@ static void test_faults(void)
     fake_asserts = -1; fake_crashes = 0;
     rpc(logs, json, sizeof(json));
     expect(strstr(json, "\"crash_logs\":[],\"crash_log_count\":0") != NULL, "no crash logs");
-    for (i = 0; i < 3; i++) plat_fs_create(files[i], 1);
+    for (i = 0; i < sizeof(files)/sizeof(files[0]); i++) plat_fs_create(files[i], 1);
+    mcp_capture_busy = 1;
+    plat_host_dir_walks = 0;
+    rpc(logs, json, sizeof(json));
+    expect(!plat_host_dir_walks && strstr(json, "\"crash_logs\":null"), "skip crash logs during capture");
+    mcp_capture_busy = 0;
     rpc(logs, json, sizeof(json));
     expect(strstr(json, "CRASH00.LOG") && strstr(json, "ASSERT01.LOG") && !strstr(json, "OTHER.LOG") &&
            strstr(json, "\"crash_log_count\":2"), "crash logs are named");
-    for (i = 0; i < 3; i++) plat_fs_remove(files[i]);
+    for (i = 0; i < sizeof(files)/sizeof(files[0]); i++) plat_fs_remove(files[i]);
 }
 
 extern mcp_menu_item host_menu[];
@@ -683,6 +732,13 @@ static void test_menu_and_afma(void)
 #define CALL(tool, a, env) (snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":900,\"method\":\"tools/call\",\"params\":{\"name\":\"%s\",\"arguments\":%s%s}}", tool, a, env), rpc(req, json, sizeof(json)))
 #define GRANTED(tool, a, op) do { char e[256]; make_grant(op, tool, a, grant); \
     snprintf(e, sizeof(e), ",\"_mcp\":{\"op_id\":\"%s\",\"grant\":\"%s\"}", op, grant); CALL(tool, a, e); } while (0)
+    CALL("ml_menu_list", "{\"limit\":2}", "");
+    expect(strstr(json,"Post Deflicker") && strstr(json,"\"next_cursor\":\"2\""),"page ML settings");
+    CALL("ml_menu_list", "{\"cursor\":\"2\",\"limit\":2}", "");
+    expect(strstr(json,"Preferred card") && strstr(json,"\"next_cursor\":\"4\""),"resume ML settings");
+    CALL("ml_menu_set", "{\"menu\":\"Movie\",\"entry\":\"RAW video\",\"value\":1}", ",\"_mcp\":{\"op_id\":\"rawA\"}");
+    CALL("ml_menu_set", "{\"menu\":\"Movie\",\"entry\":\"Two-card RAW\",\"value\":1}", ",\"_mcp\":{\"op_id\":\"rawB\"}");
+    expect(strstr(json,"NOT_AVAILABLE_IN_STATE") != NULL,"mutually exclusive RAW recorders");
     CALL("ml_menu_get", "{\"menu\":\"Shoot\",\"entry\":\"Post Deflicker\"}", "");
     expect(strstr(json, "\"text\":\"OFF\"") != NULL, "menu entry is read");
     CALL("ml_menu_get", "{\"menu\":\"Shoot\",\"entry\":\"Nope\"}", "");
@@ -779,13 +835,14 @@ static void test_batch_rollback(void)
 
 static void test_observed(void)
 {
-    char json[2048];
+    char json[4096];
     rpc("{\"jsonrpc\":\"2.0\",\"id\":410,\"method\":\"tools/call\",\"params\":{\"name\":\"video_formats\",\"arguments\":{}}}", json, sizeof(json));
     expect(strstr(json, "full-hd") != NULL, "current movie mode label");
     expect(strstr(json, "\"fps\":25") != NULL, "current movie mode fps");
     expect(strstr(json, "only the current movie mode") != NULL, "movie catalog is not invented");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":411,\"method\":\"tools/call\",\"params\":{\"name\":\"video_formats\",\"arguments\":{\"backend\":\"ml_raw\"}}}", json, sizeof(json));
-    expect(strstr(json, "formats\":[]") == NULL || strstr(json, "full-hd") != NULL, "fake ML RAW uses the observed canon mode");
+    expect(strstr(json,"2232,1261") && strstr(json,"2304,1296") && strstr(json,"4104,2166") &&
+           strstr(json,"rawusb") && strstr(json,"observed\":false"),"ML RAW routes and dimensions");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":412,\"method\":\"tools/call\",\"params\":{\"name\":\"power_autosleep_get\",\"arguments\":{}}}", json, sizeof(json));
     expect(strstr(json, "\"timeout_s\":30") != NULL, "observed auto power-off");
     expect(strstr(json, "\"enabled\":true") != NULL, "auto power-off enabled when timeout is set");
@@ -1598,7 +1655,7 @@ static void test_bracket_partial(void)
     plat_setting_set("exposure_compensation", "4");
     mcp_host_failpoint = 8;
     mcp_host_fail_skip = 1;
-    rpc("{\"jsonrpc\":\"2.0\",\"id\":501,\"method\":\"tools/call\",\"params\":{\"name\":\"photo_bracket\",\"arguments\":{\"ev_offsets\":[1,2],\"restore\":true},\"_mcp\":{\"op_id\":\"brkp\"}}}", json, sizeof(json));
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":501,\"method\":\"tools/call\",\"params\":{\"name\":\"photo_bracket\",\"arguments\":{\"ev_offsets\":[-4,4],\"restore\":true},\"_mcp\":{\"op_id\":\"brkp\"}}}", json, sizeof(json));
     expect(strstr(json, "PARTIAL") != NULL, "a bracket that loses a later file is partial");
     expect(strstr(json, "\"completed\":1") != NULL, "the earlier bracket file is kept");
     expect(strstr(json, "\"restored\":true") != NULL, "bracket exposure is restored after a later failure");
@@ -1612,7 +1669,7 @@ static void test_bracket_partial(void)
         int tick;
         for (tick = 0; tick < 1001; tick++) plat_now_ms();
         mcp_host_failpoint = 11;
-        rpc("{\"jsonrpc\":\"2.0\",\"id\":512,\"method\":\"tools/call\",\"params\":{\"name\":\"photo_bracket\",\"arguments\":{\"ev_offsets\":[1,2],\"restore\":true},\"_mcp\":{\"op_id\":\"brks\"}}}", json, sizeof(json));
+        rpc("{\"jsonrpc\":\"2.0\",\"id\":512,\"method\":\"tools/call\",\"params\":{\"name\":\"photo_bracket\",\"arguments\":{\"ev_offsets\":[-4,4],\"restore\":true},\"_mcp\":{\"op_id\":\"brks\"}}}", json, sizeof(json));
         expect(strstr(json, "\"exposures_confirmed\":1") != NULL, "a bracket confirms only shutter advances");
         expect(strstr(json, "\"state\":\"partial\"") != NULL, "under-confirmed bracket is partial not succeeded");
         expect(strstr(json, "\"restored\":true") != NULL, "a partial shutter bracket still restores exposure");
@@ -1840,6 +1897,10 @@ static void test_movie_servo_af(void)
 {
     extern int fake_servo;
     char json[8192];
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":6248,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_list\",\"arguments\":{\"group\":\"af\"}}}", json, sizeof(json));
+    expect(strstr(json, "\"key\":\"movie_servo_af\"") && strstr(json, "\"writable\":true"), "advertise Movie Servo AF setter");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":6249,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_list\",\"arguments\":{\"group\":\"card\"}}}", json, sizeof(json));
+    expect(strstr(json, "\"key\":\"file_destination\"") && strstr(json, "\"writable\":true"), "advertise recording card setter");
     fake_servo = 1;
     plat_mode_set("photo"); plat_lv_disable();
     rpc("{\"jsonrpc\":\"2.0\",\"id\":6250,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"movie_servo_af\",\"value\":\"off\"},\"_mcp\":{\"op_id\":\"sv0\"}}}", json, sizeof(json));
@@ -2180,7 +2241,27 @@ static void test_clock(void)
     expect(strstr(json, "T") != NULL, "clock reads a local date");
     expect(strstr(json, "\"value\":null") == NULL, "clock value is present");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":471,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"clock\",\"value\":\"2020-01-01T00:00:00\"},\"_mcp\":{\"op_id\":\"clk1\"}}}", json, sizeof(json));
-    expect(strstr(json, "UNSUPPORTED") != NULL, "clock cannot be set");
+    expect(strstr(json, "\"observed\":\"2020-01-01T00:00:00\"") != NULL && strstr(json, "confirmed") != NULL, "clock set is confirmed");
+    {
+        static const char *const bad[] = {
+            "2019-12-31T23:59:59", "2100-01-01T00:00:00", "2021-02-29T12:00:00", "2024-04-31T12:00:00",
+            "2024-01-01T24:00:00", "2024-01-01T00:60:00", "2024-01-01T00:00:60", "2024-1-01T00:00:00",
+            "2024-01-01 00:00:00", "2024-01-01T00:00:00Z", "2024-00-10T00:00:00"
+        };
+        int i, tick;
+        for (tick = 0; tick < 1001; tick++) plat_now_ms(); /* stay under 40 calls a second */
+        for (i = 0; i < (int)(sizeof(bad) / sizeof(bad[0])); i++) {
+            char req[512], label[80];
+            snprintf(req, sizeof(req), "{\"jsonrpc\":\"2.0\",\"id\":%d,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"clock\",\"value\":\"%s\"},\"_mcp\":{\"op_id\":\"clkbad%d\"}}}", 4710 + i, bad[i], i);
+            rpc(req, json, sizeof(json));
+            snprintf(label, sizeof(label), "clock refuses %s", bad[i]);
+            expect(strstr(json, "UNSUPPORTED") != NULL, label);
+        }
+    }
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":4720,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_set\",\"arguments\":{\"key\":\"clock\",\"value\":\"2024-02-29T23:59:59\"},\"_mcp\":{\"op_id\":\"clk2\"}}}", json, sizeof(json));
+    expect(strstr(json, "\"observed\":\"2024-02-29T23:59:59\"") != NULL, "clock takes a leap day");
+    rpc("{\"jsonrpc\":\"2.0\",\"id\":4721,\"method\":\"tools/call\",\"params\":{\"name\":\"canon_settings_get\",\"arguments\":{\"keys\":[\"clock\"]}}}", json, sizeof(json));
+    expect(strstr(json, "\"value\":\"2024-02-29T23:59:59\"") != NULL, "clock reads back the set time");
     rpc("{\"jsonrpc\":\"2.0\",\"id\":472,\"method\":\"tools/call\",\"params\":{\"name\":\"sensors_read\",\"arguments\":{\"ids\":[\"clock_unix\"]}}}", json, sizeof(json));
     expect(strstr(json, "clock_unix") != NULL, "clock sensor is listed in the sample");
     expect(strstr(json, "\"quality\":\"measured\"") != NULL, "clock sensor uses the RTC");
@@ -4577,6 +4658,9 @@ static void test_video_recorders(void)
     expect(movie_raw_stop_action(1, 9000, 2, 5000, 1) == MOVIE_STOP_WAIT, "no third ML RAW press");
     expect(movie_raw_name(name, sizeof(name), 13 * 3600 + 30 * 60 + 58, 0) == 0 && !strcmp(name, "R133058.MLV"), "ML RAW clip name");
     expect(movie_raw_name(name, sizeof(name), 86400 + 5, 26) == 0 && !strcmp(name, "R000005Z.MLV"), "ML RAW name past midnight with a suffix");
+    expect(movie_split_clip("/RAW4K/S013245.MLV") && !movie_split_clip("/RAW4K/S013245.M00") &&
+           !movie_split_clip("/DCIM/100EOS5D/S013245.MLV") && !movie_split_clip("/RAW4K/S1") &&
+           !movie_split_clip("/RAW4K/S013245.MLV.OLD"), "recognize only the two-card master on CF");
     expect(movie_raw_name(name, sizeof(name), 0, 27) < 0 && movie_raw_name(name, 12, 0, 0) < 0, "ML RAW name bounds");
 
     mcp_reset();

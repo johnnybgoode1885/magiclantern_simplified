@@ -187,7 +187,10 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
             else if (strcmp(key, "high_frame_rate") == 0 || strcmp(key, "movie_servo_af") == 0) mcp_puts(r, "\"state\"");
             else mcp_puts(r, "null");
             mcp_puts(r, ",\"persistence\":");
-            mcp_puts(r, strcmp(key, "movie_format") == 0 || strcmp(key, "high_frame_rate") == 0 || strcmp(key, "movie_servo_af") == 0 || strcmp(key, "image_quality") == 0 || strcmp(key, "file_destination") == 0 ? "\"canon-property\"" : "\"runtime\"");
+            int runtime = !strcmp(key,"iso") || !strcmp(key,"shutter") || !strcmp(key,"aperture") ||
+                          !strcmp(key,"wb_kelvin") || !strcmp(key,"wb_mode") ||
+                          !strcmp(key,"wb_shift_gm") || !strcmp(key,"wb_shift_ba");
+            mcp_puts(r, runtime ? "\"runtime\"" : "\"canon-property\"");
             mcp_puts(r, ",\"availability\":\"experimental\",\"backend\":\"ml\"}");
             emitted++;
         }
@@ -306,6 +309,11 @@ int mcp_svc_canon(const char *name, const jobject *args, mcp_out *r, mcp_err *er
             char key[BATCH_KEY], value[BATCH_VAL];
             while ((rc = batch_next(changes->raw, changes->rawlen, &pos, key, value, err)) > 0) {
                 char scratch[BATCH_VAL];
+                /* A saved timestamp cannot roll back elapsed time. */
+                if (!strcmp(key, "clock")) {
+                    mcp_err_set(err, "UNSUPPORTED", "set the local clock separately", 0, "not_applied");
+                    return -1;
+                }
                 if (setting_writable(key) != 1 || plat_setting_get(key, scratch, (int)sizeof(scratch)) < 0) {
                     mcp_err_set(err, "UNSUPPORTED", "batch contains an unsupported setting", 0, "not_applied");
                     return -1;

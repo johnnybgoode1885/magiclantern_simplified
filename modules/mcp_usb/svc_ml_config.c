@@ -217,7 +217,7 @@ static int ml_menu(const char *name, const jobject *args, mcp_out *r, mcp_err *e
         const char *why;
         int act;
         if (json_get_str(args, "action", entry, sizeof(entry), 1, err) < 0) return -1;
-        act = strcmp(entry, "creative_make") == 0 ? ML_RUN_MAKE : strcmp(entry, "creative_stop") == 0 ? ML_RUN_STOP :
+        act = !strcmp(entry, "hfr_clip") ? ML_RUN_HFR : strcmp(entry, "creative_make") == 0 ? ML_RUN_MAKE : strcmp(entry, "creative_stop") == 0 ? ML_RUN_STOP :
               strcmp(entry, "hdr_merge") == 0 ? ML_RUN_HDR : strcmp(entry, "hdr_cancel") == 0 ? ML_RUN_HDR_CANCEL : ML_RUN_PRECAPTURE;
         if (act == ML_RUN_PRECAPTURE && strcmp(entry, "precapture_save")) {
             mcp_err_set(err, "INVALID_ARGUMENT", "unknown action", 0, "not_applied");

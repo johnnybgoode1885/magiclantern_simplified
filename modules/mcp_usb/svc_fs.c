@@ -1149,6 +1149,8 @@ int mcp_svc_fs(const char *name, const jobject *args, mcp_out *r, mcp_err *err)
             mcp_put_u32(r, gen);
             mcp_puts(r, ",\"max_file_bytes\":");
             mcp_put_u64s(r, MCP_FILE_STAGE_MAX);
+            mcp_puts(r, ",\"max_create_bytes\":");
+            mcp_put_u64s(r, MCP_FILE_CREATE_MAX);
             mcp_puts(r, ",\"seek\":\"32-bit-sequential\"");
             mcp_putc(r, '}');
         }

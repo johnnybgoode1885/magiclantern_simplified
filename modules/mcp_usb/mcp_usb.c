@@ -348,7 +348,7 @@ static unsigned int mcpusb_deinit(void)
 }
 
 /* The camera reports each finished focus motor step here. */
-volatile int mcp_focus_done_events;
+volatile unsigned mcp_focus_done_events;
 PROP_HANDLER(PROP_LV_FOCUS_DONE)
 {
     mcp_focus_done_events++;
