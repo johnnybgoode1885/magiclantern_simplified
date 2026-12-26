@@ -3017,15 +3017,16 @@ static MENU_SELECT_FUNC(defish_toggle)
     }
 }
 
-static void defish_draw_lv_color()
+/* returns 1 if the picture was drawn */
+static int defish_draw_lv_color()
 {
-    if (!get_global_draw()) return;
-    if (!lv) return;
+    if (!get_global_draw()) return 0;
+    if (!lv) return 0;
 
     uint32_t* src_buf;
     uint32_t* dst_buf;
     display_filter_get_buffers(&src_buf, &dst_buf);
-    if (!src_buf || !dst_buf) return;
+    if (!src_buf || !dst_buf) return 0;
     if (DEFISH_HD) src_buf = (void*)(get_yuv422_hd_vram()->vram);
     
     // small speedup (26fps with cacheable vs 20 without)
@@ -3040,7 +3041,7 @@ static void defish_draw_lv_color()
         defish_just_allocated = 1;
     }
     
-    if (!defish_ind) return;
+    if (!defish_ind) return 0;
     
     static int prev_sig = 0;
     int sig = defish_projection + vram_lv.width + vram_hd.width + DEFISH_HD*314;
@@ -3048,7 +3049,7 @@ static void defish_draw_lv_color()
     if (sig != prev_sig || defish_just_allocated)
     {
         uint16_t * defish_lut = defish_lut_load();
-        if (!defish_lut) return; /* try again next time */
+        if (!defish_lut) return 0; /* try again next time */
 
         prev_sig = sig;
         defish_just_allocated = 0;
@@ -3107,6 +3108,7 @@ static void defish_draw_lv_color()
     }
     
     defish_draw_lv_color_loop((uint64_t*)src_buf, (uint64_t*)dst_buf, defish_ind);
+    return 1;
 }
 
 void defish_draw_play()
@@ -3381,6 +3383,8 @@ void display_filter_step(int k)
     
     msleep(20);
     
+    int drawn = 1;
+    
     //~ if (!HALFSHUTTER_PRESSED) return;
     
     #ifdef CONFIG_MODULES
@@ -3394,7 +3398,7 @@ void display_filter_step(int k)
     if (defish_preview)
     {
         if (k % 2 == 0)
-            BMP_LOCK( if (lv) defish_draw_lv_color(); )
+            BMP_LOCK( drawn = lv && defish_draw_lv_color(); )
     } else
     #endif
     
@@ -3416,7 +3420,7 @@ void display_filter_step(int k)
     {
     }
     
-    display_filter_valid_image = 1;
+    display_filter_valid_image = drawn;
 }
 #endif
 
