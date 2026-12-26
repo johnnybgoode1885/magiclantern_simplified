@@ -1174,6 +1174,9 @@ void bmp_draw_scaled_ex(struct bmp_file_t * bmp, int x0, int y0, int w, int h, u
             int bmp_x_pos_end = bmp_col[0]; // store the end of the line
             uint8_t bmp_color = bmp_col[1]; // store the actual color to use
             if (y > 0 && bmp_col[-1] == 2 && bmp_col[-2] == 0) bmp_color = 0; // if previous line was a x-y skip, use transparent color
+            else if (bmp_col[0] == 0) bmp_col -= 2; // starts with uncompressed data or a marker: let the loop below handle it
+            uint8_t* bmp_literal = 0; // uncompressed data: one color for each pixel
+            int bmp_literal_start = 0;
             for (xs = x0; xs < (x0 + w); xs++)
             {
                 x = COERCE((int)((xs-x0)*bmp->width/w), BMP_W_MINUS, BMP_W_PLUS-1);
@@ -1183,6 +1186,7 @@ void bmp_draw_scaled_ex(struct bmp_file_t * bmp, int x0, int y0, int w, int h, u
                     if (bmp_col>(uint8_t*)(bmp+bmp->image_size)) break;
                     bmp_col+=2;
                     if (bmp_col>(uint8_t*)(bmp+bmp->image_size)) break;
+                    bmp_literal = 0;
                     if (bmp_col[0]==0)
                     {
                         if (bmp_col[1] == 0)
@@ -1198,7 +1202,8 @@ void bmp_draw_scaled_ex(struct bmp_file_t * bmp, int x0, int y0, int w, int h, u
                         }
                         else if (bmp_col[1] > 2) // uncompressed data
                         {
-                            bmp_color = bmp_col[2];
+                            bmp_literal = bmp_col + 2;
+                            bmp_literal_start = bmp_x_pos_end;
                             bmp_x_pos_end += bmp_col[1];
                             bmp_col += ((bmp_col[1] + 1) & ~1);
                         }
@@ -1209,6 +1214,7 @@ void bmp_draw_scaled_ex(struct bmp_file_t * bmp, int x0, int y0, int w, int h, u
                         bmp_color = bmp_col[1];
                     }
                 }
+                if (bmp_literal && x < bmp_x_pos_end) bmp_color = bmp_literal[x - bmp_literal_start];
                 BMP_DRAW_PIX;
             }
         }
