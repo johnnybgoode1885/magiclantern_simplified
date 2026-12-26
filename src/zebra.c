@@ -3753,6 +3753,7 @@ int zebra_should_run()
 
 #ifdef FEATURE_OVERLAYS_IN_PLAYBACK_MODE
 static int overlays_playback_running = 0;
+static int overlays_playback_displayed = 0;
 static void draw_overlays_playback()
 {
     overlays_playback_running = 1;
@@ -3771,6 +3772,7 @@ static void draw_overlays_playback()
         if (!PLAY_MODE)
         {
             /* e.g. the intervalometer went on with the next picture */
+            overlays_playback_displayed = 0;
             overlays_playback_running = 0;
             return;
         }
@@ -3779,6 +3781,7 @@ static void draw_overlays_playback()
     for (int i = 0; i < 50 && !DISPLAY_IS_ON; i++) msleep(100);
     if (!PLAY_OR_QR_MODE || !DISPLAY_IS_ON)
     {
+        overlays_playback_displayed = 0;
         overlays_playback_running = 0;
         return;
     }
@@ -4820,8 +4823,6 @@ int handle_disp_preset_key(struct event * event)
 }
 
 #ifdef FEATURE_OVERLAYS_IN_PLAYBACK_MODE
-static int overlays_playback_displayed = 0;
-
 static void overlays_playback_clear()
 {
     if (overlays_playback_displayed)
@@ -4843,8 +4844,8 @@ static void overlays_playback_toggle()
     {
         /* this may take about 1 second, so let's run it outside GuiMainTask */
         overlays_playback_running = 1;
+        overlays_playback_displayed = 1;    /* the task clears this if it cannot draw */
         task_create("lv_playback", 0x1a, 0x8000, draw_overlays_playback, 0);
-        overlays_playback_displayed = 1;
     }
     else
     {
