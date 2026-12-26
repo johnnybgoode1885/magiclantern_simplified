@@ -27,6 +27,8 @@
 #include <stdarg.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/types.h>
+#include <sys/stat.h>
 #include <getopt.h>
 #include <inttypes.h>
 #include <time.h>
@@ -912,6 +914,47 @@ void save_index(char *base_filename, mlv_file_hdr_t *ref_file_hdr, int fileCount
     fclose(out_file);
 }
 
+
+/* Are both names the same existing file? */
+static int same_file(const char *a, const char *b)
+{
+#if defined(_WIN32)
+    char full_a[_MAX_PATH];
+    char full_b[_MAX_PATH];
+
+    return _fullpath(full_a, a, _MAX_PATH) && _fullpath(full_b, b, _MAX_PATH) && !_stricmp(full_a, full_b);
+#else
+    struct stat stat_a;
+    struct stat stat_b;
+
+    return !stat(a, &stat_a) && !stat(b, &stat_b) && stat_a.st_dev == stat_b.st_dev && stat_a.st_ino == stat_b.st_ino;
+#endif
+}
+
+/* Is this file one of the opened pieces of the input (.MLV, .M00, .M01, ...)? */
+static int is_input_chunk(const char *filename, const char *base_filename, int entries)
+{
+    int found = 0;
+    int len = strlen(base_filename);
+    char *chunk = malloc(len + 16);
+
+    if(!chunk)
+    {
+        return 1;
+    }
+    for(int entry = 0; entry < entries && !found; entry++)
+    {
+        strcpy(chunk, base_filename);
+        if(entry > 0)
+        {
+            /* same names as in load_all_chunks */
+            sprintf(&chunk[len - 2], "%02d", entry - 1);
+        }
+        found = same_file(filename, chunk);
+    }
+    free(chunk);
+    return found;
+}
 
 FILE **load_all_chunks(char *base_filename, int *entries)
 {
@@ -2118,6 +2161,15 @@ int main (int argc, char *argv[])
 
         if(!dng_output && output_filename)
         {
+            /* opening the output erases it, so it must not be one of the files we read */
+            if(is_input_chunk(output_filename, input_filename, in_file_count)
+                || (subtract_mode && same_file(output_filename, subtract_filename))
+                || (flatfield_mode && same_file(output_filename, flatfield_filename)))
+            {
+                print_msg(MSG_ERROR, "Output file '%s' is also an input file. Choose another name.\n", output_filename);
+                return ERR_PARAM;
+            }
+
             out_file = fopen(output_filename, "wb+");
             if(!out_file)
             {
