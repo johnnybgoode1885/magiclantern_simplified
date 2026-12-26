@@ -97,8 +97,9 @@ class CameraSession:
         return list(self._log)
 
     def call_tool(self, name: str, arguments: dict | None = None, *, grant: bool | None = None) -> dict[str, Any]:
-        """A RAW standby needs about 5 s to end. The camera ran nothing until then, so ask again."""
-        end = time.monotonic() + 12
+        """A RAW standby needs seconds to end, the longest while it is still starting. The camera ran nothing
+        until then, so ask again."""
+        end = time.monotonic() + 40
         while True:
             reply = self._call_tool(name, arguments, grant=grant)
             error = reply["error"]
