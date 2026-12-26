@@ -239,7 +239,7 @@ static void worker(void *unused){
         if((lcd_only && !(files && files->base)) || applied>=0 || restore_state!=IDLE) poll();
         else files_poll(enabled && !lcd_only);
         halo_update();
-        if(!photo_update(enabled && grain_jpeg && !lcd_only?grain:0,monochrome||own.gray)) {
+        if(!photo_update(enabled && grain_jpeg && !lcd_only && !bypass?grain:0,monochrome||own.gray)) {
             grain_jpeg=0;NotifyBox(2000,"Grain in JPEGs: not available");
         }
         /* Let the camera settle first. Then undo a film WB left from before. */
