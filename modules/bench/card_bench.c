@@ -273,10 +273,16 @@ static void twocard_benchmark_task()
         msg_queue_post(twocard_mq, i);
 
     twocard_done = 0;
-    task_create("twocard_cf", 0x1d, 0x2000, twocard_write_task, "A:/bench.tmp");
-    task_create("twocard_sd", 0x1d, 0x2000, twocard_write_task, "B:/bench.tmp");
+    int started = 0;
+    started += (int32_t) task_create("twocard_cf", 0x1d, 0x2000, twocard_write_task, "A:/bench.tmp") > 0;
+    started += (int32_t) task_create("twocard_sd", 0x1d, 0x2000, twocard_write_task, "B:/bench.tmp") > 0;
+    if (started < 2) NotifyBox(5000, "Could not start both writers");
 
-    while (twocard_done < 2) msleep(100);
+    while (twocard_done < started) msleep(100);
+
+    /* nothing may be left for the next run */
+    int unused_msg;
+    while (msg_queue_receive(twocard_mq, (struct event **) &unused_msg, 1) == 0);
     release_source(source);
     twocard_source = NULL;
 
