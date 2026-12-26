@@ -50,6 +50,9 @@
 
 #### Cards, startup and USB
 
+- "Load modules after crash" is now a file, `ML/SETTINGS/NOSKIP`. While it
+  exists, modules load even after an unclean shutdown. Delete it to get the
+  usual skip back. An older setting of this option is ignored.
 - Add cardfmt, which keeps ML and its settings when Canon formats the SD
   card. ML/LOGS is not kept.
 - Fix Err 70 at startup with CF and SD cards inserted. ML now waits for
