@@ -1877,6 +1877,9 @@ static void fps_task()
         {
             msleep(100);
 
+            /* if FPS override was turned off while recording, sound could not be restored back then */
+            if (!get_fps_override()) restore_sound_recording();
+
             if (!get_fps_override() && fps_needs_updating)
             {
                 fps_reset();
