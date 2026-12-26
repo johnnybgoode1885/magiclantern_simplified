@@ -374,7 +374,7 @@ static void focus_stack_ensure_preconditions()
     {
         while (!lv)
         {
-            focus_stack_check_stop();
+            if (focus_stack_check_stop()) return;
             exit_play_qr_mode();
             focus_stack_check_stop();
             if (!lv) force_liveview();
@@ -393,6 +393,7 @@ static void focus_stack_ensure_preconditions()
         #else
             while (is_movie_mode())
             {
+                if (focus_stack_check_stop()) return;
                 NotifyBox(2000, "Please switch to photo mode");
                 msleep(2000);
             }
@@ -401,6 +402,7 @@ static void focus_stack_ensure_preconditions()
     
     while (is_manual_focus())
     {
+        if (focus_stack_check_stop()) return;
         NotifyBoxHide();
         NotifyBox(2000, "Please enable autofocus");
         msleep(2000);
