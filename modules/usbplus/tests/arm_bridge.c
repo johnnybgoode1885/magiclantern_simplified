@@ -87,6 +87,13 @@ int FIO_GetFileSize(const char *name, u32 *size)
     *size = f->size;
     return 0;
 }
+int FIO_GetFileSize64(const char *name, uint64_t *size)
+{
+    u32 low;
+    int r = FIO_GetFileSize(name, &low);
+    if (!r) *size = low;
+    return r;
+}
 int FIO_ReadFile(struct file *f, void *buf, unsigned n)
 {
     CHECK(f && f->pos <= f->size && n <= f->size-f->pos);

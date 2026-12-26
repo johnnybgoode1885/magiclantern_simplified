@@ -257,6 +257,9 @@ class PtpBackend(Backend):
         self.ptp.close()
 
 
+NO_SIZE = 0xffffffffffff  # the camera could not read the size
+
+
 class ModuleBackend(Backend):
     """Whole-card listing from usbstor.mo. Paths are /A and /B."""
 
@@ -340,6 +343,9 @@ class ModuleBackend(Backend):
         if code != 0x2001 or len(self.ptp.last_params) < 2:
             return None
         size, flags = self.ptp.last_params[0], self.ptp.last_params[1]
+        # Builds from before December 2026 send no upper half.
+        if len(self.ptp.last_params) > 2:
+            size |= self.ptp.last_params[2] << 32
         # Some 5D4 builds report a successful size lookup for B:/.
         # A successfully resolved drive root is always a directory.
         directory = len(parts) == 1 or flags == 1
@@ -375,7 +381,7 @@ class ModuleBackend(Backend):
             for _ in range(count):
                 if off + 12 > len(data):
                     raise FuseOSError(errno.EIO)
-                kind, nlen, _, size, _stamp = struct.unpack_from("<BBHII", data, off)
+                kind, nlen, high, size, _stamp = struct.unpack_from("<BBHII", data, off)
                 if kind not in (1, 2) or not nlen or off + 12 + nlen > len(data):
                     raise FuseOSError(errno.EIO)
                 raw = data[off + 12:off + 12 + nlen]
@@ -391,6 +397,11 @@ class ModuleBackend(Backend):
                     raise FuseOSError(errno.EIO)
                 seen.add(name)
                 names.append(name)
+                size |= high << 32
+                if kind == 2 and size == NO_SIZE:
+                    # Not cached: stat asks again and fails if the camera still can't tell.
+                    self.cache.pop(parent + (name,), None)
+                    continue
                 node = Node(name, 0 if kind == 1 else size, kind == 1, 0)
                 self.cache[parent + (name,)] = (time.monotonic() + 8, node)
             if off != len(data):
@@ -408,7 +419,7 @@ class ModuleBackend(Backend):
             raise RuntimeError("streaming requires a read-only lease")
         if stop is None:
             stop = size
-        if not 0 <= offset <= stop <= size <= 0xffffffff or offset % self.step:
+        if not 0 <= offset <= stop <= size or offset % self.step:
             raise ValueError("invalid file range")
         self._set_path(self._card_path(parts))
         base = 0x30000000 if self.step == CHUNK else 0x40000000
@@ -423,7 +434,8 @@ class ModuleBackend(Backend):
             code, data = self._call(OPCODE, base | (pos // self.step), download=True)
             count = min(self.step, size - pos)
             if (code != 0x2001 or len(data) != count or
-                    self.ptp.last_params[:2] != (count, size)):
+                    self.ptp.last_params[:2] != (count, size & 0xffffffff) or
+                    (len(self.ptp.last_params) > 2 and self.ptp.last_params[2] != size >> 32)):
                 raise RuntimeError(f"file changed or incomplete read at {pos}")
             yield data[:stop - pos]
 

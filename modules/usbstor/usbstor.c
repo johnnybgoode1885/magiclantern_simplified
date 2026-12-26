@@ -173,19 +173,22 @@ static int take_path(struct ptp_context *context)
     return 1;
 }
 
+/* Sizes have 48 bits in the listing. This one means that the size could not be read. */
+#define USBSTOR_NO_SIZE 0xffffffffffffULL
+
 static int stat_path(struct ptp_msg *response)
 {
     struct fio_file *entry;
     struct fio_dirent *dirent;
-    uint32_t size = 0;
+    uint64_t size = 0;
     if (!current_path[0])
         return 0;
-    if (current_path[3] && !FIO_GetFileSize(current_path, &size))
+    if (current_path[3] && !FIO_GetFileSize64(current_path, &size))
     {
         response->param_count = 3;
-        response->param[0] = size;
+        response->param[0] = (uint32_t)size;
         response->param[1] = 2;
-        response->param[2] = 0;
+        response->param[2] = (uint32_t)(size >> 32);
         return 1;
     }
     entry = alloc_fio_file();
@@ -241,8 +244,9 @@ static __attribute__((noinline)) int list_path(struct ptp_context *context, stru
         unsigned int nlen = 0;
         unsigned int need;
         static char child[240];
-        uint32_t size = 0;
-        uint32_t stamp;
+        uint64_t size = 0;
+        uint32_t size_low, stamp;
+        uint16_t size_high;
         uint8_t kind;
         while (nlen < sizeof(info.name) && info.name[nlen])
             nlen++;
@@ -266,16 +270,17 @@ static __attribute__((noinline)) int list_path(struct ptp_context *context, stru
         }
         kind = (info.mode & ATTR_DIRECTORY) ? 1 : 2;
         if (kind == 2 && join_child(child, sizeof(child), info.name) &&
-            !FIO_GetFileSize(child, &size))
+            !FIO_GetFileSize64(child, &size) && size < USBSTOR_NO_SIZE)
             ;
         else
-            size = 0;
+            size = kind == 2 ? USBSTOR_NO_SIZE : 0;
+        size_low = (uint32_t)size;
+        size_high = (uint16_t)(size >> 32);
         stamp = (uint32_t)info.timestamp;
         buf[pos] = kind;
         buf[pos + 1] = (uint8_t)nlen;
-        buf[pos + 2] = 0;
-        buf[pos + 3] = 0;
-        memcpy(buf + pos + 4, &size, 4);
+        memcpy(buf + pos + 2, &size_high, 2);
+        memcpy(buf + pos + 4, &size_low, 4);
         memcpy(buf + pos + 8, &stamp, 4);
         memcpy(buf + pos + 12, info.name, nlen);
         pos += need;
@@ -296,8 +301,8 @@ static __attribute__((noinline)) int list_path(struct ptp_context *context, stru
 static int read_path(struct ptp_context *context, struct ptp_msg *response, uint32_t cmd)
 {
     uint32_t index = cmd & 0x0fffffffu;
-    uint32_t offset;
-    uint32_t size = 0;
+    uint64_t offset;
+    uint64_t size = 0;
     uint32_t count;
     uint8_t *buf;
     FILE *file;
@@ -314,13 +319,10 @@ static int read_path(struct ptp_context *context, struct ptp_msg *response, uint
         step = USBSTOR_WINDOW;
     }
 #endif
-    if (index > 0xffffffffu / step)
+    offset = (uint64_t)index * step;
+    if (FIO_GetFileSize64(current_path, &size) || offset >= size)
         return 0;
-    offset = index * step;
-    if (FIO_GetFileSize(current_path, &size) || offset >= size)
-        return 0;
-    count = size - offset;
-    if (count > step) count = step;
+    count = size - offset > step ? step : (uint32_t)(size - offset);
     buf = window ? window : fio_malloc(count);
     if (!buf) return 0;
     file = FIO_OpenFile(current_path, O_RDONLY | O_SYNC);
@@ -330,9 +332,10 @@ static int read_path(struct ptp_context *context, struct ptp_msg *response, uint
     int sent = got && send_all(context, buf, count);
     if (!window) fio_free(buf);
     if (!sent) return 0;
-    response->param_count = 2;
+    response->param_count = 3;
     response->param[0] = count;
-    response->param[1] = size;
+    response->param[1] = (uint32_t)size;
+    response->param[2] = (uint32_t)(size >> 32);
     return 1;
 }
 
