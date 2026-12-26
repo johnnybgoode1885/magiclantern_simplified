@@ -388,6 +388,7 @@ static int luaCB_lvinfo_newindex(lua_State * L)
     {
         LUA_PARAM_INT(value, 3);
         item->width = value;
+        item->hidden = value == 0;
     }
     else
     {
