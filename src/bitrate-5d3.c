@@ -55,8 +55,8 @@ static LVINFO_UPDATE_FUNC(indicator)
     
     int elapsed_time = get_seconds_clock() - movie_start_timestamp;
     int bytes_written_32k = MVR_BYTES_WRITTEN / 32768;
-    int remaining_time = get_free_space_32k(get_shooting_card()) * elapsed_time / bytes_written_32k;
-    int avg_bitrate = MVR_BYTES_WRITTEN / 1024 * 8 / 1024 / elapsed_time;
+    int remaining_time = (int64_t) get_free_space_32k(get_shooting_card()) * elapsed_time / MAX(bytes_written_32k, 1);
+    int avg_bitrate = MVR_BYTES_WRITTEN / 1024 * 8 / 1024 / MAX(elapsed_time, 1);
 
     switch(rec_indicator)
     {
@@ -70,6 +70,11 @@ static LVINFO_UPDATE_FUNC(indicator)
             );
             return;
         case 1: // remaining
+            if (elapsed_time <= 0 || bytes_written_32k <= 0)
+            {
+                snprintf(buffer, sizeof(buffer), "--:--");
+                return;
+            }
             snprintf(
                 buffer,
                 sizeof(buffer),
