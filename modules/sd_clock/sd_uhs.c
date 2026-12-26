@@ -141,6 +141,7 @@ static void GPIO_registers(uint32_t *regs, uint32_t *stack, uint32_t pc)
 }
 
 static int overclock_task_in_progress = 0;
+static uint32_t active_overclock = 0; /* the preset used at startup; menu changes apply after a restart */
 static void WriteClock5D3(uint32_t *regs, uint32_t *stack, uint32_t pc)
 {
     while (overclock_task_in_progress) // During overclocking, call msleep in loop until we finsih. This appear to pause write/read without side effects
@@ -148,9 +149,9 @@ static void WriteClock5D3(uint32_t *regs, uint32_t *stack, uint32_t pc)
         msleep(100);
     }
 
-    if (sd_overclock == 2)
+    if (active_overclock == 2)
         memcpy(uhs_vals, sdr_192MHz, sizeof(uhs_vals));
-    if (sd_overclock == 3)
+    if (active_overclock == 3)
         memcpy(uhs_vals, sdr_240MHz, sizeof(uhs_vals));
 }
 
@@ -223,6 +224,7 @@ static void sd_reset(struct cf_device *const dev)
 static int GPIO_patch_on = 0;
 static void sd_overclock_task()
 {
+    active_overclock = sd_overclock;
     if (is_camera("5D3", "1.1.3") || is_camera("5D3", "1.2.3"))
     {
         overclock_task_in_progress = 1; // Enable SD Overclocking task flag
