@@ -261,14 +261,14 @@ static int read_line(char* source, size_t * source_pos, size_t source_size, char
     return -1;
 }
 
-static int parse_next_int(char* source, size_t max_len)
+static int parse_next_int(char* source, size_t max_len, int allow_sign)
 {
     if(source)
     {
         char temp[STR_INT_MAX_LEN];
         size_t pos = 0;
         while(pos < max_len && pos < STR_INT_MAX_LEN - 1 &&
-              (isdigit(source[pos]) || (pos == 0 && source[pos] == '-')))
+              (isdigit(source[pos]) || (allow_sign && pos == 0 && source[pos] == '-')))
         {
             temp[pos] = source[pos];
             pos++;
@@ -290,7 +290,8 @@ static int parse_property(const char * property, char * source, size_t max_len)
     if(source)
     {
         char * loc = strstr(source, property);
-        return loc ? parse_next_int(loc + strlen(property), max_len) : 0;
+        /* only the focus offset can be negative */
+        return loc ? parse_next_int(loc + strlen(property), max_len, streq(property, "fcs=")) : 0;
     }
     return 0;
 }
@@ -315,7 +316,7 @@ static void adv_int_load(void)
                 size_t buf_pos = 0;
                 while(read_line(buffer, &buf_pos, size, line_temp, LINE_BUF_SIZE) >= 0)
                 {
-                    int kfr_time = parse_next_int(line_temp, LINE_BUF_SIZE);
+                    int kfr_time = parse_next_int(line_temp, LINE_BUF_SIZE, 0);
                     if (kfr_time)
                     {
                         struct keyframe * new_kfr = new_keyframe(keyframes, kfr_time);
