@@ -187,6 +187,15 @@ pub const Summary = struct {
 pub const Reader = struct {
     allocator: std.mem.Allocator,
     underlying: std.io.AnyReader,
+    /// Bytes of pixel data in one uncompressed frame, from RAWI. 0 before RAWI.
+    frame_bytes: usize = 0,
+    /// MLVI says that the frames are compressed or delta encoded.
+    encoded: bool = false,
+
+    /// Offset of videoClass behind the 16-byte block header in MLVI.
+    const VIDEO_CLASS_OFFSET: usize = 16;
+    /// LZMA, delta and LJ92 flags, see MLV_VIDEO_CLASS_FLAG_* in mlv.h.
+    const VIDEO_CLASS_ENCODED: u16 = 0x80 | 0x40 | 0x20;
 
     pub fn init(allocator: std.mem.Allocator, underlying: std.io.AnyReader) Reader {
         return .{ .allocator = allocator, .underlying = underlying };
@@ -204,6 +213,14 @@ pub const Reader = struct {
         const remaining = @as(usize, hdr.block_size) -| BLOCK_HEADER_SIZE;
         var skipped: usize = 0;
         var buf: [4096]u8 = undefined;
+        if (blockTypeEquals(hdr.block_type, "MLVI") and remaining >= VIDEO_CLASS_OFFSET + 2) {
+            const want = VIDEO_CLASS_OFFSET + 2;
+            const got = try self.underlying.readAll(buf[0..want]);
+            if (got < want) return error.UnexpectedEof;
+            const class = std.mem.readInt(u16, buf[VIDEO_CLASS_OFFSET..][0..2], .little);
+            self.encoded = (class & VIDEO_CLASS_ENCODED) != 0;
+            skipped = want;
+        }
         while (skipped < remaining) {
             const want = @min(buf.len, remaining - skipped);
             const got = try self.underlying.readAll(buf[0..want]);
@@ -262,6 +279,11 @@ pub const Reader = struct {
             skipped += got;
         }
 
+        const x_res: usize = std.mem.readInt(u16, buf[0..2], .little);
+        const y_res: usize = std.mem.readInt(u16, buf[2..4], .little);
+        const bits = std.mem.readInt(i32, buf[28..32], .little);
+        self.frame_bytes = if (bits > 0 and bits <= 16) x_res * y_res * @as(usize, @intCast(bits)) / 8 else 0;
+
         return .{
             .x_res = std.mem.readInt(u16, buf[0..2], .little),
             .y_res = std.mem.readInt(u16, buf[2..4], .little),
@@ -305,12 +327,16 @@ pub const Reader = struct {
 
     /// Read a VIDF block keeping the raw payload bytes (after VIDF header
     /// and frameSpace padding). Caller owns the returned slice.
+    /// Filler bytes that the camera writes after the pixels, up to a whole
+    /// sector, are left out.
     pub fn readVidfWithPayload(
         self: *Reader,
         hdr: BlockHeader,
     ) !struct { vidf: Vidf, payload: []u8 } {
         const remaining = @as(usize, hdr.block_size) -| BLOCK_HEADER_SIZE;
         if (remaining < Vidf.PAYLOAD_SIZE) return error.TruncatedVidf;
+        // The bytes would be read as packed pixels.
+        if (self.encoded) return error.CompressedVideoNotSupported;
 
         var hdrbuf: [Vidf.PAYLOAD_SIZE]u8 = undefined;
         const n = try self.underlying.readAll(&hdrbuf);
@@ -337,12 +363,19 @@ pub const Reader = struct {
 
         // Remaining is the raw payload bytes.
         const consumed = Vidf.PAYLOAD_SIZE + v.frameSpace;
-        const payload_len = if (remaining > consumed) remaining - consumed else 0;
+        const stored_len = if (remaining > consumed) remaining - consumed else 0;
+        const payload_len = if (self.frame_bytes > 0) @min(stored_len, self.frame_bytes) else stored_len;
         const payload = try self.allocator.alloc(u8, payload_len);
         errdefer self.allocator.free(payload);
         if (payload_len > 0) {
             const got = try self.underlying.readAll(payload);
             if (got < payload_len) return error.UnexpectedEof;
+        }
+        var filler = stored_len - payload_len;
+        while (filler > 0) {
+            const got = try self.underlying.readAll(sink[0..@min(sink.len, filler)]);
+            if (got == 0) return error.UnexpectedEof;
+            filler -= got;
         }
 
         return .{ .vidf = v, .payload = payload };
