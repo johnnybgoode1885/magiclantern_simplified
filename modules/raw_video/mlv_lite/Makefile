@@ -2,10 +2,19 @@
 MODULE_NAME = mlv_lite
 MODULE_OBJS = $(BUILD_DIR)/mlv_lite.o \
               $(BUILD_DIR)/mlv.o \
-              $(BUILD_DIR)/lossless.o \
-              $(BUILD_DIR)/jp_recorder.o \
-              $(BUILD_DIR)/mlv_lite_5d4.o
+              $(BUILD_DIR)/lossless.o
 TOP_DIR = ../../..
+
+# The 5D4 recorder needs functions that only the 5D4 core has. Other cameras
+# can't load a module that contains it, so the 5D4 package has its own build.
+ifeq ($(MLV_5D4),1)
+ifneq ($(BUILD_DIR),build_5d4)
+$(error MLV_5D4=1 requires BUILD_DIR=build_5d4)
+endif
+MODULE_OBJS += $(BUILD_DIR)/jp_recorder.o \
+               $(BUILD_DIR)/mlv_lite_5d4.o
+MODULE_CFLAGS += -DMLV_5D4_RECORDER
+endif
 
 # include modules environment
 include $(TOP_DIR)/modules/Makefile

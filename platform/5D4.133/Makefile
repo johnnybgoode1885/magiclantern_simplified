@@ -40,12 +40,16 @@ endif
 RESEARCH_5D4 ?=
 VIEWER_DIR = $(MODULES_DIR)/dev_tools/edmac_5d4
 RAWBENCH_DIR = $(MODULES_DIR)/rawbench
+MLV_LITE_DIR = $(MODULES_DIR)/raw_video/mlv_lite
 ENABLED_MODULES = adv_int arkanoid bench edmac file_man filmlook lua mfconf mlv_lite
 zip_contents:: | $(BUILD_DIR)
 	# Remove stale copies from incremental builds. Neither has a 5D4 backend.
 	rm -f $(ZIP_MODULES_DIR)/crop_rec.mo $(ZIP_MODULES_DIR)/dual_iso.mo
 	$(MAKE) -C $(VIEWER_DIR)
 	$(MAKE) -C $(RAWBENCH_DIR)
+	$(MAKE) -C $(MLV_LITE_DIR) MLV_5D4=1 BUILD_DIR=build_5d4
+	$(CP) $(MLV_LITE_DIR)/build_5d4/mlv_lite.mo $(CAM_MODULES_DIR)/
+	$(CP) $(MLV_LITE_DIR)/build_5d4/mlv_lite.mo $(ZIP_MODULES_DIR)/
 	$(CP) $(RAWBENCH_DIR)/build/rawbench.mo $(CAM_MODULES_DIR)/
 	$(CP) $(RAWBENCH_DIR)/build/rawbench.mo $(ZIP_MODULES_DIR)/
 ifeq ($(ML_ANALYZE),1)

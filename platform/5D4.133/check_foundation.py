@@ -332,7 +332,8 @@ def check_build(entries):
     imports = []
     for path in modules:
         folder = {'edmac':'dev_tools/edmac_5d4','mlv_lite':'raw_video/mlv_lite'}.get(path.stem,path.stem)
-        require(path.read_bytes() == (ROOT/'modules'/folder/'build'/path.name).read_bytes(),
+        build = 'build_5d4' if path.stem == 'mlv_lite' else 'build'
+        require(path.read_bytes() == (ROOT/'modules'/folder/build/path.name).read_bytes(),
                 f'stale module {path.name}')
         for line in run('arm-none-eabi-nm', '-u', path).splitlines():
             name = line.split()[-1]
