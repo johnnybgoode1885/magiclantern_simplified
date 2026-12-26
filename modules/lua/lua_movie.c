@@ -27,6 +27,7 @@ static int luaCB_movie_start(lua_State* L)
     if (RECORDING)          return luaL_error(L, "Already recording.");
 
     movie_start();
+    if (!RECORDING)         return luaL_error(L, "Recording did not start.");
     return 0;
 }
 
