@@ -15,6 +15,7 @@ from .camera_menu import CameraMenu, HEIGHT, WIDTH
 from .canon_remote import CanonRemote, copy_from_card
 from .formats import apply as apply_format
 from .ml_menu import read_menus
+from .night_panel import NightPanel
 from .panels import Panels
 from .preview import mcp_image, uyvy_to_qimage
 from .rawusb_session import RawUsbSession, SharedPTP, stream
@@ -160,7 +161,8 @@ class MainWindow(QMainWindow, Panels):
         self.stats_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self.convert = button("RAW to MLV…", self.convert_raw, tip="Check a direct RAW recording and save it as an MLV file")
         self.open_app = button("MLV App…", self.open_mlv, tip="Open an MLV recording in MLV App")
-        left.addLayout(row(self.stats_label, self.convert, self.open_app))
+        self.night = NightPanel(self)
+        left.addLayout(row(self.stats_label, self.night.button, self.convert, self.open_app))
         self.status = label("Choose a connection above.", "", True)
         self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.status.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -206,6 +208,7 @@ class MainWindow(QMainWindow, Panels):
         self.photo.setEnabled(online and idle and writable)
         self.routes.setEnabled(idle)
         self.convert.setEnabled(idle)
+        self.night.configure(online and idle and not raw)
         self.open_app.setEnabled(idle)
         for w in (self.folder, self.browse):
             w.setEnabled(idle)
@@ -988,6 +991,7 @@ class MainWindow(QMainWindow, Panels):
             self.next_frame = now + (0.25 if self.mirror else 0.04 if self.fast_session or isinstance(self.session, RawUsbSession) else 0.51)
         self.watch_health(now)
         self.watch_movies(now)
+        self.night.tick(now)
         if self.take:
             t = self.take
             self.source.setText(t.phase)
@@ -1077,6 +1081,9 @@ class MainWindow(QMainWindow, Panels):
                 self.card_id = None
         if self.job or self.card_id or self.link and self.link.active:
             self.log("Stop recording and wait for the current operation to finish before closing.", True)
+            event.ignore()
+            return
+        if not self.night.may_close():
             event.ignore()
             return
         self.timer.stop()

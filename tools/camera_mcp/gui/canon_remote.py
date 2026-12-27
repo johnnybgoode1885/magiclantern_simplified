@@ -13,6 +13,9 @@ HALF, FULL, NO_AF = 1, 2, 1
 PROGRAMS = {"P": 0, "Tv": 1, "Av": 2, "M": 3, "B": 4}
 CHUNK = 1 << 20
 SMALL = 65536
+LARGE = 8 << 20
+STORAGES, OBJECTS, INFO = 0x1004, 0x1007, 0x1008      # standard PTP
+CARDS = {"cf": 1, "sd": 2}                              # upper half of a storage ID
 
 
 def u32(data, at):
@@ -202,16 +205,61 @@ def new_file(folder, name):
     return target
 
 
+class CardFiles:
+    """Canon's handles of the files on the cards. Reading by handle gives about 80 MB/s, through MCP 2.5 MB/s.
+    Canon knows only its own kinds of file, so an .MLV or .TXT has no handle."""
+
+    def __init__(self, transport):
+        self.ask = CanonRemote(transport).command
+        self.known = {}         # handle: (name, size)
+
+    def words(self, *command):
+        data = self.ask(*command, reply=True, bulk=CHUNK)
+        return struct.unpack_from(f"<{u32(data, 0)}I", data, 4)
+
+    def info(self, handle):
+        if handle not in self.known:
+            data = self.ask(INFO, handle, reply=True, bulk=SMALL)
+            self.known[handle] = data[53:53 + 2 * data[52]].decode("utf-16-le").rstrip("\0"), u32(data, 8)
+        return self.known[handle]
+
+    def find(self, volume, path, size):
+        for storage in self.words(STORAGES):
+            if storage >> 16 != CARDS[volume]:
+                continue
+            handles = self.words(OBJECTS, storage, 0, 0xFFFFFFFF)
+            for part in path.strip("/").split("/"):
+                at = next((h for h in reversed(handles) if self.info(h)[0].upper() == part.upper()), None)
+                if at is None:
+                    break
+                if part == path.rsplit("/", 1)[1]:
+                    return at if self.info(at)[1] == size else None
+                handles = self.words(OBJECTS, storage, 0, at)
+
+    def read(self, handle, at, size):
+        return self.ask(PART, handle, at, size, reply=True, bulk=LARGE)
+
+
 def copy_from_card(session, volume, path, folder):
-    """Fetch a finished file from the camera's card through MCP."""
+    """Fetch a finished file from the camera's card, with Canon's own command where possible."""
     info = session.invoke("fs_read", volume=volume, path=path, length=1)
     size = int(info["size"])
     piece = min(CHUNK, int(session.hello["limits"]["bulk"]))      # the camera refuses more
+    handle = None
+    if size > CHUNK and hasattr(session.tx, "wire"):
+        session.card_files = getattr(session, "card_files", None) or CardFiles(session.tx)
+        try:
+            handle = session.card_files.find(volume, path, size)
+        except (RuntimeError, IndexError, struct.error):
+            if session.tx.broken:
+                raise
     target = new_file(folder, Path(path).name)
     try:
         with target.open("xb") as f:
             while f.tell() < size:
-                part = session.tx.bulk_read(info["bulk_handle"], f.tell(), min(piece, size - f.tell()))
+                left = size - f.tell()
+                part = (session.card_files.read(handle, f.tell(), min(LARGE, left)) if handle else
+                        session.tx.bulk_read(info["bulk_handle"], f.tell(), min(piece, left)))
                 if not part:
                     raise RuntimeError(f"{target.name} is incomplete")
                 f.write(part)

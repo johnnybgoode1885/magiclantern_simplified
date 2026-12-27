@@ -913,6 +913,42 @@ class TestConsole(unittest.TestCase):
         saved = canon_remote.copy_from_card(session, "cf", "/DCIM/100EOS5D/IMG_0001.CR2", self.folder)
         self.assertEqual(Path(saved).read_bytes(), data)
 
+    def test_copy_from_card_by_canon_handle(self):
+        data = os.urandom(20_000_000)
+        tree = {0: [1, 2], 1: [3], 3: [10, 11]}
+        info = {1: ("DCIM", 0), 2: ("MISC", 0), 3: ("100EOS5D", 0), 10: ("IMG_0001.CR2", len(data)), 11: ("IMG_0002.CR2", 5)}
+        asked = []
+        def command(op, params, data_out=None, expect_in=False, bulk=0):
+            asked.append(op)
+            words = lambda x: struct.pack(f"<{len(x) + 1}I", len(x), *x)
+            if op == canon_remote.STORAGES:
+                return 0x2001, words([0x10001, 0x20001])
+            if op == canon_remote.OBJECTS:
+                self.assertEqual(params[0], 0x10001)
+                return 0x2001, words(tree[0 if params[2] == 0xFFFFFFFF else params[2]])
+            if op == canon_remote.INFO:
+                name, size = info[params[0]]
+                return 0x2001, struct.pack("<IHHI", 0, 0, 0, size) + bytes(40) + bytes([len(name) + 1]) + (name + "\0").encode("utf-16-le")
+            handle, at, size = params
+            self.assertEqual((op, handle), (canon_remote.PART, 10))
+            return 0x2001, data[at:at + size]
+        slow = []
+        def read(handle, at, size):
+            slow.append(at)
+            return data[at:at + size]
+        tx = SimpleNamespace(_command=command, wire=threading.Lock(), broken=False, bulk_read=read)
+        session = SimpleNamespace(hello={"limits": {"bulk": 65536}}, tx=tx, call_tool=lambda *_: None,
+                                  invoke=lambda *_, **__: {"size": str(len(data)), "bulk_handle": 3, "object_id": "x"})
+        path = canon_remote.copy_from_card(session, "cf", "/DCIM/100EOS5D/IMG_0001.CR2", self.folder)
+        self.assertEqual((Path(path).read_bytes() == data, slow), (True, []))
+        asked.clear()
+        canon_remote.copy_from_card(session, "cf", "/DCIM/100EOS5D/IMG_0001.CR2", self.folder)
+        self.assertNotIn(canon_remote.INFO, asked)               # names are asked only once
+        for other in ("IMG_0002.CR2", "NSGT_0001.MLV"):          # another size, or a file Canon does not list
+            saved = canon_remote.copy_from_card(session, "cf", "/DCIM/100EOS5D/" + other, self.folder)
+            self.assertTrue(Path(saved).read_bytes() == data and slow)
+            slow.clear()
+
     def test_shared_ptp(self):
         tx = SimpleNamespace(tid=21, broken=False, _rx=b"", ep_in=None, ep_out=None,
                              wire=threading.Lock())
