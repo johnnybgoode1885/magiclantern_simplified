@@ -19,13 +19,20 @@ from camera_mcp.transport import SimTransport, UsbTransport
 
 class SharedUsb(UsbTransport):
     """Serialize each complete PTP command, including both data phases."""
+    EVENT_MODE = True
+
     def __init__(self, **kw):
         self.wire = threading.Lock()
+        self.kept: list[bytes] = []     # events for CanonRemote.poll()
         super().__init__(**kw)
 
     def call(self, *args, **kw):
         with self.wire:
             return super().call(*args, **kw)
+
+    def keep_events(self, data):
+        if len(data) > 8:               # 8 bytes only mark the end of the list
+            self.kept.append(data)
 
 
 class CameraSession:

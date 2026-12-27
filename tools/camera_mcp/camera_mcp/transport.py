@@ -262,6 +262,8 @@ class UsbTransport:
     PID = 0x3281
     OPCODE = 0xA1EC
     OK = 0x2001
+    EVENT_MODE = False      # Canon's change events, for a program that uses them
+    COLLECT_S = 2.0
 
     def __init__(self, serial: str | None = None, path: str | None = None):
         import usb.core
@@ -505,9 +507,10 @@ class UsbTransport:
             self.remote_owned = True
         elif code not in (0x2005, 0x2019, 0x201E):
             raise RuntimeError(f"SetRemoteMode failed {code:#x}")
-        code, _ = self._command(0x9115, [1])
-        if code not in (self.OK, 0x2005, 0x2019, 0x201E):
-            raise RuntimeError(f"SetEventMode failed {code:#x}")
+        if self.EVENT_MODE:
+            code, _ = self._command(0x9115, [1])
+            if code not in (self.OK, 0x2005, 0x2019, 0x201E):
+                raise RuntimeError(f"SetEventMode failed {code:#x}")
         self._drain_events()
 
     def reconnect(self) -> dict:
@@ -538,7 +541,8 @@ class UsbTransport:
         self.broken = was_broken
         if getattr(self, "remote_owned", False):
             try:
-                self._command(0x9115, [0])
+                if self.EVENT_MODE:
+                    self._command(0x9115, [0])
                 self._command(0x9114, [0])
             except Exception:
                 pass
@@ -560,8 +564,32 @@ class UsbTransport:
     def call(self, sub: int, p2: int, p3: int, p4: int, p5: int, payload: bytes) -> tuple[int, bytes]:
         expect_in = sub in (HELLO, FETCH, BULK_READ, POLL_EVENTS)
         data_out = payload if sub in (SUBMIT, BULK_WRITE) else None
-        return self._command(self.OPCODE, [sub, p2, p3, p4, p5], data_out=data_out, expect_in=expect_in,
-                             bulk=p5 if sub == BULK_READ else 0)
+        reply = self._command(self.OPCODE, [sub, p2, p3, p4, p5], data_out=data_out, expect_in=expect_in,
+                              bulk=p5 if sub == BULK_READ else 0)
+        if sub != GOODBYE:
+            self._collect_events()
+        return reply
+
+    def _collect_events(self) -> None:
+        """Empty Canon's event list. Canon stops with Err 70 when it reaches 128 KB. Event mode turned on by
+        an earlier session may still be filling it, so this runs without event mode as well."""
+        now = time.monotonic()
+        if now - getattr(self, "_collected", 0) < self.COLLECT_S:
+            return
+        self._collected = now
+        try:
+            for _ in range(3):      # Canon hands over at most 64 KB at a time
+                code, data = self._command(0x9116, [], expect_in=True)
+                if code != self.OK:
+                    return
+                self.keep_events(data)
+                if len(data) < 32768:
+                    return
+        except Exception:
+            pass                    # The reply above is good. A broken session shows at the next call.
+
+    def keep_events(self, data: bytes) -> None:
+        """Nobody here reads them."""
 
     def connect(self) -> dict:
         rc = 0x2019

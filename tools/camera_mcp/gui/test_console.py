@@ -22,7 +22,7 @@ from .main_window import MainWindow
 from .ml_menu import CANON_ITEM
 from .preview import uyvy_to_qimage
 from .recorder import Take, stream, RawUsbSession, SharedPTP, RESERVE
-from .session import CameraSession
+from .session import CameraSession, SharedUsb
 from camera_mcp.transport import UsbTransport
 from .scopes import SoundMeter, display_scope, raw_scope, FLOOR
 from .usb_setup import UsbSetup, idle_state
@@ -616,6 +616,18 @@ class TestConsole(unittest.TestCase):
         self.assertEqual(tx.props[canon_remote.DESTINATION], 2)
         remote.put_program("Av")
         self.assertEqual(tx.props[canon_remote.AE_MODE], 2)
+
+    def test_events_collected_in_between_are_not_lost(self):
+        tx = CanonBody()
+        tx.kept = []
+        remote = canon_remote.CanonRemote(tx)
+        remote.poll()
+        tx.shot(55)
+        SharedUsb.keep_events(tx, tx._command(canon_remote.EVENTS, [])[1])
+        SharedUsb.keep_events(tx, tx._command(canon_remote.EVENTS, [])[1])     # only the end mark
+        self.assertEqual(len(tx.kept), 1)
+        remote.poll()
+        self.assertEqual(([f[0] for f in remote.files], tx.kept), ([55], []))
 
     def test_pc_only_is_offered(self):
         w = MainWindow("usb", "control")

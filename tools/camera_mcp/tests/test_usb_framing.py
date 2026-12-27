@@ -121,6 +121,32 @@ class FramingTests(unittest.TestCase):
         rc, data = tx._command(OP, [5, 1, 0, 0, 65536], expect_in=True)
         self.assertEqual((rc, data), (0x2001, payload))
 
+    def test_canons_event_list_is_emptied(self):
+        tx, _ = make_tx()
+        lists, sent, kept = [bytes(65000), bytes(40), bytes(8)], [], []
+
+        def command(op, params, **kw):
+            sent.append(op)
+            return (0x2001, lists.pop(0)) if op == 0x9116 else (0x2001, b"answer")
+        tx._command, tx.keep_events = command, lambda data: kept.append(len(data))
+        for _ in range(3):
+            self.assertEqual(tx.call(2, 1, 0, 0, 0, b""), (0x2001, b"answer"))
+        self.assertEqual(sent, [OP, 0x9116, 0x9116, OP, OP])        # a long list takes a second look
+        self.assertEqual(kept, [65000, 40])
+        tx._collected -= 5
+        tx.call(2, 1, 0, 0, 0, b"")
+        self.assertEqual(sent[-2:], [OP, 0x9116])
+        tx._collected -= 5                                          # no events left to give: IndexError
+        self.assertEqual(tx.call(2, 1, 0, 0, 0, b""), (0x2001, b"answer"))
+
+    def test_event_mode_is_only_for_programs_that_read_events(self):
+        for wanted in (False, True):
+            tx, _ = make_tx()
+            tx.EVENT_MODE, sent = wanted, []
+            tx._command = lambda op, params, **kw: sent.append(op) or (0x2001, b"")
+            tx._negotiate_remote()
+            self.assertEqual(0x9115 in sent, wanted)
+
 
 def fetch_frame(state: int, total: int = 0, offset: int = 0, payload: bytes = b"") -> bytes:
     return b"MLMP" + struct.pack("<HHIIII", 1, 0, state, total, offset, len(payload)) + payload

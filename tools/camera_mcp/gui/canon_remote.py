@@ -58,7 +58,10 @@ class CanonRemote:
         """Read everything that changed since the last call."""
         for _ in range(20):
             got = 0
-            for kind, body in records(self.command(EVENTS, reply=True)):
+            data = self.command(EVENTS, reply=True)
+            kept = getattr(self.tx, "kept", [])     # collected between two polls, so older than data
+            batches = [kept.pop(0) for _ in range(len(kept))] + [data]
+            for kind, body in (r for batch in batches for r in records(batch)):
                 got += 1
                 self.seen.add(kind)
                 if kind == CHANGED and len(body) >= 8:
