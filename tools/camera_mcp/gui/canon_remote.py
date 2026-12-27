@@ -206,11 +206,12 @@ def copy_from_card(session, volume, path, folder):
     """Fetch a finished file from the camera's card through MCP."""
     info = session.invoke("fs_read", volume=volume, path=path, length=1)
     size = int(info["size"])
+    piece = min(CHUNK, int(session.hello["limits"]["bulk"]))      # the camera refuses more
     target = new_file(folder, Path(path).name)
     try:
         with target.open("xb") as f:
             while f.tell() < size:
-                part = session.tx.bulk_read(info["bulk_handle"], f.tell(), min(CHUNK, size - f.tell()))
+                part = session.tx.bulk_read(info["bulk_handle"], f.tell(), min(piece, size - f.tell()))
                 if not part:
                     raise RuntimeError(f"{target.name} is incomplete")
                 f.write(part)

@@ -889,6 +889,7 @@ class TestConsole(unittest.TestCase):
         w.link.start()
         self.finish(w, lambda: w.rec.text() == "■   Stop" and "IMG_0007" in w.stats_label.text())
         self.assertEqual(w.source.text(), "REC   /   PC")
+        self.assertFalse(w.preview.isEnabled())
         w.connection.click()
         self.assertIn("Stop the recording first", w.status.text())
         with patch.object(w, "session", Session(camera, 3)):
@@ -899,6 +900,18 @@ class TestConsole(unittest.TestCase):
         self.assertIn("IMG_0007.MOV", w.status.text())
         self.assertEqual((w.rec.text(), w.source.text()), ("●   Record", "STANDBY"))
         self.assertIsNone(w.movie)
+        self.assertTrue(w.preview.isEnabled())
+
+    def test_copy_from_card_in_pieces_the_camera_allows(self):
+        data = bytes(range(256)) * 700
+        def read(handle, offset, length):
+            self.assertLessEqual(length, 65536)
+            return data[offset:offset + length]
+        info = {"size": str(len(data)), "bulk_handle": 3, "object_id": "x"}
+        session = SimpleNamespace(hello={"limits": {"bulk": 65536}}, tx=SimpleNamespace(bulk_read=read),
+                                  invoke=lambda *_, **__: info, call_tool=lambda *_: None)
+        saved = canon_remote.copy_from_card(session, "cf", "/DCIM/100EOS5D/IMG_0001.CR2", self.folder)
+        self.assertEqual(Path(saved).read_bytes(), data)
 
     def test_shared_ptp(self):
         tx = SimpleNamespace(tid=21, broken=False, _rx=b"", ep_in=None, ep_out=None,

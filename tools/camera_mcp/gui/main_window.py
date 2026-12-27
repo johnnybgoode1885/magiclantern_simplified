@@ -198,7 +198,8 @@ class MainWindow(QMainWindow, Panels):
         self.refresh.setEnabled(online and idle)
         self.fast.setVisible(self.backend.currentData() == "usb" and writable)
         self.fast.setEnabled(idle and not self.live)
-        self.preview.setEnabled(online and idle)
+        usb = bool(self.link and self.link.active)
+        self.preview.setEnabled(online and idle and not usb)
         self.photo.setVisible(not raw)
         self.menu_view.setVisible(not raw)
         self.menu_view.setEnabled(online and idle)
@@ -238,7 +239,6 @@ class MainWindow(QMainWindow, Panels):
         if not writable:
             msg = "View only. Choose Control above to shoot and change settings."
         self.guide.setText(msg)
-        usb = bool(self.link and self.link.active)
         active = bool(self.take or self.card_id or usb)
         self.rec.setEnabled((online and idle and writable) or
                             bool(self.take and not self.take.stop.is_set()) or bool((self.card_id or usb) and not self.job))
@@ -468,10 +468,15 @@ class MainWindow(QMainWindow, Panels):
             self.link_clip = "movie" if link.active else ""
             self.link_mark = (now, 0)
             if link.active:
+                if self.live and not self.mirror:
+                    self.pause()        # the camera sends no Live View picture while Canon records
+                self.monitor.caption, self.monitor.detail = "Recording to the PC", "Canon gives no picture here until the clip ends"
                 self.started = now
                 self.clock.setText("00:00:00")
-            elif not self.movie:
+            else:
                 self.source.setText("STANDBY")
+                self.monitor.caption, self.monitor.detail = "Monitor ready", "Start preview in movie Live View"
+            self.monitor.update()
             self.configure()
         if link.active:
             self.source.setText("REC   /   PC" if clip else "REC")
