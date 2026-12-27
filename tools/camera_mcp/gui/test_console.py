@@ -17,7 +17,7 @@ from PySide6.QtCore import QEvent, QPointF, QSettings, Qt
 from PySide6.QtGui import QImage, QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication, QPushButton
 from . import canon_remote, formats, main_window, metrics, ml_menu
-from .camera_menu import MENUS, CameraMenu
+from .camera_menu import MENUS, CameraMenu, layout
 from .main_window import MainWindow
 from .ml_menu import CANON_ITEM
 from .preview import uyvy_to_qimage
@@ -343,6 +343,11 @@ class TestConsole(unittest.TestCase):
         self.assertIn("1 found", tree.note.text())
         self.assertFalse(item.isHidden())
         self.assertTrue(blocked.isHidden())
+        # The camera's pages use other names for some entries. The search knows both.
+        entry, name = next((k, v) for k, v in ml_menu.LABELS.items() if k in tree.leaf and v.casefold() not in k[1].casefold())
+        tree.query.setText(name)
+        self.assertFalse(tree.leaf[entry].isHidden())
+        self.assertIn(name, tree.leaf[entry].toolTip(0))
 
     def test_every_canon_item_is_listed(self):
         w = self.window()
@@ -394,20 +399,27 @@ class TestConsole(unittest.TestCase):
 
     def test_way_to_a_magic_lantern_entry(self):
         """A model of ML's pages in Canon's menu: the row is only marked when a page is drawn or INFO is pressed."""
-        ring = [p for g in MENUS["groups"][-4:] for p in MENUS["ml"] if p["group"] == g and len(p["path"]) == 1]
+        inside = {"FHD review": [f"Review {i}" for i in range(16)] + ["Preview EV"], "Histogram": ["Type", "Scaling"],
+                  "RAW video": ["Resolution", "FHD review"]}
+        rows = [{"menu": m, "entry": e, "value": 1} for p in MENUS["ml"] for m, e in p["items"] if e] + [
+            {"menu": m, "entry": e, "value": 1} for m, names in inside.items() for e in names]
+        ring = [p for g in MENUS["groups"][-4:] for p in layout(rows) if p["group"] == g]
         class Camera:
-            menu, at, row, marked, inside, part = "none", 0, 0, None, None, 0
+            menu, at, row, marked, inside, part, keys = "none", 0, 0, None, None, 0, 0
+            def __init__(self):
+                self.last = {}
             def rows(self):
                 if not self.inside:
                     return ring[self.at]["rows"]
-                return [p for p in MENUS["ml"] if p["path"][-1] == self.inside and len(p["path"]) > 1][self.part]["rows"]
+                return inside[self.inside][self.part * 7:self.part * 7 + 7]
             def draw(self):
                 self.row = 0
                 self.marked = self.rows()[0]
             def call(self, name, key=None, count=1, x=0, y=0, menu=None):
                 if name == "ui_tap":
                     group = MENUS["groups"][x // 72]
-                    self.at, self.inside = next(i for i, p in enumerate(ring) if p["group"] == group), None
+                    self.at = self.last.get(group, next(i for i, p in enumerate(ring) if p["group"] == group))
+                    self.inside = None
                     self.draw()
                 for _ in range(count if name == "ui_key" else 0):
                     if key == "menu":
@@ -417,6 +429,8 @@ class TestConsole(unittest.TestCase):
                         self.draw()
                     elif key in ("dial_right", "dial_left"):
                         self.at = (self.at + (1 if key == "dial_right" else -1)) % len(ring)
+                        self.last[ring[self.at]["group"]] = self.at
+                        self.keys += 1
                         self.draw()
                     elif key in ("wheel_down", "wheel_up"):
                         self.row = (self.row + (1 if key == "wheel_down" else -1)) % len(self.rows())
@@ -431,10 +445,27 @@ class TestConsole(unittest.TestCase):
         for chain in (["Overlay", "Histogram", "Scaling"], ["Debug", "Show tasks"],
                       ["Movie", "RAW video", "FHD review", "Preview EV"], ["Overlay", "Global Draw"]):
             camera = Camera()
-            CameraMenu(camera.call, None, lambda seconds: None).magic(chain)
+            CameraMenu(camera.call, None, lambda seconds: None).magic(chain, rows)
             self.assertEqual(camera.rows()[camera.row], chain[-1])
+        # The camera opens a group on the page last used. The one wanted can be before it.
+        camera = Camera()
+        for chain in (["RAW video", "Verify LJ92"], ["RAW video", "Spare memory"], ["RAW video", "Sound"]):
+            CameraMenu(camera.call, None, lambda seconds: None).magic(chain, rows)
+            self.assertEqual(camera.rows()[camera.row], chain[-1])
+        self.assertLess(camera.keys, 12)
         with self.assertRaisesRegex(RuntimeError, "not on a page"):
-            CameraMenu(Camera().call, None, lambda seconds: None).magic(["Nowhere", "Nothing"])
+            CameraMenu(Camera().call, None, lambda seconds: None).magic(["Nowhere", "Nothing"], rows)
+
+    def test_pages_follow_the_loaded_modules(self):
+        def pages(*entries):
+            return [(p["title"], p["rows"]) for p in layout([{"menu": m, "entry": e, "value": 0} for m, e in entries])]
+        bulb, burst, flicker = ("Shoot", "Canon Bulb Timer"), ("Shoot", "HDR+ / Night Sight"), ("Shoot", "Post Deflicker")
+        self.assertEqual([p for p in pages(bulb) if p[1] != ["Canon format"]], [("Photo tools", [bulb[1]])])
+        self.assertIn(("Photo tools", [burst[1], bulb[1], flicker[1]]), pages(flicker, bulb, burst))
+        many = [("Shoot", f"Extra {i}") for i in range(9)]
+        self.assertIn(("More", ["Extra 7", "Extra 8"]), pages(*many))
+        shown = [r for _, rows in pages(("Movie", "Crop mode"), ("RAW video", "Resolution"), ("Other menu", "Row")) for r in rows]
+        self.assertEqual(shown, ["Canon format", "Row"])
 
     def test_menu_values(self):
         self.assertEqual(ml_menu.named({"min": 1, "max": 2, "choices": ["a", "b"]}), {"a": 1, "b": 2})

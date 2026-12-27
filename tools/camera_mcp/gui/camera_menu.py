@@ -9,6 +9,8 @@ MENUS = json.loads((Path(__file__).parent / "menus.json").read_text(encoding="ut
 WIDTH, HEIGHT = 720, 480
 ML_TAB = 0x12       # Magic Lantern's pages use Canon's last playback tab
 STEPS = 12          # more pages than any group has
+NO_PAGE = ("Module", "Press Q / PLAY", "Magic Lantern startup")      # lists whose parent the camera does not name
+PHOTO = ("HDR and ND", "Photo tools", "Timelapse")
 
 
 def picture(data):
@@ -23,6 +25,45 @@ def picture(data):
 
 def plain(name):
     return name.strip().removesuffix(".mo").casefold()
+
+
+def layout(rows, menus=MENUS):
+    """The Magic Lantern pages of a camera with these entries, by the rules of its menu_pages_5d4.h."""
+    hidden = {tuple(x) for x in menus["ml_hidden"]}
+    elsewhere = {tuple(x) for x in menus["ml_elsewhere"]}
+    named = {(m, e) for d in menus["ml"] for m, e in d["items"] if e}
+    whole = {m for d in menus["ml"] for m, e in d["items"] if not e}
+    entries = {r["entry"] for r in rows}
+    shown = [r for r in rows if (r["menu"], r["entry"]) not in hidden | elsewhere
+             and ((r["menu"], r["entry"]) != ("Movie", "Crop mode") or r.get("value"))]
+    pages, placed = [], set()
+    for d in menus["ml"]:
+        found = []
+        for menu, entry in d["items"]:
+            if entry == "Canon format":
+                found.append(entry)         # only in movie mode
+            for n, r in enumerate(shown):
+                if menu == "*":
+                    fits = r["menu"] not in whole and r["menu"] not in entries and r["menu"] not in NO_PAGE
+                else:
+                    fits = r["menu"] == menu
+                if n not in placed and fits and (r["entry"] == entry if entry else (r["menu"], r["entry"]) not in named):
+                    placed.add(n)
+                    found.append(r["entry"])
+                    if entry:
+                        break
+        new = [{"group": d["group"], "title": d["title"], "rows": found[i:i + 7]} for i in range(0, len(found), 7)]
+        last = pages[-1] if pages else None
+        # A small page joins the one before it when both belong together.
+        if len(new) == 1 and last and last["group"] == d["group"] and len(last["rows"]) + len(found) <= 7:
+            family = "Focus" if d["group"] == "AF" else "Photo tools" if d["title"] in PHOTO else None
+            if d["title"] == "More" or family and d["items"][0][1] and (
+                    family == "Focus" or last["title"] in PHOTO):
+                last["rows"] += found
+                last["title"] = last["title"] if d["title"] == "More" else family
+                continue
+        pages += new
+    return pages
 
 
 class CameraMenu:
@@ -77,31 +118,38 @@ class CameraMenu:
         where = (before["tab"], before["row"])
         return self.until(lambda s: (s["tab"], s["row"]) != where, .8) or self.state()
 
-    def page(self, group, there):
-        """Go to the page of a group that passes the test."""
+    def page(self, group, there, behind):
+        """Go to the page of a group that passes the test. behind tells whether a state is past that page.
+        The camera opens a group on the page last used, so the way can be to either side."""
         place = MENUS["groups"].index(group)
-        for key in ("dial_right", "dial_left"):
+        for keys in (None, "dial_right", "dial_left"):
             self.tap(36 + 72 * place, 22)
             self.wait(.3)
-            state = self.state()
+            state, last = self.state(), None
             for _ in range(STEPS):
                 if there(state):
                     return state
+                key = keys or ("dial_left" if behind(state) else "dial_right")
+                if not keys and last not in (None, key):
+                    break               # went past where it should be
+                last = key
                 state = self.turn(key, state)
         return None
 
     def canon(self, page, row):
         """Open one of Canon's menu items. What it asks next is up to the user."""
         self.open()
-        if not self.page(page["group"], lambda s: s["tab"] == page["tab"]):
+        # Magic Lantern's pages come after Canon's in each group.
+        if not self.page(page["group"], lambda s: s["tab"] == page["tab"], lambda s: s["tab"] == ML_TAB or s["tab"] > page["tab"]):
             raise RuntimeError(f'The camera does not show {page["title"]} now. It belongs to {page["mode"]} mode.')
         self.wait(.1)
         self.tap(200, 138 + 52 * row)
 
-    def magic(self, chain):
-        """Go to a Magic Lantern entry and stop there. chain is the menu, the entries on the way and the entry."""
+    def magic(self, chain, entries):
+        """Go to a Magic Lantern entry and stop there. chain is the menu, the entries on the way and the entry.
+        entries are those of the connected camera."""
         steps = list(zip(chain, chain[1:]))
-        pages = [p for p in MENUS["ml"] if len(p["path"]) == 1]
+        pages = layout(entries)
         for start in range(len(steps) - 1, -1, -1):
             found = [p for p in pages if plain(steps[start][1]) in map(plain, p["rows"])]
             if found:
@@ -109,11 +157,13 @@ class CameraMenu:
         else:
             raise RuntimeError("This entry is not on a page of the camera’s menu.")
         # The same name can be on two pages. The one named like its menu comes first.
-        found.sort(key=lambda p: plain(p["path"][0]) != plain(steps[start][0]))
+        found.sort(key=lambda p: plain(p["title"]) != plain(steps[start][0]))
         self.open()
         for page in found:
             rows = [plain(r) for r in page["rows"]]
-            state = self.page(page["group"], lambda s: s["tab"] == ML_TAB and s["row"] and plain(s["row"]["entry"]) in rows)
+            later = [plain(r) for p in pages[pages.index(page) + 1:] if p["group"] == page["group"] for r in p["rows"]]
+            shown = lambda s: plain(s["row"]["entry"]) if s["tab"] == ML_TAB and s["row"] else None
+            state = self.page(page["group"], lambda s: shown(s) in rows, lambda s: shown(s) in later)
             if state:
                 break
         else:
@@ -122,16 +172,13 @@ class CameraMenu:
         for menu, entry in steps[start + 1:]:
             self.key("q")
             self.wait(.5)
-            parts = [p["rows"] for p in MENUS["ml"] if len(p["path"]) > 1 and plain(p["path"][-1]) == plain(menu)]
-            for number, names in enumerate(parts):
-                if plain(entry) in map(plain, names):
-                    break
-            else:
-                number, names = 0, []
-            for _ in range(number):
+            inside = [plain(r["entry"]) for r in entries
+                      if plain(r["menu"]) == plain(menu) and [r["menu"], r["entry"]] not in MENUS["ml_hidden"]]
+            part = inside.index(plain(entry)) // 7 if plain(entry) in inside else 0
+            for _ in range(part):
                 self.key("dial_right")
                 self.wait(.3)
-            self.row([plain(n) for n in names], (menu, entry), menu, self.state(menu))
+            self.row(inside[part * 7:part * 7 + 7], (menu, entry), menu, self.state(menu))
 
     def row(self, names, step, menu, state):
         """Move the focus to a row. ML marks the row when it draws a page and when INFO shows its help."""

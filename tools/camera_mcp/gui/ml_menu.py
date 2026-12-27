@@ -6,6 +6,7 @@ from .camera_menu import MENUS
 from .widgets import button, combo, label
 
 PLAIN = "Magic Lantern startup"
+LABELS = {(menu, entry): label for menu, entry, label in MENUS["ml_labels"]}     # names on the camera's pages
 NAMES = {"module.autoload": "Load modules at startup", "module.console": "Show console after loading",
          "battery.drain.rate.rev": "Battery drain rate", "card.test": "Card test at startup",
          "cf.workaround": "CF card workaround"}
@@ -190,6 +191,9 @@ class MenuTree:
             text = ""
         item.setText(1, text)
         tip = " / ".join(self.path(item))
+        shown = LABELS.get((row["menu"], row["entry"]))
+        if shown:
+            tip += f"\nCalled “{shown}” on the camera"
         if not (row.get("writable") or action or item.childCount() or self.steps(item) or
                 (row["menu"], row["entry"]) in CANON):
             item.setForeground(0, Qt.gray)
@@ -213,7 +217,7 @@ class MenuTree:
             self.window.open_item(page["rows"][i]["name"], lambda menu: menu.canon(page, i))
         elif item.data(0, Qt.UserRole) and item.data(0, Qt.UserRole)["menu"] != PLAIN:
             chain = list(self.path(item)[1:])
-            self.window.open_item(chain[-1], lambda menu: menu.magic(chain), stop=True)
+            self.window.open_item(chain[-1], lambda menu: menu.magic(chain, self.rows), stop=True)
 
     def canon_row(self, item):
         """A list for a setting the PC can change itself, and the camera's menu for everything else."""
@@ -359,6 +363,8 @@ class MenuTree:
             nonlocal found
             canon = item.data(0, CANON_ITEM)
             text = item.text(0) + " " + item.text(1) + (" " + canon[0]["rows"][canon[1]].get("choices", "") if canon else "")
+            row = item.data(0, Qt.UserRole)
+            text += " " + LABELS.get((row["menu"], row["entry"]), "") if row else ""
             hit = shown or term in text.casefold()
             inside = [visit(item.child(i), hit) for i in range(item.childCount())]
             leaf = canon is not None or item.data(0, Qt.UserRole) is not None
