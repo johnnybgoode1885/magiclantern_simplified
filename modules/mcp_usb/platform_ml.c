@@ -1290,10 +1290,9 @@ int plat_exposure_set(const char *mode)
 /* Build /DCIM/... logical path for PREFIX_####EXT if the native file exists.
  * Prefer newest mtime; on a tie (including always-zero mtime) keep the earlier
  * extension so RAW (.CR2/.CR3) wins over JPEG when both exist. */
-static int dcim_logical_file(const char *prefix, int number, const char *const *exts,
+static int dcim_logical_file(const char *dcim, const char *prefix, int number, const char *const *exts,
                              char *out, int cap)
 {
-    const char *dcim = get_dcim_dir();
     int e, found = 0, best_rank = 0;
     uint32_t best_mt = 0;
     char best[96];
@@ -1353,9 +1352,8 @@ static int dcim_logical_file(const char *prefix, int number, const char *const *
 
 /* Find XXXX####.EXT in the DCIM folder for any four-character prefix: user-set
  * file names (e.g. IMGL) and Adobe RGB (_MG_) replace IMG_. Earlier extensions win. */
-static int dcim_numbered_file(int number, const char *const *exts, char *out, int cap)
+static int dcim_numbered_file(const char *dcim, int number, const char *const *exts, char *out, int cap)
 {
-    const char *dcim = get_dcim_dir();
     const char *drive_end;
     struct fio_file *file;
     struct fio_dirent *dir;
@@ -1447,8 +1445,8 @@ int plat_photo_capture(int autofocus, char *file_out, int fcap)
         int found = 0;
         waited = 0;
         while (waited <= 10000) {
-            if (dcim_logical_file("IMG_", number, exts, file_out, fcap) == 0 ||
-                dcim_numbered_file(number, exts, file_out, fcap) == 0) {
+            if (dcim_logical_file(get_dcim_dir(), "IMG_", number, exts, file_out, fcap) == 0 ||
+                dcim_numbered_file(get_dcim_dir(), number, exts, file_out, fcap) == 0) {
                 char native[128];
                 uint32_t size = 0;
                 found = 1;
@@ -1468,8 +1466,17 @@ int plat_photo_capture(int autofocus, char *file_out, int fcap)
     return 0;
 }
 
-static int video_file_before = -1;
+/* Canon's own movies can go to the card that is not Canon's (menu version 13),
+ * so both file counters count. Canon publishes both after every new file. */
+static int video_file_before[2] = { -1, -1 };
 static char video_last_clip[96];
+static const char *video_clip_volume;       /* 0: not known, take Canon's card */
+
+static int movie_counter_moved(int id)
+{
+    struct card_info *card = get_card(id);
+    return card && video_file_before[id] >= 0 && card->file_number != video_file_before[id]; /* 9999 is followed by 1 */
+}
 /* Record button posted for a start that is not confirmed yet. */
 static int movie_awaiting_start;
 static int movie_posts;
@@ -1601,9 +1608,9 @@ static void movie_find_clip(void)
 {
     static const char *exts[] = { ".MOV", ".MP4", 0 };
     static const char *prefixes[] = { "MVI_", "IMG_", 0 };
-    struct card_info *card = get_shooting_card();
-    int i;
+    int i, id;
     video_last_clip[0] = 0;
+    video_clip_volume = 0;
     if (split_requested) {
         char native[32] = {0};
         if (RECORDING || !split_started || !split_receipt ||
@@ -1611,6 +1618,7 @@ static void movie_find_clip(void)
             strncmp(native, "A:", 2) || !movie_split_clip(native + 2) || !movie_raw_exists(native))
             return;
         strcpy(video_last_clip, native + 2);
+        video_clip_volume = "cf";
         return;
     }
     if (movie_raw_second >= 0) {
@@ -1627,19 +1635,34 @@ static void movie_find_clip(void)
         }
         return;
     }
-    /* Require the file counter to change; do not bind an older clip number. */
-    if (!card || video_file_before < 0 || card->file_number == video_file_before) return;    /* 9999 is followed by 1 */
-    for (i = 0; prefixes[i]; i++)
-        if (dcim_logical_file(prefixes[i], card->file_number, exts,
-                              video_last_clip, (int)sizeof(video_last_clip)) == 0)
+    /* Require the card's file counter to change; do not bind an older clip number. */
+    for (id = 0; id < 2; id++) {
+        struct card_info *card = get_card(id);
+        char dcim[32];
+        int found = 0;
+        if (!movie_counter_moved(id)) continue;
+        snprintf(dcim, sizeof(dcim), "%s:/DCIM/%03d%s", card->drive_letter, card->folder_number, get_dcim_dir_suffix());
+        for (i = 0; prefixes[i] && !found; i++)
+            found = dcim_logical_file(dcim, prefixes[i], card->file_number, exts,
+                                      video_last_clip, (int)sizeof(video_last_clip)) == 0;
+        if (!found)
+            found = dcim_numbered_file(dcim, card->file_number, exts, video_last_clip, (int)sizeof(video_last_clip)) == 0;
+        if (found) {
+            video_clip_volume = id ? "sd" : "cf";
             return;
-    (void)dcim_numbered_file(card->file_number, exts, video_last_clip, (int)sizeof(video_last_clip));
+        }
+        video_last_clip[0] = 0;
+    }
+}
+
+const char *plat_clip_volume(const char *logical)
+{
+    return logical && video_last_clip[0] && !strcmp(logical, video_last_clip) ? video_clip_volume : 0;
 }
 
 int plat_video_start(void)
 {
-    struct card_info *card;
-    int waited = 0;
+    int waited = 0, id;
     const char *block = plat_video_block_reason();
     if (block && block[0]) return -1;
     if (RECORDING) return -1;
@@ -1651,8 +1674,10 @@ int plat_video_start(void)
         if (plat_video_backend_block(MOVIE_REC_RAW)) return -1;
         split_before = split_receipt(unused, sizeof(unused));
     } else if (get_config_var("raw.video.enabled")) movie_raw_note();
-    card = get_shooting_card();
-    video_file_before = card ? card->file_number : -1;
+    for (id = 0; id < 2; id++) {
+        struct card_info *card = get_card(id);
+        video_file_before[id] = card ? card->file_number : -1;
+    }
     video_last_clip[0] = 0;
     movie_posts = 0;
     movie_confirm_ms = 0;
@@ -1701,7 +1726,6 @@ void plat_last_clip(char *out, int cap)
 }
 int plat_video_stop(void)
 {
-    struct card_info *card = get_shooting_card();
     int waited = 0;
     if (RECORDING && !movie_confirm_ms) movie_confirm_ms = (uint32_t)plat_now_ms();
     /* The PC gives up after 8 s without an answer. ML RAW can save for longer
@@ -1732,8 +1756,8 @@ int plat_video_stop(void)
     movie_awaiting_start = 0;
     movie_confirm_ms = 0;
     waited = 0;
-    while (!split_requested && movie_raw_second < 0 && card && video_file_before >= 0 &&
-           card->file_number == video_file_before && waited < 3000) {
+    while (!split_requested && movie_raw_second < 0 && !movie_counter_moved(0) && !movie_counter_moved(1) &&
+           waited < 3000) {
         msleep(50);
         waited += 50;
     }

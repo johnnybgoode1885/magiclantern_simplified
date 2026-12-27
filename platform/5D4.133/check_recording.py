@@ -51,13 +51,14 @@ static unsigned receipt(char *out, unsigned cap) {
     if (out && cap) snprintf(out, cap, "%s", finished);
     return generation;
 }
-static struct card_info { int file_number; const char *drive_letter; } card = { 100, "B" };
+static struct card_info { int file_number; const char *drive_letter; int folder_number; } card = { 100, "B", 100 };
 static char files[32][64];
 static int nfiles;
 #define RECORDING (running != NONE)
 #define RECORDING_H264 (running == CANON)
 #define RECORDING_RAW (running == RAW)
-static struct card_info *get_shooting_card(void) { return &card; }
+static struct card_info *get_card(int id) { return id == 1 ? &card : NULL; }
+static const char *get_dcim_dir_suffix(void) { return "EOS5D"; }
 static const char *get_dcim_dir(void) { return "B:/DCIM/100EOS5D"; }
 static int menu_get_value_from_script(const char *m,const char *e) {
     assert(!strcmp(m,"RAW video") && !strcmp(e,"Canon video"));
@@ -80,14 +81,14 @@ static int file_size32(const char *path, uint32_t *size) {
     return -1;
 }
 static void create(const char *name) { assert(nfiles < 32); snprintf(files[nfiles++], 64, "%s/%s", get_dcim_dir(), name); }
-static int dcim_logical_file(const char *pre, int n, const char *const *ext, char *out, int cap) {
+static int dcim_logical_file(const char *dcim, const char *pre, int n, const char *const *ext, char *out, int cap) {
     char path[64]; uint32_t size; (void)ext;
-    snprintf(path, sizeof(path), "%s/%s%04d.MOV", get_dcim_dir(), pre, n);
+    snprintf(path, sizeof(path), "%s/%s%04d.MOV", dcim, pre, n);
     if (file_size32(path, &size)) return -1;
     snprintf(out, cap, "%s", path + 2);
     return 0;
 }
-static int dcim_numbered_file(int n, const char *const *ext, char *out, int cap) { (void)n; (void)ext; (void)out; (void)cap; return -1; }
+static int dcim_numbered_file(const char *dcim, int n, const char *const *ext, char *out, int cap) { (void)n; (void)ext; (void)out; (void)cap; return -1; }
 int plat_now_ms(void) { return now; }
 const char *plat_video_block_reason(void) { return menu ? "ML menu is open" : now < locked_until ? "Canon UI lock is held" : 0; }
 static void ml_notify_cbr(const char *event, void *data) {
@@ -137,6 +138,7 @@ int main(void) {
     assert(!plat_video_start() && plat_video_recorder() == MOVIE_REC_CANON && presses == 1);
     assert(!plat_video_stop() && presses == 2);
     clip_is("/DCIM/100EOS5D/IMG_0101.MOV");
+    assert(!strcmp(plat_clip_volume("/DCIM/100EOS5D/IMG_0101.MOV"), "sd"));
     /* Canon locks its UI while it stops: wait for it, without a second press. */
     fresh(); assert(!plat_video_start()); lock_ms = 900;
     assert(!plat_video_stop() && presses == 2 && !running);

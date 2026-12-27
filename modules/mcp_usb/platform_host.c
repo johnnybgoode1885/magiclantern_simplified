@@ -26,6 +26,7 @@ static int fake_lv;
 int fake_recording;
 static int fake_clip_n;
 static char fake_clip[40];
+char plat_host_clip_drive = 'B';
 static char fake_mode[8] = "photo";
 static char fake_exposure[8] = "M";
 static int fake_iso = 100;
@@ -1091,7 +1092,8 @@ int plat_video_stop(void)
     mcp_put_i32(&o, fake_clip_n++);
     mcp_puts(&o, fake_recorder == MOVIE_REC_RAW ? ".MLV" : ".MOV");
     mcp_out_init(&o, native, (int)sizeof(native));
-    mcp_puts(&o, "B:");
+    mcp_putc(&o, plat_host_clip_drive);
+    mcp_putc(&o, ':');
     mcp_puts(&o, fake_clip);
     if (plat_fs_write_all(native, (const uint8_t *)"FAKEMOV", 7) < 0) {
         fake_clip[0] = 0;
@@ -1107,6 +1109,11 @@ void plat_last_clip(char *out, int cap)
     strncpy(out, fake_clip, (size_t)cap - 1);
     out[cap - 1] = 0;
 }
+const char *plat_clip_volume(const char *logical)
+{
+    if (plat_host_clip_drive == 'B' || !logical || !fake_clip[0] || strcmp(logical, fake_clip)) return 0;
+    return "cf";
+}
 void plat_host_publish_clip(const char *logical)
 {
     char native[64];
@@ -1115,7 +1122,8 @@ void plat_host_publish_clip(const char *logical)
     strncpy(fake_clip, logical, sizeof(fake_clip) - 1);
     fake_clip[sizeof(fake_clip) - 1] = 0;
     mcp_out_init(&o, native, (int)sizeof(native));
-    mcp_puts(&o, "B:");
+    mcp_putc(&o, plat_host_clip_drive);
+    mcp_putc(&o, ':');
     mcp_puts(&o, fake_clip);
     plat_fs_write_all(native, (const uint8_t *)"FAKEMOV", 7);
 }

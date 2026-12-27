@@ -12,6 +12,22 @@ static const char *recorder_name(int recorder)
     return recorder == MOVIE_REC_RAW ? "ml_raw" : recorder == MOVIE_REC_CANON ? "canon" : "unknown";
 }
 
+/* "cf" or "sd": the card a new file is on. */
+void mcp_saved_volume(const char *logical, char *dest, int cap)
+{
+    const char *known = movie_split_clip(logical) ? "cf" : plat_clip_volume(logical);
+    if (known) memcpy(dest, known, 3);
+    else if (plat_setting_get("file_destination", dest, cap) < 0 || !dest[0]) memcpy(dest, "sd", 3);
+}
+
+static void put_clip_volume(mcp_out *r, const char *clip)
+{
+    char dest[8] = {0};
+    mcp_saved_volume(clip, dest, (int)sizeof(dest));
+    mcp_puts(r, ",\"volume\":");
+    mcp_put_json_str(r, dest);
+}
+
 static int saved_file_bytes(const char *logical, uint32_t *size)
 {
     char dest[8];
@@ -22,10 +38,8 @@ static int saved_file_bytes(const char *logical, uint32_t *size)
     int n;
     dest[0] = 0;
     if (!logical || logical[0] != '/' || !size) return -1;
-    if (plat_setting_get("file_destination", dest, (int)sizeof(dest)) < 0 || !dest[0]) {
-        dest[0] = 's'; dest[1] = 'd'; dest[2] = 0;
-    }
-    drive = plat_drive_letter(movie_split_clip(logical) ? "cf" : dest);
+    mcp_saved_volume(logical, dest, (int)sizeof(dest));
+    drive = plat_drive_letter(dest);
     if (drive < 'A' || drive > 'Z') return -1;
     n = 0;
     while (logical[n]) n++;
@@ -990,6 +1004,7 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
                 if (job[0]) mcp_put_job_id(r, job); else mcp_puts(r, "null");
                 mcp_puts(r, ",\"state\":\"succeeded\",\"finalized\":true,\"file\":");
                 mcp_put_json_str(r, clip);
+                put_clip_volume(r, clip);
                 mcp_puts(r, ",\"bytes\":");
                 mcp_put_u64s(r, bytes);
                 mcp_puts(r, ",\"reason\":\"clip identified after an unfinished stop\"}");
@@ -1045,6 +1060,7 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
             if (job[0]) mcp_put_job_id(r, job); else mcp_puts(r, "null");
             mcp_puts(r, ",\"state\":\"succeeded\",\"finalized\":true,\"file\":");
             mcp_put_json_str(r, clip);
+            put_clip_volume(r, clip);
             mcp_puts(r, ",\"bytes\":");
             mcp_put_u64s(r, bytes);
             mcp_puts(r, ",\"reason\":\"recording stopped at max duration\"}");
@@ -1107,6 +1123,7 @@ int mcp_svc_capture(const char *name, const jobject *args, mcp_out *r, mcp_err *
             if (job[0]) mcp_put_job_id(r, job); else mcp_puts(r, "null");
             mcp_puts(r, ",\"state\":\"succeeded\",\"finalized\":true,\"file\":");
             mcp_put_json_str(r, clip);
+            put_clip_volume(r, clip);
             mcp_puts(r, ",\"bytes\":");
             mcp_put_u64s(r, bytes);
             mcp_puts(r, ",\"free_before\":");

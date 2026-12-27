@@ -155,12 +155,10 @@ int mcp_svc_power(const char *name, const jobject *args, mcp_out *r, mcp_err *er
                 if (clip[0] != '/' && mcp_video_pending_clip[0] == '/')
                     strncpy(clip, mcp_video_pending_clip, sizeof(clip) - 1);
                 dest[0] = 0;
-                if (plat_setting_get("file_destination", dest, (int)sizeof(dest)) < 0 || !dest[0]) {
-                    dest[0] = 's'; dest[1] = 'd'; dest[2] = 0;
-                }
+                mcp_saved_volume(clip, dest, (int)sizeof(dest));
                 memset(&path_err, 0, sizeof(path_err));
                 if (clip[0] == '/' &&
-                    mcp_path_to_native(movie_split_clip(clip) ? "cf" : dest, clip, native, (int)sizeof(native), &path_err) == 0 &&
+                    mcp_path_to_native(dest, clip, native, (int)sizeof(native), &path_err) == 0 &&
                     plat_fs_stat(native, &isdir, &bytes, &mt, &at) == 0 && !isdir && bytes > 0)
                     have = 1;
                 if (!have) {

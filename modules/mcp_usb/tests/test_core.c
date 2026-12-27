@@ -2705,6 +2705,26 @@ static void test_review_fixes(void)
         mcp_apply_deferred_expired_lock();
         expect(mcp_lease_finalize_only == 0, "finalizing the late clip ends finalize-only");
     }
+    /* Canon's own movie on the card that is not Canon's */
+    for (i = 0; i < 2; i++) {
+        extern char plat_host_clip_drive;
+        plat_host_clip_drive = i ? 'A' : 'B';
+        plat_video_start();
+        mcp_recording_owned = 1;
+        plat_video_stop();
+        rpc(i ? "{\"jsonrpc\":\"2.0\",\"id\":316,\"method\":\"tools/call\",\"params\":{\"name\":\"video_stop\",\"arguments\":{\"recording_id\":\"rec-1\"},\"_mcp\":{\"op_id\":\"vstop5\"}}}"
+              : "{\"jsonrpc\":\"2.0\",\"id\":316,\"method\":\"tools/call\",\"params\":{\"name\":\"video_stop\",\"arguments\":{\"recording_id\":\"rec-1\"},\"_mcp\":{\"op_id\":\"vstop6\"}}}", json, sizeof(json));
+        expect(strstr(json, "\"finalized\":true") && strstr(json, i ? "\"volume\":\"cf\"" : "\"volume\":\"sd\""),
+               "video_stop finds the clip on either card and names the card");
+        {
+            char native[64];
+            native[0] = plat_host_clip_drive;
+            native[1] = ':';
+            plat_last_clip(native + 2, (int)sizeof(native) - 2);
+            plat_fs_remove(native);
+        }
+        plat_host_clip_drive = 'B';
+    }
     {
         uint8_t hello[256];
         uint32_t out_len = 0, rc = 0;

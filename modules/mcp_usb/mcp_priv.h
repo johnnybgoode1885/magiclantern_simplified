@@ -437,6 +437,9 @@ const char *plat_video_backend_block(int want);
 /* ML RAW accepted the stop and is still writing its buffers. */
 int plat_video_saving(void);
 void plat_last_clip(char *out, int cap);
+/* "cf" or "sd" when the last clip's card is known, else 0. */
+const char *plat_clip_volume(const char *logical);
+void mcp_saved_volume(const char *logical, char *dest, int cap);
 int plat_lv_enable(void);
 int plat_lv_disable(void);
 int plat_lv_frame(uint8_t *buf, int cap, int *len, int *w, int *h, char *fmt, int fcap, int *truncated, int *pitch);
