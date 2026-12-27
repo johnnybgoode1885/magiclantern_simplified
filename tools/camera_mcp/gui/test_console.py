@@ -15,7 +15,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QEvent, QPointF, QSettings, Qt
 from PySide6.QtGui import QImage, QKeyEvent, QMouseEvent
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtWidgets import QApplication, QPushButton, QTreeWidgetItem
 from . import canon_remote, formats, main_window, metrics, ml_menu
 from .camera_menu import ML_TAB, MENUS, CameraMenu, layout
 from .main_window import MainWindow
@@ -396,6 +396,18 @@ class TestConsole(unittest.TestCase):
         w.menus.on_camera(next(i for i in w.menus.items() if i.text(0) == "Format card" and i.data(0, CANON_ITEM)))
         self.assertIsNone(w.mirror)
         self.assertEqual(w.session.paced("ui_state")["menu"], "none")
+
+    def test_raw_sizes_open_the_quality_list(self):
+        w = self.window()
+        asked = []
+        w.open_item = lambda name, go, **_: asked.append((name, go))
+        item = QTreeWidgetItem(["Resolution"])
+        item.setData(0, Qt.UserRole, {"menu": "RAW video", "entry": "Resolution"})
+        w.menus.on_camera(item)
+        class Menu:
+            canon = staticmethod(lambda page, i: (page["title"], page["rows"][i]["name"]))
+        self.assertEqual([(name, go(Menu)) for name, go in asked],
+                         [("Movie rec quality", ("SHOOT4: Movie", "Movie rec quality"))])
 
     def test_way_to_a_magic_lantern_entry(self):
         """A model of ML's pages in Canon's menu: the row is only marked when a page is drawn or INFO is pressed."""

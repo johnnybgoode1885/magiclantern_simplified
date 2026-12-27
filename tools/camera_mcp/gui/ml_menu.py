@@ -26,6 +26,11 @@ DIRECT = {"Image quality": "image_quality", "Expo.comp./AEB": "exposure_compensa
           "White balance": "wb_mode", "Picture Style": "picture_style", "Expo. simulation": "exposure_simulation",
           "Movie Servo AF": "movie_servo_af", "Sound recording": "movie_audio", "High Frame Rate": "high_frame_rate"}
 CANON_ITEM = Qt.UserRole + 1
+# RAW video settings that the camera shows only in its list Movie rec quality, in movie mode.
+QUALITY = {("Movie", "RAW video"), ("RAW video", "Resolution"), ("RAW video", "1080p format"), ("RAW video", "RAW card"),
+           ("RAW video", "Frame rate"), ("RAW video", "Crop factor")}
+QUALITY_ROW = next((page, i) for page in MENUS["canon"] if page["tab"] for i, row in enumerate(page["rows"])
+                   if row["name"] == "Movie rec quality")
 
 
 def pages(call, tool, **args):
@@ -211,11 +216,13 @@ class MenuTree:
 
     def on_camera(self, item):
         """Show an item in the camera's own menu."""
-        canon = item.data(0, CANON_ITEM)
+        canon, row = item.data(0, CANON_ITEM), item.data(0, Qt.UserRole)
+        if row and (row["menu"], row["entry"]) in QUALITY:
+            canon = QUALITY_ROW
         if canon:
             page, i = canon
             self.window.open_item(page["rows"][i]["name"], lambda menu: menu.canon(page, i))
-        elif item.data(0, Qt.UserRole) and item.data(0, Qt.UserRole)["menu"] != PLAIN:
+        elif row and row["menu"] != PLAIN:
             chain = list(self.path(item)[1:])
             self.window.open_item(chain[-1], lambda menu: menu.magic(chain, self.rows), stop=True)
 

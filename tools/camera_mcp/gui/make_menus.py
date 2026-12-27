@@ -95,7 +95,12 @@ def main(src, menu_list):
     tops = {m for d in pages for m, e in d["items"]}
     advanced = [[r["menu"], r["entry"]] for r in rows if r["menu"] in tops and (r["menu"], r["entry"]) not in on_page
                 and [r["menu"], r["entry"]] not in placed + hidden]
-    new["ml_elsewhere"] = placed + advanced
+    # Movie rec quality replaced the row of the RAW video settings, so a list no longer has all of them. What an
+    # earlier list told about the missing ones still holds.
+    known = {(r["menu"], r["entry"]) for r in rows}
+    kept = lambda key: [x for x in old[key] if tuple(x) not in known and x not in placed]
+    new["ml_elsewhere"] = placed + advanced + kept("ml_elsewhere")
+    new["ml_hidden"] += [x for x in kept("ml_hidden") if x not in new["ml_hidden"]]
     print("only in a submenu:", ", ".join(e for _, e in advanced))
     made = [(p["group"], p["title"], [r for r in p["rows"] if r != "Canon format"]) for p in layout(rows, new)]
     if made != listed:
