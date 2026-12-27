@@ -112,11 +112,23 @@ class CameraMenu:
             raise RuntimeError("The camera did not open its menu. It may be off or busy.")
         self.wait(.25)
 
+    @staticmethod
+    def still_open(state):
+        """Without the menu the dials change the exposure."""
+        if state["menu"] != "canon":
+            raise RuntimeError("The camera’s menu closed. Try again.")
+
     def turn(self, key, before):
         """One page on. Returns the state after it."""
         self.key(key)
         where = (before["tab"], before["row"])
-        return self.until(lambda s: (s["tab"], s["row"]) != where, .8) or self.state()
+        state = self.until(lambda s: (s["tab"], s["row"]) != where, .8) or self.state()
+        if state["tab"] == ML_TAB != before["tab"]:
+            if before["tab"] in (ML_TAB - 1, ML_TAB + 1):       # Canon's own page with this tab. The row is an old one.
+                return dict(state, row=None)
+            # The tab changes first. Until the page is drawn the row is that of the ML page before.
+            state = self.until(lambda s: s["row"] != before["row"], .6) or self.state()
+        return state
 
     def page(self, group, there, behind):
         """Go to the page of a group that passes the test. behind tells whether a state is past that page.
@@ -127,6 +139,7 @@ class CameraMenu:
             self.wait(.3)
             state, last = self.state(), None
             for _ in range(STEPS):
+                self.still_open(state)
                 if there(state):
                     return state
                 key = keys or ("dial_left" if behind(state) else "dial_right")
@@ -184,6 +197,7 @@ class CameraMenu:
         """Move the focus to a row. ML marks the row when it draws a page and when INFO shows its help."""
         entry = plain(step[1])
         for _ in range(8):
+            self.still_open(state)
             now = plain(state["row"]["entry"]) if state["row"] else ""
             if now == entry:
                 return

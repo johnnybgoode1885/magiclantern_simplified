@@ -17,7 +17,7 @@ from PySide6.QtCore import QEvent, QPointF, QSettings, Qt
 from PySide6.QtGui import QImage, QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication, QPushButton
 from . import canon_remote, formats, main_window, metrics, ml_menu
-from .camera_menu import MENUS, CameraMenu, layout
+from .camera_menu import ML_TAB, MENUS, CameraMenu, layout
 from .main_window import MainWindow
 from .ml_menu import CANON_ITEM
 from .preview import uyvy_to_qimage
@@ -455,6 +455,43 @@ class TestConsole(unittest.TestCase):
         self.assertLess(camera.keys, 12)
         with self.assertRaisesRegex(RuntimeError, "not on a page"):
             CameraMenu(Camera().call, None, lambda seconds: None).magic(["Nowhere", "Nothing"], rows)
+
+    def test_way_past_canon_pages(self):
+        """The first ML page after Canon's: the tab changes before the row does, and PLAY3 has the same tab as ML's pages."""
+        rows = [{"menu": "Focus", "entry": e, "value": 1} for e in ("DOF Settings", "DotTune AFMA")]
+        page = next(p["rows"] for p in layout(rows) if p["group"] == "AF")
+        ring = [(14, None), (15, None), (ML_TAB, page), (16, None), (17, None), (ML_TAB, None), (19, None)]
+        class Camera:
+            menu, at, row, shown, soon, late, dials, closes = "none", 0, 0, "Old row", None, 0, 0, False
+            def call(self, name, key=None, count=1, **_):
+                if name == "ui_state":
+                    if self.soon and not self.late:
+                        self.shown, self.soon = self.soon, None
+                    self.late = max(self.late - 1, 0)
+                elif name == "ui_tap":
+                    self.at = 0
+                elif key == "menu":
+                    self.menu = "none" if self.menu == "canon" else "canon"
+                elif self.menu == "none":
+                    self.dials += key != "info"
+                elif key in ("dial_right", "dial_left"):
+                    self.at, self.row = (self.at + (1 if key == "dial_right" else -1)) % len(ring), 0
+                    if ring[self.at][1]:
+                        self.soon, self.late = ring[self.at][1][0], 3
+                elif key in ("wheel_down", "wheel_up") and ring[self.at][1]:
+                    self.row += count if key == "wheel_down" else -count
+                    self.menu = "none" if self.closes else "canon"
+                elif key == "info" and ring[self.at][1]:
+                    self.shown = ring[self.at][1][self.row]
+                return {"menu": self.menu, "tab": ring[self.at][0], "row": {"menu": "x", "entry": self.shown}}
+        camera = Camera()
+        CameraMenu(camera.call, None, lambda seconds: None).magic(["Focus", "DotTune AFMA"], rows)
+        self.assertEqual((camera.at, camera.shown), (2, "DotTune AFMA"))
+        camera = Camera()
+        camera.closes = True
+        with self.assertRaisesRegex(RuntimeError, "menu closed"):
+            CameraMenu(camera.call, None, lambda seconds: None).magic(["Focus", "DotTune AFMA"], rows)
+        self.assertEqual(camera.dials, 0)
 
     def test_pages_follow_the_loaded_modules(self):
         def pages(*entries):
