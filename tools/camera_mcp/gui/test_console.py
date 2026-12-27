@@ -875,6 +875,31 @@ class TestConsole(unittest.TestCase):
         w.connection.click()
         idle()
 
+    def test_canon_movie_to_the_pc(self):
+        """A clip started on the camera, stopped from the panel. The connection is a pretend one."""
+        from .test_usb_movies import Camera, Session, clip
+        from .usb_movies import MovieLink
+        w = self.window()
+        w.folder.setText(self.folder)
+        w.pc_folder = self.folder
+        pieces, movie = clip(7, 1, 300000)
+        camera = Camera(pieces[:4])
+        camera.recording = True
+        w.link = MovieLink(camera, lambda: w.pc_folder)
+        w.link.start()
+        self.finish(w, lambda: w.rec.text() == "■   Stop" and "IMG_0007" in w.stats_label.text())
+        self.assertEqual(w.source.text(), "REC   /   PC")
+        w.connection.click()
+        self.assertIn("Stop the recording first", w.status.text())
+        with patch.object(w, "session", Session(camera, 3)):
+            w.rec.click()
+            camera.queue += pieces[4:]
+            self.finish(w, lambda: not w.job and w.link.done)
+        self.assertEqual(w.link.done[0].read_bytes(), movie)
+        self.assertIn("IMG_0007.MOV", w.status.text())
+        self.assertEqual((w.rec.text(), w.source.text()), ("●   Record", "STANDBY"))
+        self.assertIsNone(w.movie)
+
     def test_shared_ptp(self):
         tx = SimpleNamespace(tid=21, broken=False, _rx=b"", ep_in=None, ep_out=None,
                              wire=threading.Lock())

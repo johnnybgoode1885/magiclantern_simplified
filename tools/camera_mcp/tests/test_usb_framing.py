@@ -100,6 +100,7 @@ class FramingTests(unittest.TestCase):
         ep.send(container(3, 0x2019, 1, struct.pack("<II", 7, 8)))
         rc, data = tx._command(OP, [2, 1, 0, 16384, 0], expect_in=True)
         self.assertEqual((rc, data), (0x2019, b""))
+        self.assertEqual(tx.params, (7, 8))
         ep.send(container(3, 0x2001, 2))
         rc, _ = tx._command(OP, [3, 1, 0, 0, 0])
         self.assertEqual(rc, 0x2001)
@@ -120,6 +121,15 @@ class FramingTests(unittest.TestCase):
         ep.send(container(3, 0x2001, 1))
         rc, data = tx._command(OP, [5, 1, 0, 0, 65536], expect_in=True)
         self.assertEqual((rc, data), (0x2001, payload))
+        self.assertEqual(tx.params, ())
+
+    def test_movie_piece_has_its_place_in_the_response(self):
+        tx, ep = make_tx()
+        payload = bytes(3 << 20)
+        ep.send(container(2, 0xA1EE, 1, payload))
+        ep.send(container(3, 0x2001, 1, struct.pack("<5I", len(payload), 4, 1 | 9 << 4, 5, 1)))
+        rc, data = tx._command(0xA1EE, [1, 4, 0, 0, 0], expect_in=True, bulk=13 << 20)
+        self.assertEqual((rc, len(data), tx.params), (0x2001, len(payload), (len(payload), 4, 0x91, 5, 1)))
 
     def test_canons_event_list_is_emptied(self):
         tx, _ = make_tx()

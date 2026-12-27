@@ -9,7 +9,8 @@ PLAIN = "Magic Lantern startup"
 LABELS = {(menu, entry): label for menu, entry, label in MENUS["ml_labels"]}     # names on the camera's pages
 NAMES = {"module.autoload": "Load modules at startup", "module.console": "Show console after loading",
          "battery.drain.rate.rev": "Battery drain rate", "card.test": "Card test at startup",
-         "cf.workaround": "CF card workaround"}
+         "cf.workaround": "CF card workaround",
+         "movie.card": "Canon movie destination (0 Canon’s card, 1 CF, 2 SD, 3 USB)"}
 # Entries that start something. The camera allows only these by name.
 ACTIONS = {("Creative modes", "Make picture"): "creative_make", ("HDR+ / Night Sight", "Merge last burst"): "hdr_merge",
            ("Creative modes", "Pre-capture"): "precapture_save", ("High speed RAW clip", "Record clip"): "hfr_clip"}

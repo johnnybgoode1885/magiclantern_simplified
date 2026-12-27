@@ -62,14 +62,14 @@ static int fake_wb_ba;
 static int fake_autosleep_s = 30;
 static int fake_shot = 1;
 static int fake_display = 1;
-#define ML_KEYS 5
+#define ML_KEYS 6
 /* Mirrors ml_allow in platform_ml.c; MCP policy keys are never host-settable. */
 static int ml_vals[ML_KEYS];
 static const char *ml_keys[ML_KEYS] = {
     "module.autoload", "module.console", "battery.drain.rate.rev", "card.test",
-    "cf.workaround"
+    "cf.workaround", "movie.card"
 };
-static int ml_defs[ML_KEYS] = {0, 0, 108, 1, 0};
+static int ml_defs[ML_KEYS] = {0, 0, 108, 1, 0, 0};
 static int modules_en[4] = {1, 1, 0, 1};
 static const char *module_names[4] = {"mcpusb", "rawusb", "lua", "mlv_lite"};
 static uint32_t media_gen = 1;

@@ -46,6 +46,8 @@ class Panels:
         else:
             self.routes.addItem("ML RAW  →  Card", "ml_raw")
             self.routes.addItem("Canon MOV  →  Card", "canon")
+            if not fake:
+                self.routes.addItem("Canon MOV  →  PC", "canon_usb")
             self.exposure_page(fake)
             self.movie_page()
             self.ml_page()

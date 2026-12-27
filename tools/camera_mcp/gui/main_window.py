@@ -21,6 +21,7 @@ from .rawusb_session import RawUsbSession, SharedPTP, stream
 from .recorder import Take, RESERVE
 from .scopes import display_scope
 from .settings import Controller, exposure_choices
+from .usb_movies import MovieLink, UsbMovie
 from .usb_setup import MENUS, UsbSetup, idle_state
 from .widgets import STYLE, button, combo, label, make_monitor, picture_point, row
 
@@ -52,6 +53,8 @@ class MainWindow(QMainWindow, Panels):
         self.io = ThreadPoolExecutor(max_workers=1, thread_name_prefix="camera")
         self.job = self.preview_job = self.session = self.take = self.card_id = None
         self.started = self.next_frame = self.next_disk = 0
+        self.link = self.movie = None   # Canon movies over USB, and the one started here
+        self.link_clip, self.link_mark = "", (0, 0)
         self.fast_session = self.health_job = self.remote = self.lens = self.cards = None
         self.next_health = self.next_cards = 0
         self.health_seen = None
@@ -222,6 +225,9 @@ class MainWindow(QMainWindow, Panels):
                     "  ·  Enable ML RAW on Canon’s card, lossless, pre-record off. Experimental MCP start/stop.")
             if self.backend.currentData()=="fake":
                 msg = "2232 × 1261  ·  LJ92 + PCM  ·  SIMULATED  ·  Gray test frame, 25 frames max"
+        elif route == "canon_usb":
+            msg = ("ALL-I, IPB or MJPG  ·  size and frame rate as set in Movie rec quality  ·  PC only"
+                   "  ·  A clip started on the camera with Destination USB arrives here too.")
         elif route == "direct":
             msg = "1824 × 774  ·  16-bit Bayer words  ·  25 fps target  ·  4.24 GB/min  ·  Silent"
             if not raw:
@@ -232,9 +238,10 @@ class MainWindow(QMainWindow, Panels):
         if not writable:
             msg = "View only. Choose Control above to shoot and change settings."
         self.guide.setText(msg)
-        active = bool(self.take or self.card_id)
+        usb = bool(self.link and self.link.active)
+        active = bool(self.take or self.card_id or usb)
         self.rec.setEnabled((online and idle and writable) or
-                            bool(self.take and not self.take.stop.is_set()) or bool(self.card_id and not self.job))
+                            bool(self.take and not self.take.stop.is_set()) or bool((self.card_id or usb) and not self.job))
         if self.take and self.take.stop.is_set():
             title = "Finishing…"
         elif active:
@@ -286,6 +293,8 @@ class MainWindow(QMainWindow, Panels):
                 self.log("Access: " + self.profile.currentText())
             if not self.setup:
                 self.find_setup()
+            if self.remote and not self.link and self.mode() != "read-only":
+                self.link_movies()
         self.configure()
 
     def key_ready(self):
@@ -330,6 +339,9 @@ class MainWindow(QMainWindow, Panels):
 
     def connect_camera(self):
         if self.session:
+            if self.link and self.link.active:
+                self.log("Stop the recording first.", True)
+                return
             self.pause()
             self.submit("Disconnect", self.leave, self.disconnected)
             return
@@ -341,6 +353,8 @@ class MainWindow(QMainWindow, Panels):
             self.session = s
             self.next_health = self.next_cards = 0
             self.remote = CanonRemote(s.tx) if backend == "usb" else None
+            if backend == "usb" and self.mode() != "read-only":
+                self.link_movies()
             self.badge.setText("SIMULATOR" if backend == "fake" else "CONNECTED")
             self.monitor.caption = "Monitor ready"
             self.monitor.detail = "Start preview in movie Live View"
@@ -435,8 +449,47 @@ class MainWindow(QMainWindow, Panels):
             self.log("Ready to record to the PC")
         self.submit("Set up camera", work, ready)
 
+    def link_movies(self):
+        """Receive every Canon movie that the camera records with the destination USB, also when REC is pressed there."""
+        self.pc_folder = self.folder.text()
+        self.link = MovieLink(self.session.tx, lambda: self.pc_folder)
+        self.link.start()
+
+    def watch_movies(self, now):
+        link = self.link
+        if not link:
+            return
+        self.pc_folder = self.folder.text()
+        link.paused = bool(self.take)
+        while link.messages:
+            self.log(*link.messages.popleft())
+        clip = link.clips.clip if link.active else ""
+        if bool(link.active) != bool(self.link_clip):
+            self.link_clip = "movie" if link.active else ""
+            self.link_mark = (now, 0)
+            if link.active:
+                self.started = now
+                self.clock.setText("00:00:00")
+            elif not self.movie:
+                self.source.setText("STANDBY")
+            self.configure()
+        if link.active:
+            self.source.setText("REC   /   PC" if clip else "REC")
+            seconds, size = now - self.link_mark[0], link.clips.size
+            if clip:
+                self.stats_label.setText(f"{clip}   ·   {size / 1e6:.1f} MB" +
+                                         (f"   ·   {size / seconds / 1e6:.1f} MB/s" if seconds > .5 else ""))
+        elif self.movie and not self.job:
+            self.finish_movie()         # stopped on the camera, or at Canon's time limit
+
+    def finish_movie(self):
+        movie, self.movie = self.movie, None
+        self.submit("Stop movie", movie.stop, lambda files: self.log("Saved " + ", ".join(map(str, files))))
+
     def leave(self):
         """Restore first, then close. The snapshot stays saved if that fails."""
+        if self.link:
+            self.link.close()
         try:
             if self.setup:
                 self.setup.restore()
@@ -445,7 +498,7 @@ class MainWindow(QMainWindow, Panels):
 
     def disconnected(self, result):
         self.setup = None
-        self.session = self.remote = self.lens = self.cards = self.programs = self.health_seen = self.cap = None
+        self.session = self.remote = self.link = self.movie = self.lens = self.cards = self.programs = self.health_seen = self.cap = None
         if self.menus:
             self.menus.show([])
         self.health.clear()
@@ -840,6 +893,10 @@ class MainWindow(QMainWindow, Panels):
                 self.take.stop.set()
             self.configure()
             return
+        if self.link and self.link.active:
+            self.movie = self.movie or UsbMovie(self.session, self.link)
+            self.finish_movie()
+            return
         if self.card_id:
             def ended(result):
                 self.card_id = None
@@ -858,6 +915,15 @@ class MainWindow(QMainWindow, Panels):
         self.pause()
         kind = self.routes.currentData()
         self.clock.setText("00:00:00")
+        if kind == "canon_usb":
+            if not self.link:
+                self.log("Connect with Control access first.", True)
+                return
+            movie = UsbMovie(self.session, self.link)
+            def recording(_):
+                self.movie = movie
+            self.submit("Start movie", movie.start, recording)
+            return
         if kind in ("canon", "ml_raw"):
             def began(data):
                 self.card_id = data["recording_id"]
@@ -916,6 +982,7 @@ class MainWindow(QMainWindow, Panels):
                 self.preview_job = self.io.submit(self.frame, self.fast_session or self.session)
             self.next_frame = now + (0.25 if self.mirror else 0.04 if self.fast_session or isinstance(self.session, RawUsbSession) else 0.51)
         self.watch_health(now)
+        self.watch_movies(now)
         if self.take:
             t = self.take
             self.source.setText(t.phase)
@@ -947,7 +1014,7 @@ class MainWindow(QMainWindow, Panels):
             self.monitor.caption = t.phase
             self.monitor.detail = (t.monitor_error if t.lossless else "") or t.path.name
             self.monitor.update()
-        if (self.take or self.card_id) and self.started:
+        if (self.take or self.card_id or self.link_clip) and self.started:
             sec = int(now-self.started)
             self.clock.setText(f"{sec//3600:02}:{sec//60%60:02}:{sec%60:02}")
         if self.job and self.job[0].done():
@@ -992,7 +1059,7 @@ class MainWindow(QMainWindow, Panels):
                     self.health.setToolTip(str(error))
         if isinstance(self.session, Controller) and not self.job and not self.health_job and now >= self.next_health:
             # A card recording keeps the cards busy, so their free space waits until it ends.
-            fresh = self.cards is None or now >= self.next_cards and not self.card_id
+            fresh = self.cards is None or now >= self.next_cards and not self.card_id and not self.link_clip
             if fresh:
                 self.next_cards = now + metrics.CARDS_EVERY
             self.health_job = self.io.submit(metrics.read, self.session.paced, None if fresh else self.cards)
@@ -1003,7 +1070,7 @@ class MainWindow(QMainWindow, Panels):
             if QMessageBox.question(self, "5D IV", "Leave card REC unmanaged and exit? Check the camera before unplugging.",
                                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
                 self.card_id = None
-        if self.job or self.card_id:
+        if self.job or self.card_id or self.link and self.link.active:
             self.log("Stop recording and wait for the current operation to finish before closing.", True)
             event.ignore()
             return

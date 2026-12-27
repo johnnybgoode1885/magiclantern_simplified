@@ -2004,20 +2004,21 @@ int plat_raw_meta(int *black, int *white, uint32_t *cfa, int area[4])
 }
 static const char *ml_allow[] = {
     "module.autoload", "module.console", "battery.drain.rate.rev", "card.test",
-    "cf.workaround"
+    "cf.workaround", "movie.card"
 };
+#define ML_KEYS 6
 
 static int ml_allowed(const char *key)
 {
     int i;
-    for (i = 0; i < 5; i++) if (strcmp(ml_allow[i], key) == 0) return 1;
+    for (i = 0; i < ML_KEYS; i++) if (strcmp(ml_allow[i], key) == 0) return 1;
     return 0;
 }
 
-int plat_ml_setting_count(void) { return 5; }
+int plat_ml_setting_count(void) { return ML_KEYS; }
 int plat_ml_setting_desc(int i, char *key, int kcap, int *value, int *defv)
 {
-    if (i < 0 || i >= 5) return -1;
+    if (i < 0 || i >= ML_KEYS) return -1;
     strncpy(key, ml_allow[i], (size_t)kcap - 1);
     key[kcap-1] = 0;
     *value = get_config_var(ml_allow[i]);
@@ -2033,6 +2034,8 @@ int plat_ml_setting_get(const char *key, int *value)
 int plat_ml_setting_set(const char *key, int value)
 {
     if (!ml_allowed(key)) return -1;
+    /* Canon's movies: 0 Canon's card, 1 CF, 2 SD, 3 USB. It must not change during a clip. */
+    if (strcmp(key, "movie.card") == 0 && (value < 0 || value > 3 || RECORDING)) return -1;
     return set_config_var(key, value) ? 0 : -1;
 }
 int plat_ml_setting_save(void) { config_save(); return 0; }

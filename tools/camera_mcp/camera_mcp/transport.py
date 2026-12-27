@@ -456,8 +456,10 @@ class UsbTransport:
                         raise RuntimeError("PTP response length invalid")
                     # Consume any response parameters so they cannot be read
                     # as the start of the next container.
-                    if length > 12 and len(self._read(length - 12)) != length - 12:
+                    extra = self._read(length - 12) if length > 12 else b""
+                    if len(extra) != length - 12:
                         raise RuntimeError("short PTP response")
+                    self.params = struct.unpack(f"<{len(extra) // 4}I", extra[:len(extra) & ~3])
                     return code, b""
                 if kind != 2 or rtid != tid or code != opcode:
                     raise RuntimeError("unexpected PTP data phase")
@@ -485,6 +487,7 @@ class UsbTransport:
                 resp += extra
             if length > len(resp):
                 raise RuntimeError("PTP response length invalid")
+            self.params = struct.unpack_from(f"<{(length - 12) // 4}I", resp, 12)
             return code, data
         except Exception:
             self.broken = True
