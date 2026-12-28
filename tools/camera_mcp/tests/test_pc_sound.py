@@ -299,7 +299,7 @@ class CameraSound(Files):
         return sidecar
 
     def test_offsets(self):
-        for seconds, offset in [(2, -250), (6, 0), (18, 180)]:
+        for seconds, offset in [(2, -250), (6, 0), (18, 180), (18, 460)]:
             with self.subTest(offset=offset):
                 data = self.room(seconds, offset, lost=(4,))
                 report = sound.align(data, self.wav, self.out, camera_sound=self.camera)

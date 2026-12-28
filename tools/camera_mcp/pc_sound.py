@@ -549,7 +549,7 @@ def render(src, dst, lines, start, slope, total):
     return head, total - cursor, gaps, clipped      # a microphone often pops when it opens, before the picture
 
 
-SEARCH = round(.4 * RATE)
+SEARCH = round(1.5 * RATE)     # the camera may hold frames back for long
 
 
 def peak(camera, mic):
@@ -713,7 +713,7 @@ def align(sidecar, sound, out, delay_us=None, camera_sound=None):
         warnings.append("The microphone was silent.")
     if head + tail > RATE // 50 or gaps:
         warnings.append("Parts of the picture have no sound.")
-    if fit > 20 and not clock or clock and (clock["error_ms"] > 20 or not 0 < clock["arrival_ms"] < 1000):
+    if fit > 20 and not clock and not match or clock and (clock["error_ms"] > 20 or not 0 < clock["arrival_ms"] < 1000):
         warnings.append("The picture timing is uncertain by more than 20 ms.")
     if info.get("error"):
         warnings.append("The recorder reported an error: " + info["error"])

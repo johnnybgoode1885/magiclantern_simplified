@@ -64,7 +64,7 @@ class MainWindow(QMainWindow, Panels):
         self.fast_session = self.health_job = self.remote = self.lens = self.cards = None
         self.next_health = self.next_cards = 0
         self.health_seen = None
-        self.live = self.fast_starting = False
+        self.live = False
         self.mirror = None      # the camera's own screen instead of Live View
         self.presses = []
         self.rate = 0
@@ -740,7 +740,6 @@ class MainWindow(QMainWindow, Panels):
     def pause(self):
         self.playback.finish()
         self.fast_timer.stop()
-        self.fast_starting = False
         self.preview_job = None
         self.monitor.overlay = False
         if self.live and isinstance(self.session, Controller):
@@ -788,7 +787,6 @@ class MainWindow(QMainWindow, Panels):
                     self.log(f"Fast USB unavailable. Using normal preview. {s}")
                 else:
                     self.fast_session = s
-                    self.fast_starting = True
                 begin(None)
             self.submit("Webcam", connect_fast, fast_ready)
         else:
@@ -1160,15 +1158,13 @@ class MainWindow(QMainWindow, Panels):
                     if note and note[0]:
                         self.log(note[0], True)
                     if img is not None:
-                        self.fast_starting = False
                         self.monitor.image, self.monitor.scope = img, scope
                         self.monitor.update()
                         self.source.setText("CAMERA SCREEN" if self.mirror else "LIVE")
                         self.resolution.setText(f"{img.width()} × {img.height()}")
                 except Exception as e:
-                    if self.fast_session and self.fast_starting:
+                    if self.fast_session:
                         self.fast_session = None
-                        self.fast_starting = False
                         self.fast_timer.stop()
                         self.log(f"Fast USB unavailable. Using normal preview. {e}")
                     else:
