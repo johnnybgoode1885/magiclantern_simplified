@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import select
 import struct
 import subprocess
 import sys
@@ -58,12 +59,14 @@ class Spec(c.Structure):
 
 
 class Pulse:
-    def __init__(self, name, channels):
+    def __init__(self, name, channels, rate=RATE):
         lib = self.lib = c.CDLL("libpulse-simple.so.0")
         ptr, text, err = c.c_void_p, c.c_char_p, c.POINTER(c.c_int)
         lib.pa_simple_new.argtypes = [text, text, c.c_int, text, text, c.POINTER(Spec), ptr, ptr, err]
         lib.pa_simple_new.restype = ptr
         lib.pa_simple_read.argtypes = [ptr, ptr, c.c_size_t, err]
+        lib.pa_simple_write.argtypes = [ptr, ptr, c.c_size_t, err]
+        lib.pa_simple_flush.argtypes = [ptr, err]
         lib.pa_simple_get_latency.argtypes = [ptr, err]
         lib.pa_simple_get_latency.restype = c.c_uint64
         lib.pa_simple_free.argtypes = [ptr]
@@ -71,10 +74,16 @@ class Pulse:
         lib.pa_strerror.argtypes = [c.c_int]
         lib.pa_strerror.restype = text
         self.err = c.c_int()
-        spec = Spec(3, RATE, channels)   # PA_SAMPLE_S16LE
-        attr = (c.c_uint32 * 5)(-1, -1, -1, -1, BLOCK * channels * 2)
-        self.stream = lib.pa_simple_new(None, b"Magic Lantern", 2, name.encode() or None,
-                                        b"Microphone", c.byref(spec), None, attr, c.byref(self.err))
+        spec = Spec(3, rate, channels)   # PA_SAMPLE_S16LE
+        playback = name is None
+        # About 50 ms of playback, or one 20 ms read at a time.
+        size = rate * channels * 2 // 20
+        attr = ((c.c_uint32 * 5)(-1, size, -1, size // 5, -1) if playback else
+                (c.c_uint32 * 5)(-1, -1, -1, -1, BLOCK * channels * 2))
+        self.stream = lib.pa_simple_new(None, b"Magic Lantern", 1 if playback else 2,
+                                        None if playback else name.encode() or None,
+                                        b"Playback" if playback else b"Microphone", c.byref(spec),
+                                        None, attr, c.byref(self.err))
         if not self.stream:
             self.failed()
 
@@ -95,6 +104,70 @@ class Pulse:
 
     def close(self):
         self.lib.pa_simple_free(self.stream)
+
+
+def playback(rate, channels):
+    output = Pulse(None, channels, rate)
+    src = sys.stdin.buffer
+    try:
+        while command := src.read(1):
+            if command == b"W":
+                data = src.read(int.from_bytes(src.read(4), "little"))
+                if output.lib.pa_simple_write(output.stream, data, len(data), c.byref(output.err)) < 0:
+                    output.failed()
+            elif command == b"F":
+                if output.lib.pa_simple_flush(output.stream, c.byref(output.err)) < 0:
+                    output.failed()
+            delay = output.latency_us() if command == b"L" else 0
+            sys.stdout.buffer.write(delay.to_bytes(8, "little"))
+            sys.stdout.buffer.flush()
+    finally:
+        output.close()
+
+
+class Speaker:
+    """Use on an audio worker. Like capture, isolate uninterruptible Pulse calls."""
+    def __init__(self, rate=RATE, channels=2):
+        self.child = subprocess.Popen([sys.executable, "-B", __file__, "_play", str(rate), str(channels)],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      start_new_session=True)
+        self.block = rate // 50 * channels * 2
+
+    def request(self, packet):
+        child = self.child
+        child.stdin.write(packet)
+        child.stdin.flush()
+        if not select.select([child.stdout], [], [], .6)[0]:
+            self.close()
+            raise RuntimeError("The sound server stopped responding.")
+        reply = child.stdout.read(8)
+        if not reply:
+            raise RuntimeError(child.stderr.read().decode(errors="replace").strip() or "Sound output stopped.")
+        return int.from_bytes(reply, "little")
+
+    def write(self, data):
+        for i in range(0, len(data), self.block):
+            part = data[i:i+self.block]
+            self.request(b"W" + len(part).to_bytes(4, "little") + part)
+
+    def latency_us(self):
+        return self.request(b"L")
+
+    def flush(self):
+        self.request(b"F")
+
+    def abort(self):
+        # Safe from another thread, even in a blocked write or latency query.
+        self.child.kill()
+
+    def close(self):
+        if self.child.stdin.closed:
+            return
+        self.child.kill()
+        self.child.wait()
+        self.child.stdin.close()
+        self.child.stdout.close()
+        self.child.stderr.close()
 
 
 def capture(name, channels):
@@ -151,6 +224,7 @@ class Recorder:
         self.anchors = []
         self.jumps = []
         self.last = None
+        self.tap = None
         self.recent = deque(maxlen=15)
         self.lock = threading.Lock()
         self.ready = threading.Event()
@@ -229,6 +303,9 @@ class Recorder:
                         self.wav.writeframes(b"")  # patch both lengths without closing
                         self.file.flush()
                     self.ready.set()
+                tap = self.tap
+                if tap is not None:
+                    tap.append(data)
         except Exception as e:
             if not self.done.is_set():
                 self.error = str(e) or "The microphone stopped."
@@ -532,7 +609,9 @@ def main():
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) == 4 and sys.argv[1] == "_capture":
+        if len(sys.argv) == 4 and sys.argv[1] == "_play":
+            playback(int(sys.argv[2]), int(sys.argv[3]))
+        elif len(sys.argv) == 4 and sys.argv[1] == "_capture":
             capture(sys.argv[2], int(sys.argv[3]))
         else:
             main()

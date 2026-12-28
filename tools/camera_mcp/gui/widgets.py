@@ -13,12 +13,12 @@ QLabel#muted {color:#aab6c6}
 QLabel#section {color:#75e3cc; font-weight:600; font-size:11px; letter-spacing:1px}
 QLabel#time {font: bold 24px "DejaVu Sans Mono";color:#f1f5f9}
 QLabel#badge {background:#203433;color:#87ead5;padding:6px 10px;border-radius:5px}
-QPushButton, QComboBox, QSpinBox, QLineEdit {background:#232b36;border:1px solid #384352;
+QPushButton, QToolButton, QComboBox, QSpinBox, QLineEdit {background:#232b36;border:1px solid #384352;
  border-radius:6px;min-height:22px;padding:6px 10px}
 QComboBox {padding-right:18px}
 QComboBox::drop-down {border:0;width:20px}
 QComboBox QAbstractItemView {background:#202932;selection-background-color:#336963;outline:0}
-QPushButton:hover,QComboBox:hover {background:#324051}
+QPushButton:hover,QToolButton:hover,QComboBox:hover {background:#324051}
 QPushButton:pressed,QPushButton:checked {background:#23504b;color:#9cf4e2}
 QPushButton#primary {background:#78e3cc;color:#0d2324;font-weight:700;border:0;padding:8px 18px}
 QPushButton#primary:hover {background:#a0f5df}
@@ -193,6 +193,11 @@ class Monitor(QWidget):
             p.setPen(QColor("#abbaca"))
             p.setFont(QFont("DejaVu Sans", 10))
             p.drawText(rect.translated(0, 50), Qt.AlignCenter, self.detail)
+        if self.image is not None and getattr(self, "overlay", False):
+            banner = QRectF(rect.left(), rect.bottom() - 56, rect.width(), 56)
+            p.fillRect(banner, QColor(0, 0, 0, 170))
+            p.setPen(QColor("#ecf2fa"))
+            p.drawText(banner, Qt.AlignCenter, self.caption + ("\n" + self.detail if self.detail else ""))
         if self.grid:
             p.setPen(QPen(QColor(235, 246, 255, 90), 1))
             for i in (1, 2):

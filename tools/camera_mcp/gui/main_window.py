@@ -19,6 +19,7 @@ from .full_raw import FullRaw
 from .mic_panel import MicPanel
 from .night_panel import NightPanel
 from .panels import Panels
+from .player_bar import PlayerBar
 from .preview import mcp_image, uyvy_to_qimage
 from .rawusb_session import RawUsbSession, SharedPTP, stream
 from .recorder import Take, RESERVE
@@ -57,12 +58,13 @@ class MainWindow(QMainWindow, Panels):
         self.job = self.preview_job = self.session = self.take = self.card_id = None
         self.started = self.next_frame = self.next_disk = 0
         self.link = self.movie = None   # Canon movies over USB, and the one started here
-        self.full_raw = None
+        self.full_raw = self.pending_video = None
+        self.movie_count = 0
         self.link_clip, self.link_mark = "", (0, 0)
         self.fast_session = self.health_job = self.remote = self.lens = self.cards = None
         self.next_health = self.next_cards = 0
         self.health_seen = None
-        self.live = False
+        self.live = self.fast_starting = False
         self.mirror = None      # the camera's own screen instead of Live View
         self.presses = []
         self.rate = 0
@@ -111,8 +113,13 @@ class MainWindow(QMainWindow, Panels):
         self.monitor, renderer = make_monitor(software)
         self.fast = button("Fast USB", lambda: None,
                            tip="Smooth preview through the camera’s webcam stream, about 25 fps instead of 2.\n"
-                               "Needs movie Live View. Choose it before you press Preview.")
+                               "Needs movie Live View. If unavailable, Preview tries the normal picture.")
         self.fast.setCheckable(True)
+        self.fast.setChecked(self.prefs.value("fast_preview", True, type=bool))
+        self.fast.toggled.connect(lambda on: self.prefs.setValue("fast_preview", on))
+        self.fast_timer = QTimer(self)
+        self.fast_timer.setTimerType(Qt.PreciseTimer)
+        self.fast_timer.timeout.connect(self.preview_tick)
         self.preview = button("Preview", self.toggle_preview, tip="Show the Live View picture here")
         grid = button("Grid", self.toggle_grid, tip="Draw thirds over the picture")
         grid.setCheckable(True)
@@ -129,6 +136,8 @@ class MainWindow(QMainWindow, Panels):
                             tip="Take one picture without autofocus. Camera, Photos, Save to chooses where it goes.")
         left.addLayout(row(self.source, self.resolution, None, grid, scopes, self.fast, self.preview, self.menu_view, self.photo))
         left.addWidget(self.monitor, 1)
+        self.playback = PlayerBar(self)
+        left.addWidget(self.playback)
         self.monitor.installEventFilter(self)
         keys = []
         for title, key, tip in BUTTONS:
@@ -168,7 +177,7 @@ class MainWindow(QMainWindow, Panels):
         self.convert = button("RAW to MLV…", self.convert_raw, tip="Check a direct RAW recording and save it as an MLV file")
         self.open_app = button("MLV App…", self.open_mlv, tip="Open an MLV recording in MLV App")
         self.night = NightPanel(self)
-        left.addLayout(row(self.stats_label, self.night.button, self.convert, self.open_app))
+        left.addLayout(row(self.stats_label, self.night.button, self.convert, self.open_app, self.playback.button))
         self.status = label("Choose a connection above.", "", True)
         self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.status.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -217,6 +226,7 @@ class MainWindow(QMainWindow, Panels):
         self.convert.setEnabled(idle)
         self.night.configure(online and idle and not raw)
         self.open_app.setEnabled(idle)
+        self.allow_playback()
         for w in (self.folder, self.browse):
             w.setEnabled(idle)
         if raw and hasattr(self, "limit"):
@@ -264,6 +274,14 @@ class MainWindow(QMainWindow, Panels):
             title = "●   Arm mirror" if route == "mirror" and raw else "●   Record"
         self.rec.setText(title)
         self.apply_access()
+
+    def allow_playback(self):
+        allowed = not (self.job or self.take or self.full_raw or self.card_id or self.movie or
+                       self.night.busy() or self.link and self.link.busy)
+        self.playback.button.setEnabled(allowed)
+        self.playback.setEnabled(allowed)
+        if not allowed:
+            self.playback.finish()
 
     def mode(self):
         return self.profile.currentData()
@@ -467,6 +485,7 @@ class MainWindow(QMainWindow, Panels):
         """Receive every Canon movie that the camera records with the destination USB, also when REC is pressed there."""
         self.pc_folder = self.folder.text()
         self.link = MovieLink(self.session.tx, lambda: self.pc_folder)
+        self.movie_count = 0
         self.link.start()
 
     def watch_movies(self, now):
@@ -475,6 +494,10 @@ class MainWindow(QMainWindow, Panels):
             return
         self.pc_folder = self.folder.text()
         link.paused = bool(self.take)
+        if len(link.done) > self.movie_count:
+            self.movie_count = len(link.done)
+            self.playback.saved(link.done[self.movie_count - 1])
+        self.allow_playback()
         while link.messages:
             self.log(*link.messages.popleft())
         clip = link.clips.clip if link.active else ""
@@ -715,6 +738,11 @@ class MainWindow(QMainWindow, Panels):
         self.monitor.update()
 
     def pause(self):
+        self.playback.finish()
+        self.fast_timer.stop()
+        self.fast_starting = False
+        self.preview_job = None
+        self.monitor.overlay = False
         if self.live and isinstance(self.session, Controller):
             self.io.submit(self.session.close_stream)
         self.fast_session = self.mirror = None
@@ -734,7 +762,10 @@ class MainWindow(QMainWindow, Panels):
         if self.live:
             self.pause()
             return
+        self.playback.finish()
         def begin(result):
+            if self.fast_session or isinstance(self.session, RawUsbSession):
+                self.fast_timer.start(4)
             if result:
                 self.telemetry(result)
             self.fast.setEnabled(False)
@@ -745,12 +776,19 @@ class MainWindow(QMainWindow, Panels):
             self.submit("Webcam", lambda: self.session.set_mode("webcam"), begin)
         elif self.backend.currentData()=="usb" and self.fast.isChecked() and self.mode()!="read-only":
             def connect_fast():
-                s = RawUsbSession()
-                s.ptp = SharedPTP(self.session.tx)
-                s.set_mode("webcam")
-                return s
+                try:
+                    s = RawUsbSession()
+                    s.ptp = SharedPTP(self.session.tx)
+                    s.set_mode("webcam")
+                    return s
+                except Exception as error:
+                    return error
             def fast_ready(s):
-                self.fast_session = s
+                if isinstance(s, Exception):
+                    self.log(f"Fast USB unavailable. Using normal preview. {s}")
+                else:
+                    self.fast_session = s
+                    self.fast_starting = True
                 begin(None)
             self.submit("Webcam", connect_fast, fast_ready)
         else:
@@ -764,6 +802,7 @@ class MainWindow(QMainWindow, Panels):
             self.show_menu()
 
     def show_menu(self):
+        self.playback.finish()
         self.mirror = CameraMenu(self.session.paced, self.session.bulk_read)
         self.live = True
         self.fast.setEnabled(False)
@@ -791,6 +830,9 @@ class MainWindow(QMainWindow, Panels):
             self.next_frame = 0
 
     def eventFilter(self, watched, event):
+        if watched is getattr(self, "monitor", None) and not self.mirror and event.type() == QEvent.KeyPress:
+            if self.playback.key(event.key()):
+                return True
         if watched is getattr(self, "monitor", None) and self.mirror:
             kind = event.type()
             if kind in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick) and event.button() == Qt.LeftButton:
@@ -932,7 +974,10 @@ class MainWindow(QMainWindow, Panels):
             begin(None)
 
     def end_full_raw(self):
+        video = self.full_raw.finished_video if self.full_raw else None
         self.full_raw = None
+        self.monitor.overlay = False
+        self.monitor.image = None
         self.source.setText("STANDBY")
         self.resolution.clear()
         self.monitor.caption, self.monitor.detail = "Camera offline", "Connect a camera to begin"
@@ -941,6 +986,7 @@ class MainWindow(QMainWindow, Panels):
         self.configure()
         if self.reconnect:
             self.connect_camera()
+        self.pending_video = video
 
     def record(self):
         if self.full_raw:
@@ -974,10 +1020,12 @@ class MainWindow(QMainWindow, Panels):
                 return result["result"]
             self.submit("Stop card take", stop, ended)
             return
-        self.pause()
         kind = self.routes.currentData()
+        last = self.monitor.image if self.live and not self.mirror else None
+        self.pause()
         self.clock.setText("00:00:00")
         if kind == "full_raw":
+            self.monitor.image = last
             self.start_full_raw()
             return
         if kind == "canon_usb":
@@ -1029,30 +1077,13 @@ class MainWindow(QMainWindow, Panels):
 
     def tick(self):
         now = time.monotonic()
-        if now >= self.next_disk:
+        if not self.full_raw and now >= self.next_disk:
             self.disk()
-        if self.preview_job and self.preview_job.done():
-            f, self.preview_job = self.preview_job, None
-            if self.live:
-                try:
-                    img, scope, *note = f.result()
-                    if note and note[0]:
-                        self.log(note[0], True)
-                    if img is not None:
-                        self.monitor.image, self.monitor.scope = img, scope
-                        self.monitor.update()
-                        self.source.setText("CAMERA SCREEN" if self.mirror else "LIVE")
-                        self.resolution.setText(f"{img.width()} × {img.height()}")
-                except Exception as e:
-                    self.pause()
-                    self.log(e, True)
-        if self.live and not self.job and not self.preview_job and now >= self.next_frame:
-            if self.mirror:
-                presses, self.presses = self.presses, []
-                self.preview_job = self.io.submit(self.menu_frame, self.mirror, presses)
-            else:
-                self.preview_job = self.io.submit(self.frame, self.fast_session or self.session)
-            self.next_frame = now + (0.25 if self.mirror else 0.04 if self.fast_session or isinstance(self.session, RawUsbSession) else 0.51)
+        self.preview_tick()
+        if self.pending_video and not self.job:
+            self.playback.open(self.pending_video)
+            self.pending_video = None
+        self.playback.tick()
         self.watch_health(now)
         self.watch_movies(now)
         self.night.tick(now)
@@ -1118,6 +1149,38 @@ class MainWindow(QMainWindow, Panels):
                     self.monitor.update()
                 self.configure()
 
+    def preview_tick(self):
+        now = time.monotonic()
+        if self.preview_job and self.preview_job.done():
+            f, self.preview_job = self.preview_job, None
+            if self.live:
+                try:
+                    img, scope, *note = f.result()
+                    if note and note[0]:
+                        self.log(note[0], True)
+                    if img is not None:
+                        self.fast_starting = False
+                        self.monitor.image, self.monitor.scope = img, scope
+                        self.monitor.update()
+                        self.source.setText("CAMERA SCREEN" if self.mirror else "LIVE")
+                        self.resolution.setText(f"{img.width()} × {img.height()}")
+                except Exception as e:
+                    if self.fast_session and self.fast_starting:
+                        self.fast_session = None
+                        self.fast_starting = False
+                        self.fast_timer.stop()
+                        self.log(f"Fast USB unavailable. Using normal preview. {e}")
+                    else:
+                        self.pause()
+                        self.log(e, True)
+        if self.live and not self.job and not self.preview_job and now >= self.next_frame:
+            if self.mirror:
+                presses, self.presses = self.presses, []
+                self.preview_job = self.io.submit(self.menu_frame, self.mirror, presses)
+            else:
+                self.preview_job = self.io.submit(self.frame, self.fast_session or self.session)
+            self.next_frame = now + (0.25 if self.mirror else 1/30 if self.fast_session or isinstance(self.session, RawUsbSession) else 0.51)
+
     def watch_health(self, now):
         if self.health_job and self.health_job.done():
             f, self.health_job = self.health_job, None
@@ -1154,8 +1217,10 @@ class MainWindow(QMainWindow, Panels):
             event.ignore()
             return
         self.timer.stop()
-        self.mic.close()
         self.pause()
+        self.mic.close()
+        for player in self.playback.stopping:
+            player.close()
         if self.session:
             self.io.submit(self.leave)
         self.io.shutdown(wait=True)

@@ -1,4 +1,6 @@
 """PC microphone selection and a live meter, independent of the camera connection."""
+from collections import deque
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import QRectF
@@ -7,7 +9,7 @@ from PySide6.QtWidgets import QWidget
 import pc_sound
 
 from .scopes import draw_level, FLOOR
-from .widgets import combo, label, row
+from .widgets import button, combo, label, row
 
 
 class Level(QWidget):
@@ -16,6 +18,42 @@ class Level(QWidget):
     def paintEvent(self, event):
         with QPainter(self) as painter:
             draw_level(painter, QRectF(0, 2, self.width(), 6), *self.levels)
+
+
+class Listen:
+    """The meter only appends a block. A slow output loses old blocks."""
+    def __init__(self, meter):
+        self.meter = meter
+        self.output = None
+        self.blocks = meter.tap = deque(maxlen=3)
+        self.done = threading.Event()
+        self.error = ""
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def run(self):
+        try:
+            output = self.output = pc_sound.Speaker(channels=self.meter.channels)
+            try:
+                while not self.done.is_set():
+                    if not self.blocks:
+                        self.done.wait(.003)
+                        continue
+                    if output.latency_us() > 200_000:
+                        output.flush()
+                        self.blocks.clear()
+                    else:
+                        output.write(self.blocks.popleft())
+            finally:
+                output.close()
+        except Exception as error:
+            self.error = str(error) or "Could not play the microphone."
+
+    def stop(self):
+        self.meter.tap = None
+        self.done.set()
+        if self.output is not None and hasattr(self.output, "abort"):
+            self.output.abort()
 
 
 class MicPanel:
@@ -31,7 +69,11 @@ class MicPanel:
         self.text = label("", "muted", True)
         self.text.setFixedWidth(166)
         self.text.setToolTip("Peak level in decibels. Turn down the microphone if it gets too loud.")
-        self.row = row(label("Microphone"), self.combo, self.bar, self.text)
+        self.listener = None
+        self.listen = button("Listen", self.toggle, tip="Use headphones. A loudspeaker near the microphone causes echo.")
+        self.listen.setCheckable(True)
+        self.listen.setEnabled(False)
+        self.row = row(label("Microphone"), self.combo, self.listen, self.bar, self.text)
         self.name = window.prefs.value("microphone", "")
         self.sources = {}
         self.io = ThreadPoolExecutor(1, thread_name_prefix="microphone")
@@ -84,7 +126,23 @@ class MicPanel:
             self.running = mic
             return mic
 
+    def toggle(self):
+        if self.listen.isChecked() and self.meter and self.source:
+            if not self.source["monitor"]:
+                self.listener = Listen(self.meter)
+                return
+            self.w.log("Listening to computer sound would cause a feedback loop.")
+        self.quiet()
+
+    def quiet(self):
+        if self.listener:
+            self.listener.stop()
+            self.listener = None
+        self.listen.setChecked(False)
+
     def restart(self):
+        self.quiet()
+        self.listen.setEnabled(False)
         self.meter = None
         self.text.clear()
         self.bar.levels = FLOOR, FLOOR
@@ -116,12 +174,18 @@ class MicPanel:
             job, self.starting = self.starting, None
             try:
                 self.meter = job.result()
+                self.listen.setEnabled(bool(self.meter))
                 self.since = now
             except Exception as error:
                 self.text.setText(str(error))
         if not self.meter:
             return
+        if self.listener and self.listener.error:
+            self.w.log(self.listener.error, True)
+            self.quiet()
         if self.meter.error:
+            self.quiet()
+            self.listen.setEnabled(False)
             self.text.setText(self.meter.error)
             self.meter = None
             self.bar.levels = FLOOR, FLOOR
@@ -146,6 +210,7 @@ class MicPanel:
         return self.source
 
     def close(self):
+        self.quiet()
         if self.io:
             self.io.submit(self.switch, None)
             self.io.shutdown(wait=True)
