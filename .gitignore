@@ -116,3 +116,6 @@ syntax: regexp
 
 # Operator-provisioned MCP grant credentials
 [Mm][Cc][Pp].[Kk][Ee][Yy]
+
+# Locally relocated camera firmware
+/src/h264_depth_blob_5d4.h

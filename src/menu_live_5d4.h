@@ -15,7 +15,9 @@
 typedef int (*canon_fn)();
 #define FN(a) ((canon_fn) ((a) | 1))
 
-#define canon_ctrlsrv_timer(ms, f, late, arg) FN(0xFE2E9DD0)(ms, f, late, arg)
+/* have CtrlSrv call a function: as soon as it can, or after some ms */
+#define canon_ctrlsrv_now(f)            FN(0xFE2E9DD0)(0, f, f, 0)      /* takes a clock time, 0 has passed */
+#define canon_ctrlsrv_after(ms, f)      FN(0xFE2E9F94)(ms, f, f, 0)
 #define canon_visible(d, w, on)         FN(0xFE4C35BA)(d, w, on)
 #define canon_get_item(d, w)            FN(0xFE4C4EAE)(d, w)
 #define canon_set_prop(d, w, p, v, n)   FN(0xFE4C4F50)(d, p, v, n, w)
@@ -55,7 +57,7 @@ typedef int (*canon_fn)();
 #define PROP_OPTION     0x11C08D00      /* + n: string */
 #define PROP_OPTIONS    0x01E01F00      /* u32 */
 #define PROP_LINES      0x01D02F00      /* u32 */
-#define POPUP_CURRENT   (0x1D0 / 4)     /* word in the popup row object */
+#define POPUP_CURRENT   (0x1AC / 4)     /* word in the popup row object */
 
 /* Canon only looks for a touch on items that have both of these */
 #define PROP_TOUCH_ON   5               /* u32 */
@@ -70,10 +72,17 @@ typedef int (*canon_fn)();
 #define canon_touch_colors(d, w, theme) FN(0xFE4B9CAC)(d, w, theme)
 
 #define KIND_POPUP      0x0B
+#define KIND_RECTANGLE  0x0D
 #define KIND_TOUCH      0x1B
 #define KIND_ICON       0x1C
 
-#define ROW_WIDGET      0x10            /* 0x10..0x16 */
+#define ROW_WIDGET      0x10            /* 0x10..0x16; rows after that are ours, see live_widget() */
+#define LIVE_ROWS       QUALITY_ROWS
+#define QUALITY_CY      36              /* from row to row there; Canon has 7 rows of 52 */
+#define QUALITY_BOX     42              /* height of a row there: 36 cuts off the lower end of letters like p */
+#define canon_plain_font(d, w)          FN(0xFE4141D4)(d, 0, w)    /* text item: Canon's normal font, not the narrow one of titles */
+#define EXTRA_LINES     (LIVE_ROWS - 1)
+#define EXTRA_ITEMS     (LIVE_ROWS - PG_ROWS + 1 + EXTRA_LINES)     /* the rows after Canon's 7, the warning below them and the lines between them */
 #define ROW_BLOCK       0x09            /* 0x09..0x0F, shown for rows of another kind */
 #define ROW_FUNC        0x13            /* a plain popup item in Canon's catalog */
 #define TITLE_WIDGET    0x42
@@ -103,6 +112,7 @@ typedef int (*canon_fn)();
 #define CANON_TAB_CURRENT   (*(volatile uint32_t *) 0x468B4)    /* type of the open tab */
 #define CANON_EV_NEXT       0x807
 #define CANON_EV_PREV       0x809
+#define CANON_EV_ON_TOP     0x800       /* the screen over this page was closed; not shown yet */
 
 struct canon_tab { uint16_t icon, id, number, touch; uint32_t modes, theme, group, type, x18, x1c, page, x24, x28; canon_fn dialog; uint32_t x30, x34; };
 _Static_assert(sizeof(struct canon_tab) == 56, "Canon tab record");
@@ -116,18 +126,21 @@ static int live_shown;                  /* an ML page is showing */
 static int live_page;                   /* index in pg_pages */
 static int live_want;                   /* show an ML page as soon as Canon's menu is up */
 static int live_resume;                 /* Canon's menu was closed on an ML page */
-static int live_help;                   /* the help text is showing */
 static int live_from = HOST_TAB;        /* Canon tab to go back to */
-static int live_quality;                /* opened from Canon's Movie rec quality row */
+static int live_quality;                /* opened from Canon's Movie rec quality row: that page is still marked in the strip */
+static enum { FORMAT_NONE, FORMAT_OPENING, FORMAT_OPEN } live_format;   /* Canon's own format screen, opened from our page */
+static int live_format_slot;            /* the page it was opened from */
+static int live_format_since;
+static uint32_t live_format_handler;    /* the screen that was on top when the hold began */
 
 static int live_level;                  /* submenu depth */
 static struct { struct pg_row row; int page; int focus; } live_stack[LIVE_LEVELS];
 static int live_sub_page, live_sub_pages;
 
-static struct pg_row live_rows[PG_ROWS];
+static struct pg_row live_rows[LIVE_ROWS];
 static int live_count;
-static char live_label[PG_ROWS][LIVE_TEXT];
-static char live_value[PG_ROWS][LIVE_TEXT];
+static char live_label[LIVE_ROWS][LIVE_TEXT];
+static char live_value[LIVE_ROWS][LIVE_TEXT];
 
 /* alignment and colours of an icon or a page number */
 static const uint8_t look_props[] = { 0x07, 0x09, 0x0F, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x31 };
@@ -140,12 +153,14 @@ static canon_fn canon_main_handler, canon_strip_handler, canon_numbers_handler;
 
 static int live_main_handler(uint32_t a, uint32_t b, uint32_t event, uint32_t d, uint32_t e, uint32_t f);
 static int live_quality_page();
+static int live_page_on_top();
+static int ui_format_back();
 
 /* Canon's dialogs belong to its CtrlSrv task, which frees and draws items while other tasks run.
  * Touching them from anywhere else crashes sooner or later (DlgItm.c asserts). So whatever
  * changes or reads a dialog is a ui_... function, and live_ui() has CtrlSrv run it. The menu
  * entries' own actions stay in GuiMainTask, some of them wait for CtrlSrv. */
-enum { UI_FOCUS, UI_DRAW, UI_REFRESH, UI_HELP, UI_SHOW, UI_LEAVE, UI_LIST, UI_TAB, UI_NUMBERS, UI_CANON_ROW, UI_AFTER_EVENT };
+enum { UI_FOCUS, UI_MOVE, UI_DRAW, UI_REFRESH, UI_HELP, UI_SHOW, UI_LEAVE, UI_LIST, UI_TAB, UI_NUMBERS, UI_CANON_ROW, UI_FORMAT, UI_AFTER_EVENT };
 static int live_ui(int what, int a, int b);
 
 #define live_focus()        live_ui(UI_FOCUS, 0, 0)
@@ -155,6 +170,12 @@ static int live_ui(int what, int a, int b);
 #define live_show(page, row) live_ui(UI_SHOW, page, row)
 #define live_leave(tab)     live_ui(UI_LEAVE, tab, 0)
 #define live_leave_to(tab, row) live_ui(UI_LEAVE, tab, row)
+
+/* the group whose icon and colours are used */
+static int live_group()
+{
+    return live_quality ? PG_SHOOT : pg_pages[live_page].group;
+}
 
 static int canon_tabs_known()
 {
@@ -175,7 +196,15 @@ static void live_touchable(void * d, int w, int kind)
     canon_set_prop(d, w, PROP_TOUCH_ON, &on, 4);
 }
 
+static void live_copy(char * out, const char * in);
+static char * pickbox_string(struct menu_entry * entry, int i);
+
 /* ---- icons ---- */
+
+#define canon_item_place(d, px, py, w)  FN(0xFE4C5BAC)(d, px, py, w)
+#define canon_item_move(d, x, y, w)     FN(0xFE4C5ACA)(d, x, y, w)
+#include "menu_help_5d4.h"
+#include "menu_sizes_5d4.h"
 
 /* Canon's page numbers end at 8 */
 #define CANON_NUMBER_ICONS 8
@@ -279,13 +308,73 @@ static struct menu_display_info * live_info(struct menu_entry * entry, int selec
 
 static int live_has_submenu(struct menu_entry * entry)
 {
-    return entry->children && !MENU_IS_EOL(entry->children);
+    if (q_row(entry) >= 0 || q_size_row(entry) >= 0 || q_pick_row(entry) >= 0)
+        return q_row(entry) == Q_SIZE || (q_row(entry) >= 0 && q_long(q_row(entry)));
+    if (!entry->children || MENU_IS_EOL(entry->children))
+        return 0;
+    /* RAW video: its settings have pages of their own */
+    for (int d = 0; !live_level && d < COUNT(pg_defs); d++)
+        for (const struct pg_item * it = pg_defs[d].items; it < pg_defs[d].items + PG_ITEMS && it->menu; it++)
+            if (!it->entry && streq(it->menu, entry->name))
+                return 0;
+    return 1;
 }
 
-/* rows where SET opens Canon's list of choices */
+/* a setting can have several values with the same label (they differ in ways only a developer
+ * cares about): the list shows each label once, and picks the first value that has it */
+static int live_same_choice(struct menu_entry * entry, int a, int b)
+{
+    return a == b || (entry->choices && streq(pickbox_string(entry, entry->min + a), pickbox_string(entry, entry->min + b)));
+}
+
+static int live_first_choice(struct menu_entry * entry, int index)
+{
+    int first = 0;
+    while (!live_same_choice(entry, first, index))
+        first++;
+    return first;
+}
+
+/* line in the list to value, and back */
+static int live_line_choice(struct menu_entry * entry, int line)
+{
+    int n = NUM_CHOICES(entry), last = 0;
+    for (int i = 0; i < n; i++)
+        if (live_first_choice(entry, i) == i)
+        {
+            last = i;
+            if (!line--)
+                break;
+        }
+    return last;
+}
+
+static int live_choice_line(struct menu_entry * entry, int index)
+{
+    int line = 0;
+    index = live_first_choice(entry, index);
+    for (int i = 0; i < index; i++)
+        line += live_first_choice(entry, i) == i;
+    return line;
+}
+
+/* Canon's list does not scroll: 10 lines of 52 reach the top of the screen. It covers the page numbers while it is open */
+#define LIST_LINES 10
+static int live_list_lines(struct menu_entry * entry)
+{
+    int n = 0;
+    for (int i = 0; i < NUM_CHOICES(entry); i++)
+        n += live_first_choice(entry, i) == i;
+    return n;
+}
+
+/* rows where SET opens Canon's list of choices; the others are changed in place */
 static int live_has_list(struct menu_entry * entry)
 {
-    return !customize_mode && entry->select != customize_toggle && !live_help && !IS_ACTION(entry) && CAN_HAVE_PICKBOX(entry) && NUM_CHOICES(entry) <= 40;
+    if (q_row(entry) >= 0 || q_size_row(entry) >= 0 || q_pick_row(entry) >= 0)
+        return q_row(entry) >= 0 && q_count[q_row(entry)] && !q_long(q_row(entry));
+    return !customize_mode && entry->select != customize_toggle && !IS_ACTION(entry) && CAN_HAVE_PICKBOX(entry) && NUM_CHOICES(entry) <= 40
+        && live_list_lines(entry) <= LIST_LINES;
 }
 
 static int live_is_drawn(struct menu_entry * entry);
@@ -293,9 +382,26 @@ static int live_is_drawn(struct menu_entry * entry);
 static void live_row_text(int r, int focus)
 {
     struct menu_entry * entry = live_rows[r].entry;
+    int q = q_row(entry), size = q_size_row(entry);
+    if (q_pick_row(entry) >= 0)
+    {
+        snprintf(live_label[r], LIVE_TEXT, "%s", entry->name);
+        live_value[r][0] = 0;
+        return;
+    }
+    if (q >= 0 || size >= 0)
+    {
+        if (q >= 0)
+            q_label(q, live_label[r], LIVE_TEXT);
+        else
+            snprintf(live_label[r], LIVE_TEXT, "%s", q_size_name[size]);
+        snprintf(live_value[r], LIVE_TEXT, "%s%s", q >= 0 ? q_value[q] : q_size_value[size], q == Q_SIZE || (q >= 0 && q_long(q)) ? " >" : "");
+        return;
+    }
     struct menu_display_info * info = live_info(entry, r == focus);
     char value[LIVE_TEXT];
-    live_copy(live_label[r], info->name);
+    const struct pg_text * known = pg_text(live_rows[r].menu, entry);
+    live_copy(live_label[r], known && known->label ? known->label : info->name);
     live_copy(value, info->value);
 
     if (entry == &pg_canon_format)
@@ -345,6 +451,20 @@ static void live_collect()
 {
     live_count = 0;
     live_build();
+    int window = live_level ? q_row(live_stack[live_level - 1].row.entry) : -1;
+    if (window >= 0)
+    {
+        if (window == Q_SIZE)
+            q_make_sizes();
+        else
+            q_make_picks(window);
+        int lines = window == Q_SIZE ? q_sizes : q_count[window];
+        live_sub_pages = MAX((lines + PG_ROWS - 1) / PG_ROWS, 1);
+        live_sub_page = COERCE(live_sub_page, 0, live_sub_pages - 1);
+        for (int i = live_sub_page * PG_ROWS; i < lines && live_count < PG_ROWS; i++)
+            live_rows[live_count++] = (struct pg_row) { live_stack[live_level - 1].row.menu, window == Q_SIZE ? &q_size[i] : &q_pick[i] };
+        return;
+    }
     if (live_level)
     {
         struct menu * menu = menu_find_by_name_internal(live_stack[live_level - 1].row.entry->name, 0);
@@ -376,6 +496,11 @@ static void live_collect()
     live_count = pg_pages[live_page].count;
     for (int i = 0; i < live_count; i++)
         live_rows[i] = pg_rows[pg_pages[live_page].first + i];
+    if (live_count && q_row(live_rows[0].entry) >= 0)
+    {
+        size_load();
+        q_make();
+    }
 }
 
 /* keep the menus' own selection flags in step, ML code looks at them */
@@ -392,11 +517,49 @@ static void live_select(int r)
         e->selected = e == live_rows[r].entry;
 }
 
+/* Canon's page has 7 rows; the 2 more and the warning get numbers after its last item */
+static int live_extra, live_extra_made;
+static uint32_t live_lists;             /* the lists of the quality page that were drawn */
+static int live_widget(int r) { return r < PG_ROWS ? ROW_WIDGET + r : live_extra + r - PG_ROWS; }
+
+static int live_widget_row(int w)
+{
+    if (w >= ROW_WIDGET && w < ROW_WIDGET + PG_ROWS)
+        return w - ROW_WIDGET;
+    return live_extra && w >= live_extra && w < live_extra + LIVE_ROWS - PG_ROWS ? w - live_extra + PG_ROWS : -1;
+}
+
+/* Canon's screen has a table of its items, just long enough for its own. Give it a longer one.
+ * Canon frees it when the screen closes (FE4C40B6). */
+static int live_more_rows(uint32_t * d)
+{
+    uint32_t ** table = (uint32_t **) &d[0xA8 / 4], * count = &d[0xAC / 4], extra = EXTRA_ITEMS;
+    if (live_extra && *count == live_extra + extra)
+        return 1;
+    if (!*table || *count < 0x17 || *count > 0x200)
+        return 0;                               /* not the screen we know */
+    uint32_t want = *count + extra;
+    uint32_t * more = (uint32_t *) FN(0xFE46A7A0)(want * 4);
+    if (!more || ((uint32_t) more & 3))
+        return 0;
+    memset(more, 0, want * 4);
+    FN(0xFE2935AE)(1);                          /* Canon's lock for its screens */
+    uint32_t * old = *table;
+    memcpy(more, old, *count * 4);
+    *table = more;
+    live_extra = *count;
+    live_extra_made = 0;
+    *count = want;
+    FN(0xFE2935AE)(0);
+    FN(0xFE46A844)(old);
+    return 1;
+}
+
 static int ui_focus()
 {
     uint32_t w = 0;
     canon_get_focus(CANON_MAIN, &w);
-    return COERCE((int) (w & 0xFFFF) - ROW_WIDGET, 0, MAX(live_count - 1, 0));
+    return COERCE(live_widget_row(w & 0xFFFF), 0, MAX(live_count - 1, 0));
 }
 
 /* ---- drawing with Canon's code ---- */
@@ -485,29 +648,176 @@ static void live_place_title(int x)
     canon_set_size(item, live_title_place.x + live_title_place.cx - x, live_title_place.cy);
 }
 
+static struct { uint32_t x, y, step, cx, cy; } live_row_place;     /* Canon's */
+static int live_dense() { return live_count > PG_ROWS; }
+static int live_wide_row = -1;          /* of the nine rows: the one that has Canon's place and height, while its list is open */
+
+/* where the list opens: beside its row, but not past the bottom */
+static void live_list_place(uint32_t * d, int r, int lines)
+{
+    FN(0xFE42B436)(d, live_widget(r), MIN(r, PG_ROWS - 1));
+    if (!live_dense())
+        return;
+    uint32_t place[2] = { 386, MIN(r * QUALITY_CY, PG_ROWS * 52 - lines * QUALITY_BOX) };
+    canon_set_prop(d, live_widget(r), 0x50C02100, place, 8);
+}
+
+/* gray for what is not available; the way Canon does it (FE42A2BC), and its gray and white */
+static void live_row_look(uint32_t * d, int w, struct menu_entry * entry)
+{
+    static const uint32_t text[] = { 0x90C03600, 0x90C03A00, 0x90C03700, 0x90C03B00 };
+    static const uint32_t color[] = { 0x40000001, 0x40000034 };
+    int q = q_row(entry);
+    for (int i = 0; q >= 0 && i < COUNT(text); i++)
+        canon_set_prop(d, w, text[i], &color[q_look[q]], 4);
+}
+
 static void live_set_row_text(uint32_t * d, int r)
 {
-    int w = ROW_WIDGET + r;
-    struct menu_entry * entry = live_help ? 0 : live_rows[r].entry;
+    int w = live_widget(r);
+    struct menu_entry * entry = live_rows[r].entry;
     int list = entry && live_has_list(entry);
-    uint32_t n = list ? NUM_CHOICES(entry) : 1;
-    int current = list ? COERCE(SELECTED_INDEX(entry), 0, (int) n - 1) : 0;
+    uint32_t n = list ? live_list_lines(entry) : 1;
+    int current = list ? live_choice_line(entry, COERCE(SELECTED_INDEX(entry), 0, NUM_CHOICES(entry) - 1)) : 0;
 
     canon_set_prop(d, w, PROP_LABEL, live_label[r], strlen(live_label[r]) + 1);
     canon_set_prop(d, w, PROP_OPTIONS, &n, 4);
-    uint32_t lines = MIN(n, 7);
-    canon_set_prop(d, w, PROP_LINES, &lines, 4);
+    canon_set_prop(d, w, PROP_LINES, &n, 4);            /* fewer would hide the rest */
     for (int i = 0; i < (int) n; i++)
     {
         char text[LIVE_TEXT];
         if (i == current)
             snprintf(text, sizeof(text), "%s", live_value[r]);
         else
-            live_copy(text, pickbox_string(entry, entry->min + i));
+            live_copy(text, pickbox_string(entry, entry->min + live_line_choice(entry, i)));
         canon_set_prop(d, w, PROP_OPTION + i, text, strlen(text) + 1);
     }
     uint32_t * obj = ((uint32_t **) canon_get_item(d, w))[1];
     obj[POPUP_CURRENT] = current;
+    live_list_place(d, r, n);
+    live_row_look(d, w, entry);
+}
+
+static int live_extra_ready(uint32_t * d) { return live_extra_made && d[0xAC / 4] == (uint32_t) live_extra + EXTRA_ITEMS; }
+#define live_note_widget() (live_extra + LIVE_ROWS - PG_ROWS)
+#define live_line_widget(i) (live_note_widget() + 1 + (i))
+
+/* Canon's pages have a black line of 2 between two rows. The nine rows overlap and cover theirs, so it is drawn on top,
+ * where no letter reaches. */
+static void live_lines(uint32_t * d)
+{
+    static const uint32_t black = 0x40000002;
+    for (int i = 0; i < EXTRA_LINES; i++)
+    {
+        int w = live_line_widget(i), old = live_extra_made ? canon_get_item(d, w) : 0;
+        if (old && !(old & 1))
+            canon_delete_item(old);
+        canon_create_item(d, KIND_RECTANGLE, 0, live_row_place.y + i * QUALITY_CY + 40, 720, 2, w);
+        for (int p = 22; p <= 24; p++)              /* border and filling, as in FE4BC4DE */
+            canon_set_prop(d, w, p, &black, 4);
+        canon_visible(d, w, 1);
+    }
+}
+
+static void live_hide_lines(uint32_t * d)
+{
+    for (int i = 0; live_extra_ready(d) && i < EXTRA_LINES; i++)
+        canon_visible(d, live_line_widget(i), 0);
+}
+
+/* Canon's list paints 7 rows as high as the one it belongs to, and lines of that height. With one of the nine lower rows
+ * it did not fill the page. So the page takes Canon's 7 places while a list is open: the row of the list in its place,
+ * the others empty. */
+static void live_list_wide(int row)
+{
+    uint32_t * d = CANON_MAIN;
+    if (!live_dense() || !live_extra_ready(d) || row >= live_count || live_list_lines(live_rows[row].entry) > PG_ROWS)
+        return;
+    int open = MIN(row, PG_ROWS - 1), slot = 0;
+    for (int r = 0; r < live_count; r++)
+    {
+        int w = live_widget(r), item = canon_get_item(d, w);
+        if (r != row && slot == open)
+            slot++;
+        int at = r == row ? open : slot++;
+        if (r != row)
+        {
+            uint32_t * obj = ((uint32_t **) item)[1];
+            canon_set_prop(d, w, PROP_LABEL, "", 1);
+            canon_set_prop(d, w, PROP_OPTION + obj[POPUP_CURRENT], "", 1);
+        }
+        if (at >= PG_ROWS)
+        {
+            canon_visible(d, w, 0);
+            continue;
+        }
+        canon_set_size(item, live_row_place.cx, live_row_place.cy);
+        canon_set_pos(item, live_row_place.x, live_row_place.y + at * live_row_place.step);
+    }
+    FN(0xFE42B436)(d, live_widget(row), open);
+    live_hide_lines(d);
+    canon_visible(d, live_note_widget(), 0);
+    live_wide_row = row;
+    canon_update(d);
+}
+
+/* its list was closed. What was chosen is still to be read from the row itself */
+static void live_list_narrow()
+{
+    uint32_t * d = CANON_MAIN;
+    int row = live_wide_row;
+    live_wide_row = -1;
+    if (row < 0 || row >= live_count || !live_dense() || !d || !live_extra_ready(d))
+        return;
+    for (int r = 0; r < live_count; r++)
+    {
+        int w = live_widget(r), item = canon_get_item(d, w);
+        canon_set_size(item, live_row_place.cx, QUALITY_BOX);
+        canon_set_pos(item, live_row_place.x, live_row_place.y + r * QUALITY_CY);
+        if (r == row)
+            live_list_place(d, r, live_list_lines(live_rows[r].entry));
+        else
+            live_set_row_text(d, r);
+        canon_visible(d, w, 1);
+    }
+    for (int i = 0; i < EXTRA_LINES; i++)
+        canon_visible(d, live_line_widget(i), 1);
+    char text[LIVE_TEXT] = "";
+    q_note(text, sizeof(text));
+    canon_visible(d, live_note_widget(), text[0] != 0);
+}
+
+/* The warning is a line of text below the rows, like Canon's page title: no focus, no touch.
+ * New ones are plain text of Canon's, in red and from the left. */
+static int live_note(uint32_t * d, int fresh)
+{
+    static char shown[LIVE_TEXT];
+    static const uint32_t red = 0x4000005B, left = 0;
+    char text[LIVE_TEXT] = "";
+    if (live_dense())
+        q_note(text, sizeof(text));
+    if (!live_extra_ready(d) && !fresh)
+        return 0;
+    int w = live_note_widget();
+    if (fresh)
+    {
+        int title = canon_get_item(CANON_NUMBERS, TITLE_WIDGET), old = live_extra_made ? canon_get_item(d, w) : 0;
+        if (old && !(old & 1))
+            canon_delete_item(old);
+        if (!title || (title & 1))
+            return 0;
+        uint32_t * type = ((uint32_t **) title)[4];
+        canon_create_item(d, type[0], live_row_place.x + 50, live_row_place.y + LIVE_ROWS * QUALITY_CY - 3, 660, QUALITY_CY + 5, w);
+        canon_set_prop(d, w, 0x80C00800, &red, 4);
+        canon_set_prop(d, w, 0x80C00B00, &left, 4);
+        canon_plain_font(d, w);
+    }
+    else if (streq(text, shown))
+        return 0;
+    snprintf(shown, sizeof(shown), "%s", text);
+    canon_set_prop(d, w, PROP_TITLE, text, strlen(text) + 1);
+    canon_visible(d, w, text[0] != 0);
+    return 1;
 }
 
 /* offset: how many of Canon's pages come before ours in this group */
@@ -587,7 +897,7 @@ static void ui_numbers()
     {
         /* just opened, Canon has not marked the page yet */
         if (live_numbers_tries++ < 20)
-            canon_ctrlsrv_timer(50, ui_numbers_again, ui_numbers_again, 0);
+            canon_ctrlsrv_after(50, ui_numbers_again);
         return;
     }
     live_numbers_tries = 0;
@@ -619,35 +929,61 @@ static void ui_numbers()
 static void live_draw_rows(int row)
 {
     uint32_t * d = CANON_MAIN;
-    int colors = pg_groups[pg_pages[live_page].group].rows;
-    for (int r = 0; r < PG_ROWS; r++)
+    int colors = pg_groups[live_group()].rows, theme = pg_groups[live_group()].theme;
+    if (!live_row_place.cy)
     {
-        int w = ROW_WIDGET + r;
-        canon_visible(d, ROW_BLOCK + r, 0);
+        uint32_t x, y;
+        canon_get_pos(canon_get_item(d, ROW_WIDGET), &live_row_place.x, &live_row_place.y);
+        canon_get_size(canon_get_item(d, ROW_WIDGET), &live_row_place.cx, &live_row_place.cy);
+        canon_get_pos(canon_get_item(d, ROW_WIDGET + 1), &x, &y);
+        live_row_place.step = y - live_row_place.y;
+    }
+    if (live_dense() && !live_more_rows(d))
+        live_count = PG_ROWS;
+    live_wide_row = -1;                         /* all rows are made new */
+    int dense = live_dense();
+    /* Canon paints items in the order they were made. The nine rows overlap and have a solid background, so they are made
+     * from the bottom up: each row then covers the empty top of the next one, not the lower end of its letters. */
+    for (int i = 0; i < LIVE_ROWS; i++)
+    {
+        int r = dense ? LIVE_ROWS - 1 - i : i;
+        int w = live_widget(r);
+        if (r < PG_ROWS)
+            canon_visible(d, ROW_BLOCK + r, 0);
+        int item = r < PG_ROWS || live_extra_ready(d) ? canon_get_item(d, w) : 0;
         if (r >= live_count)
         {
-            canon_visible(d, w, 0);
+            if (item)
+                canon_visible(d, w, 0);
             continue;
         }
-        uint32_t x = 0, y = 0, cx = 0, cy = 0;
-        int item = canon_get_item(d, w);
-        canon_get_pos(item, &x, &y);
-        canon_get_size(item, &cx, &cy);
-        canon_delete_item(item);
-        canon_create_item(d, KIND_POPUP, x, y, cx, cy, w);
+        if (item)
+            canon_delete_item(item);
+        canon_create_item(d, KIND_POPUP, live_row_place.x, live_row_place.y + r * (dense ? QUALITY_CY : live_row_place.step),
+            live_row_place.cx, dense ? QUALITY_BOX : live_row_place.cy, w);
         FN(0xFE42B258)(d, w, KIND_POPUP);           /* Canon's layout, colours and item for a row */
-        FN(0xFE42AD04)(d, w, KIND_POPUP, colors);
+        FN(0xFE42AD04)(d, w, KIND_POPUP, theme);     /* 1..6, as the strip: the bars of the focus and the frame of the list */
         FN(0xFE42B3D4)(d, w, ROW_FUNC);
         live_touchable(d, w, TOUCH_ROW);
         canon_touch_colors(d, w, colors);
         live_set_row_text(d, r);
-        FN(0xFE42B436)(d, w, r);                    /* where the list opens */
         canon_visible(d, w, 1);
     }
+    live_lists = q_lists();
+    live_note(d, dense);
+    if (dense)
+    {
+        live_lines(d);
+        live_extra_made = 1;
+    }
+    else
+        live_hide_lines(d);
     if (live_count)
-        canon_set_focus(d, ROW_WIDGET + COERCE(row, 0, live_count - 1));
+        canon_set_focus(d, live_widget(COERCE(row, 0, live_count - 1)));
     for (int r = live_count; r < PG_ROWS; r++)
         canon_visible(d, ROW_WIDGET + r, 0);        /* the row that had the focus stays otherwise */
+    for (int r = PG_ROWS; !dense && live_extra_ready(d) && r < LIVE_ROWS; r++)
+        canon_visible(d, live_widget(r), 0);
     dialog_redraw((void *) d);
 }
 
@@ -663,14 +999,18 @@ static void ui_draw(int row)
     }
     row = COERCE(row, 0, MAX(live_count - 1, 0));
     live_select(row);
-    live_help = 0;
     for (int r = 0; r < live_count; r++)
         live_row_text(r, row);
 
     struct pg_page * page = &pg_pages[live_page];
     uint8_t tabs[CANON_TAB_COUNT];
-    int before = pg_groups[page->group].canon ? live_canon_pages(pg_groups[page->group].canon, tabs) : 0;
-    int number = before + page->number - 1, pages = before + live_group_pages(page->group);
+    int group = live_group();
+    int before = pg_groups[group].canon ? live_canon_pages(pg_groups[group].canon, tabs) : 0;
+    int number = before + page->number - 1, pages = before + live_group_pages(group);
+    if (live_quality)
+        for (int i = 0; i < before; i++)
+            if (tabs[i] == QUALITY_TAB)
+                number = i;
     if (live_level)
     {
         number = live_sub_page;
@@ -678,8 +1018,8 @@ static void ui_draw(int row)
         live_copy(title, live_stack[live_level - 1].row.entry->name);
     }
     else
-        snprintf(title, sizeof(title), "%s", page->title);
-    live_draw_strip(page->group, number, pages, title);
+        snprintf(title, sizeof(title), "%s", live_quality ? "Rec quality" : page->title);
+    live_draw_strip(group, number, pages, title);
     live_draw_rows(row);
     give_semaphore(menu_sem);
 }
@@ -687,10 +1027,28 @@ static void ui_draw(int row)
 /* values can change by themselves; repaint only what did */
 static void ui_refresh()
 {
-    static struct pg_row before[PG_ROWS];
-    static char label[PG_ROWS][LIVE_TEXT], value[PG_ROWS][LIVE_TEXT];
-    if (!live_shown || live_help || !CANON_MAIN || (uint32_t) get_current_dialog_handler() != CANON_HANDLER(CANON_MAIN))
+    static struct pg_row before[LIVE_ROWS];
+    static char label[LIVE_ROWS][LIVE_TEXT], value[LIVE_ROWS][LIVE_TEXT];
+    static int covered;
+    if (!live_shown || !CANON_MAIN)
         return;
+    if ((uint32_t) get_current_dialog_handler() != CANON_HANDLER(CANON_MAIN))
+    {
+        covered = 1;
+        return;
+    }
+    live_list_narrow();
+    int tall = 0;                               /* a list that reached over the page numbers: Canon cleans only its rows */
+    for (int r = 0; covered && r < live_count; r++)
+        tall |= live_has_list(live_rows[r].entry) && live_list_lines(live_rows[r].entry) > PG_ROWS;
+    if (covered && (live_dense() || tall))
+        dialog_redraw((void *) CANON_MAIN);     /* Canon cleans up behind a list as if rows had its own height */
+    if (tall && CANON_STRIP && CANON_NUMBERS)
+    {
+        dialog_redraw((void *) CANON_STRIP);
+        dialog_redraw((void *) CANON_NUMBERS);
+    }
+    covered = 0;
 
     int row = live_focus();
     int count = live_count;
@@ -701,6 +1059,9 @@ static void ui_refresh()
     take_semaphore(menu_sem, 0);
     live_collect();
     int same = count == live_count && !memcmp(before, live_rows, count * sizeof(before[0]));
+    /* a row keeps the room for the lines it was made with (FE18C058), so other lists need new rows */
+    if (same && live_count && q_row(live_rows[0].entry) >= 0 && live_lists != q_lists())
+        same = 0;
     int changed = 0;
     for (int r = 0; same && r < live_count; r++)
     {
@@ -710,6 +1071,8 @@ static void ui_refresh()
         live_set_row_text(CANON_MAIN, r);
         changed = 1;
     }
+    if (same && live_note(CANON_MAIN, 0))
+        changed = 1;
     give_semaphore(menu_sem);
     if (!same)
         live_draw(row);
@@ -717,58 +1080,70 @@ static void ui_refresh()
         canon_update(CANON_MAIN);
 }
 
-/* INFO: the help of a setting, as a page of text */
+/* INFO: the help of a setting in Canon's help window */
+static int live_help_row = -1;          /* while that is open */
 static void ui_show_help(int row)
 {
-    char text[3 * MENU_MAX_HELP_LEN];
     if (row >= live_count)
         return;
+    static char text[3 * MENU_MAX_HELP_LEN];
     take_semaphore(menu_sem, 0);
     struct menu_entry * entry = live_rows[row].entry;
     live_select(row);
-    struct menu_display_info * info = live_info(entry, 1);
-    char line1[MENU_MAX_HELP_LEN], line2[MENU_MAX_HELP_LEN];
-    int choice = IS_ML_PTR(entry->priv) ? SELECTED_INDEX(entry) : 0;
-    snprintf(line1, sizeof(line1), "%s", info->help[0] ? info->help : entry->help ? menu_help_get_line(entry->help, choice, text) : "");
-    snprintf(line2, sizeof(line2), "%s", entry->help2 ? menu_help_get_line(entry->help2, choice, text) : "");
-    snprintf(text, sizeof(text), "%s\n%s\n%s", line1, line2, info->warning);
-    char name[LIVE_TEXT];
-    live_copy(name, info->name);
-    give_semaphore(menu_sem);
-
-    live_count = 0;
-    char * p = text;
-    while (*p && live_count < PG_ROWS)
+    if (q_row(entry) >= 0 || q_size_row(entry) >= 0 || q_pick_row(entry) >= 0)
     {
-        while (*p == ' ' || *p == '\n') p++;
-        int n = 0, cut = 0;
-        while (p[n] && p[n] != '\n' && n < 44)
+        char name[LIVE_TEXT];
+        help_lines = 0;
+        if (q_say && q_row(entry) == q_say_row)
         {
-            if (p[n] == ' ') cut = n;
-            n++;
+            help_add(q_say, 0);
+            help_gap();
         }
-        if (n == 44 && cut)
-            n = cut;
-        if (!n)
-            break;
-        char part[48];
-        memcpy(part, p, n);
-        part[n] = 0;
-        live_copy(live_label[live_count], part);
-        live_value[live_count][0] = 0;
-        live_count++;
-        p += n;
+        q_say = 0;
+        if (q_row(entry) >= 0)
+            q_help(q_row(entry));
+        else if (q_pick_row(entry) >= 0)
+            q_help(q_pick_of);
+        else
+            q_help_size(q_size_code[q_size_row(entry)]);
+        snprintf(name, sizeof(name), "%s", entry->name);
+        give_semaphore(menu_sem);
+        if (help_show(name, pg_groups[live_group()].theme))
+            live_help_row = row;
+        return;
     }
-    if (!live_count)
+    struct menu_display_info * info = live_info(entry, 1);
+    const struct pg_text * known = pg_text(live_rows[row].menu, entry);
+    help_lines = 0;
+    if (known && known->help)
+        help_add(known->help, 0);
+    else if (entry->help)
+        help_choices(entry, entry->help);
+    if (info->help[0] && (!entry->help || !strstr(entry->help, info->help)))
+        help_add(info->help, 0);        /* made up by the setting itself */
+    if (entry->help2 && !(known && known->help && !strchr(entry->help2, '\n')))
+        help_choices(entry, entry->help2);
+    if (!help_lines)
+        help_add("No help for this setting.", 0);
+    if (info->warning[0])
     {
-        snprintf(live_label[0], LIVE_TEXT, "No help for this setting");
-        live_value[0][0] = 0;
-        live_count = 1;
+        help_gap();
+        snprintf(text, sizeof(text), "Now: %s", info->warning);
+        help_add(text, 0);
     }
-    live_help = row + 1;
-    canon_set_prop(CANON_NUMBERS, TITLE_WIDGET, PROP_TITLE, name, strlen(name) + 1);
-    dialog_redraw((void *) CANON_NUMBERS);
-    live_draw_rows(0);
+    help_gap();
+    if (entry != &pg_canon_format && live_value[row][0] && !live_has_submenu(entry))
+    {
+        snprintf(text, sizeof(text), "Set to: %s", live_value[row]);
+        help_add(text, 0);
+    }
+    if (live_has_submenu(entry))
+        help_add("Q opens its own settings.", 0);
+    char name[LIVE_TEXT];
+    live_copy(name, known && known->label ? known->label : info->name);
+    give_semaphore(menu_sem);
+    if (help_show(name, pg_groups[live_group()].theme))
+        live_help_row = row;
 }
 
 /* ---- actions ---- */
@@ -856,15 +1231,17 @@ static void live_push(int row)
         live_open_drawn(row);
         return;
     }
-    if (live_level >= LIVE_LEVELS || !live_has_submenu(live_rows[row].entry) || !menu_find_by_name(live_rows[row].entry->name, 0))
+    int q = q_row(live_rows[row].entry), sizes = q == Q_SIZE || (q >= 0 && q_long(q));
+    if (live_level >= LIVE_LEVELS || !live_has_submenu(live_rows[row].entry) || (!sizes && !menu_find_by_name(live_rows[row].entry->name, 0)))
         return;
     live_select(row);
     live_stack[live_level].row = live_rows[row];
     live_stack[live_level].page = live_sub_page;
     live_stack[live_level].focus = row;
     submenu_level = ++live_level;
-    live_sub_page = 0;
-    live_draw(0);
+    int at = q == Q_SIZE ? q_make_sizes() : sizes ? q_make_picks(q) : 0;        /* the page and the row of the size in use */
+    live_sub_page = at / PG_ROWS;
+    live_draw(at % PG_ROWS);
 }
 
 static void live_pop()
@@ -888,6 +1265,28 @@ static void live_set(int row)
     struct menu_entry * entry = live_rows[row].entry;
     if (entry == &pg_canon_format)
         return;
+    if (q_size_row(entry) >= 0)
+    {
+        take_semaphore(menu_sem, 0);
+        q_choose_size(q_size_row(entry));
+        give_semaphore(menu_sem);
+        live_pop();
+        return;
+    }
+    if (q_pick_row(entry) >= 0)
+    {
+        take_semaphore(menu_sem, 0);
+        q_choose(q_pick_of, q_pick_row(entry));
+        give_semaphore(menu_sem);
+        live_pop();
+        return;
+    }
+    if (q_row(entry) >= 0)
+    {
+        if (q_row(entry) == Q_SIZE || q_long(q_row(entry)))
+            live_push(row);
+        return;
+    }
     if (customize_mode && !is_customize_selected(live_rows[row].menu) && !streq(entry->name, "Customize Menus"))
     {
         live_select(row);
@@ -924,9 +1323,9 @@ static int live_chosen_row = -1, live_chosen_value;
 /* in CtrlSrv: note what was chosen */
 static void ui_chosen(int row)
 {
-    if (row >= live_count || live_help)
+    if (row >= live_count)
         return;
-    uint32_t * obj = ((uint32_t **) canon_get_item(CANON_MAIN, ROW_WIDGET + row))[1];
+    uint32_t * obj = ((uint32_t **) canon_get_item(CANON_MAIN, live_widget(row)))[1];
     live_chosen_value = obj[POPUP_CURRENT];
     live_chosen_row = row;
     fake_simple_button(MLEV_MENU_REDRAW);
@@ -937,7 +1336,7 @@ static void live_chosen()
 {
     int row = live_chosen_row;
     live_chosen_row = -1;
-    if (row < 0 || row >= live_count || live_help || !live_shown)
+    if (row < 0 || row >= live_count || !live_shown)
         return;
     struct menu_entry * entry = live_rows[row].entry;
     if (!live_has_list(entry))
@@ -945,14 +1344,22 @@ static void live_chosen()
         live_set(row);          /* touched a row without a list */
         return;
     }
-    int want = COERCE(live_chosen_value, 0, NUM_CHOICES(entry) - 1);
+    if (q_row(entry) >= 0)
+    {
+        take_semaphore(menu_sem, 0);
+        q_choose(q_row(entry), live_chosen_value);
+        live_value[row][0] = 0;         /* Canon wrote the chosen line there: write what it is now */
+        give_semaphore(menu_sem);
+        return;
+    }
+    int want = live_line_choice(entry, live_chosen_value);
     if (entry->select)
     {
         /* these can refuse or skip values, so step there like the dial does */
-        for (int i = 0; i < NUM_CHOICES(entry) && SELECTED_INDEX(entry) != want; i++)
+        for (int i = 0; i < NUM_CHOICES(entry) && !live_same_choice(entry, SELECTED_INDEX(entry), want); i++)
             live_run(row, SELECTED_INDEX(entry) < want ? 0 : 1);
     }
-    else if (SELECTED_INDEX(entry) != want)
+    else if (!live_same_choice(entry, SELECTED_INDEX(entry), want))
     {
         live_select(row);
         *(int *) entry->priv = entry->min + want;
@@ -1044,6 +1451,7 @@ static int ui_canon_row()
     return w & 0xFFFF;
 }
 
+/* row -1: as what Canon's Movie rec quality row opens */
 static void ui_show(int page, int row)
 {
     uint32_t * strip = CANON_STRIP;
@@ -1055,14 +1463,15 @@ static void ui_show(int page, int row)
         ui_hook_main();
         live_shown = 1;
     }
-    live_level = submenu_level = live_sub_page = edit_mode = live_quality = 0;
+    live_level = submenu_level = live_sub_page = edit_mode = 0;
+    live_quality = row < 0;
     live_page = page;
-    live_draw(row);
+    live_draw(MAX(row, 0));
 }
 
 static void live_reset()
 {
-    live_shown = live_help = live_quality = 0;
+    live_shown = live_quality = 0;
     live_level = submenu_level = live_sub_page = edit_mode = customize_mode = 0;
 }
 
@@ -1070,6 +1479,26 @@ static void live_reset()
 static void live_restore_strip()
 {
     static const uint16_t icon_normal = 36;
+    if (live_dense() && CANON_MAIN && ui_focus() >= PG_ROWS)
+        canon_set_focus(CANON_MAIN, ROW_WIDGET);        /* a row does not hide while it has the focus */
+    if (live_dense() && CANON_MAIN)             /* Canon reads the places of its rows from the rows */
+        for (int r = 0; r < LIVE_ROWS; r++)
+        {
+            int item = canon_get_item(CANON_MAIN, live_widget(r));
+            if (r >= PG_ROWS)
+            {
+                canon_visible(CANON_MAIN, live_widget(r), 0);
+                continue;
+            }
+            canon_set_size(item, live_row_place.cx, live_row_place.cy);
+            canon_set_pos(item, live_row_place.x, live_row_place.y + r * live_row_place.step);
+        }
+    live_count = 0;
+    if (CANON_MAIN)
+    {
+        live_note(CANON_MAIN, 0);
+        live_hide_lines(CANON_MAIN);
+    }
     live_reset();
     canon_clear_focus(CANON_NUMBERS);
     for (int g = 0; g < PG_GROUPS; g++)
@@ -1109,6 +1538,12 @@ static void live_go(int where)
         live_show(where - RING_PAGE, pg_last_row[pg_pages[where - RING_PAGE].slot]);
 }
 
+/* our place in the ring */
+static int live_here()
+{
+    return live_quality ? QUALITY_TAB : RING_PAGE + live_page;
+}
+
 static void live_turn(int direction)
 {
     if (live_level)
@@ -1118,7 +1553,7 @@ static void live_turn(int direction)
         return;
     }
     live_make_ring();
-    live_go(live_ring_next(RING_PAGE + live_page, direction, 0));
+    live_go(live_ring_next(live_here(), direction, 0));
 }
 
 static void live_open_group(int group)
@@ -1144,12 +1579,6 @@ static void live_count_pages()
 static void ui_touch_row(int row, int action)
 {
     static int armed = -1;
-    if (live_help)
-    {
-        if (action == TOUCH_UP)
-            fake_simple_button(BGMT_INFO);          /* closes the help */
-        return;
-    }
     if (row >= live_count)
         return;
     int focus = ui_focus();
@@ -1161,7 +1590,7 @@ static void ui_touch_row(int row, int action)
         armed = row;
         if (row != focus)
         {
-            canon_set_focus(CANON_MAIN, ROW_WIDGET + row);
+            canon_set_focus(CANON_MAIN, live_widget(row));
             canon_update(CANON_MAIN);
         }
         return;
@@ -1176,12 +1605,14 @@ static void ui_touch_row(int row, int action)
 
 static int live_main_handler(uint32_t a, uint32_t b, uint32_t event, uint32_t d, uint32_t e, uint32_t f)
 {
-    if (live_shown && event >= ROW_WIDGET && event < ROW_WIDGET + PG_ROWS)
+    if (event == CANON_EV_ON_TOP)
+        live_list_narrow();
+    if (live_shown && live_widget_row(event) >= 0)
     {
         if (e)
-            ui_touch_row(event - ROW_WIDGET, d);
+            ui_touch_row(live_widget_row(event), d);
         else
-            ui_chosen(event - ROW_WIDGET);
+            ui_chosen(live_widget_row(event));
         return 0;
     }
     if (!live_shown && e && d == TOUCH_UP && event == QUALITY_ROW && is_movie_mode()
@@ -1193,7 +1624,15 @@ static int live_main_handler(uint32_t a, uint32_t b, uint32_t event, uint32_t d,
         fake_simple_button(BGMT_UNPRESS_SET);
         return result;
     }
-    return canon_main_handler(a, b, event, d, e, f);
+    int result = canon_main_handler(a, b, event, d, e, f);
+    if (event == CANON_EV_ON_TOP)
+    {
+        ui_format_back();
+        if (live_shown && live_help_row >= 0)
+            ui_draw(live_help_row);     /* Canon has just refreshed the page it thinks is here */
+        live_help_row = -1;
+    }
+    return result;
 }
 
 /* no button event follows a touch on Canon's own icons and page numbers. Other events come here
@@ -1201,7 +1640,7 @@ static int live_main_handler(uint32_t a, uint32_t b, uint32_t event, uint32_t d,
 static int live_after_touch(int item, int action, int result)
 {
     if (item && (action == TOUCH_DOWN || action == TOUCH_UP) && !live_shown)
-        canon_ctrlsrv_timer(100, ui_numbers_again, ui_numbers_again, 0);
+        canon_ctrlsrv_now(ui_numbers_again);
     return result;
 }
 
@@ -1212,7 +1651,7 @@ static int live_strip_handler(uint32_t a, uint32_t b, uint32_t event, uint32_t d
     {
         int group = event - ML_TOUCH;
         live_count_pages();
-        if (d == TOUCH_DOWN && (!live_shown || live_level || pg_pages[live_page].group != group))
+        if (d == TOUCH_DOWN && (!live_shown || live_level || live_group() != group))
             live_open_group(group);
         return 0;
     }
@@ -1248,7 +1687,7 @@ static int live_numbers_handler(uint32_t a, uint32_t b, uint32_t event, uint32_t
         }
         /* the i-th place of this group in the ring */
         live_make_ring();
-        int here = live_shown ? RING_PAGE + live_page : ui_canon_tab(), at = live_ring_find(here);
+        int here = live_shown ? live_here() : ui_canon_tab(), at = live_ring_find(here);
         if (at < 0)
             return 0;
         int start = at;
@@ -1256,7 +1695,7 @@ static int live_numbers_handler(uint32_t a, uint32_t b, uint32_t event, uint32_t
             start--;
         if (live_shown)
             i += (at - start) / NUM_SHOWN * NUM_SHOWN;
-        if (start + i < live_ring_count && start + i != at && live_ring_icon(live_ring[start + i]) == live_ring_icon(here))
+        if (start + i < live_ring_count && (start + i != at || live_quality) && live_ring_icon(live_ring[start + i]) == live_ring_icon(here))
             live_go(live_ring[start + i]);
         return 0;
     }
@@ -1329,7 +1768,7 @@ static void live_install(uint32_t * strip, uint32_t * nums)
     dialog_redraw((void *) strip);
     live_numbers_tries = 0;
     ui_numbers();
-    canon_ctrlsrv_timer(100, ui_numbers_again, ui_numbers_again, 0);    /* Canon may still be placing its own */
+    canon_ctrlsrv_now(ui_numbers_again);    /* Canon may still be placing its own */
 }
 
 /* from ml_gui_main_task, after Canon has handled an event */
@@ -1340,7 +1779,7 @@ static void ui_after_event()
     {
         if (live_shown)
         {
-            live_resume = 1;
+            live_resume = live_quality ? -1 : 1;
             live_reset();
         }
         return;
@@ -1352,7 +1791,7 @@ static void ui_after_event()
     {
         live_install(strip, nums);
         if (live_resume && canon_type_to_tab(CANON_TAB_CURRENT) == HOST_TAB)
-            live_want = 1;
+            live_want = live_resume;
         live_resume = 0;
     }
     if (live_shown && canon_type_to_tab(CANON_TAB_CURRENT) != HOST_TAB)
@@ -1366,8 +1805,14 @@ static void ui_after_event()
     }
     if (live_want)
     {
+        int quality = live_want < 0;
         live_want = 0;
         live_count_pages();
+        if (quality && live_quality_page() >= 0)
+        {
+            live_show(live_quality_page(), -1);
+            return;
+        }
         if (live_page >= pg_num_pages)
             live_page = 0;
         live_show(live_page, pg_last_row[pg_pages[live_page].slot]);
@@ -1377,12 +1822,94 @@ static void ui_after_event()
 /* the list has no use for the submenu mark; the next refresh puts it back */
 static void ui_list(int row)
 {
+    live_list_wide(row);
     int n = strlen(live_value[row]);
     if (n > 3 && streq(live_value[row] + n - 3, "  >"))
     {
         live_value[row][n - 3] = 0;
         live_set_row_text(CANON_MAIN, row);
     }
+}
+
+/* ---- Canon's format screen, opened from our page and left to it ----
+ * Canon can only open it from its own row, so its page is open underneath. The screen is held
+ * while that page would show. */
+
+static int ui_do(int what, int a, int b);
+
+static void ui_format_release()
+{
+    if (CANON_SCREEN_LOCKED)
+        canon_drop_hold();
+    else if (CANON_SCREEN_HELD)
+        canon_show_screen();
+}
+
+/* Canon's format screen was closed: put our page in place of the one below it */
+static int ui_format_back()
+{
+    if (live_format != FORMAT_OPEN || live_shown || !live_page_on_top())
+        return 0;
+    live_format = FORMAT_NONE;
+    live_count_pages();
+    for (int p = 0; p < pg_num_pages; p++)
+        if (pg_pages[p].slot == live_format_slot)
+            ui_do(UI_SHOW, p, pg_last_row[live_format_slot]);
+    return 1;
+}
+
+static void ui_format_poll()
+{
+    static int held_since;
+    int now = get_ms_clock();
+    if (!CANON_STRIP || !CANON_MAIN || !CANON_NUMBERS || CANON_HANDLER(CANON_STRIP) != (uint32_t) live_strip_handler)
+        live_format = FORMAT_NONE;          /* the menu was closed */
+    if (live_format_handler && !held_since)
+        held_since = now | 1;
+    int on_page = live_format != FORMAT_NONE && live_page_on_top();
+
+    if (live_format == FORMAT_OPENING)
+    {
+        if (!on_page)
+            live_format = FORMAT_OPEN;
+        else if (now - live_format_since > 1000)
+            live_format = FORMAT_NONE;      /* Canon did not open it */
+    }
+    else if (on_page)
+        ui_format_back();                   /* the usual way is live_main_handler */
+
+    if (live_format_handler && (live_format == FORMAT_NONE || now - held_since > 1000
+        || (uint32_t) get_current_dialog_handler() != live_format_handler))
+    {
+        live_format_handler = 0;
+        ui_format_release();
+    }
+    if (!live_format_handler)
+        held_since = 0;
+    if (live_format != FORMAT_NONE)
+        canon_ctrlsrv_after(20, ui_format_poll);
+}
+
+static void ui_format_hold()
+{
+    if (CANON_SCREEN_HELD || CANON_SCREEN_LOCKED)
+        return;
+    canon_hold_screen();
+    live_format_handler = (uint32_t) get_current_dialog_handler();
+}
+
+static void ui_format()
+{
+    int slot = pg_pages[live_page].slot, polling = live_format != FORMAT_NONE;
+    ui_format_hold();
+    ui_leave(QUALITY_TAB, QUALITY_ROW);
+    if (live_format_handler)
+        live_format_handler = (uint32_t) get_current_dialog_handler();
+    live_format_slot = slot;
+    live_format_since = get_ms_clock();
+    live_format = FORMAT_OPENING;
+    if (!polling)
+        canon_ctrlsrv_after(20, ui_format_poll);
 }
 
 static int live_ui_what, live_ui_a, live_ui_b, live_ui_result;
@@ -1401,6 +1928,10 @@ static int ui_do_now(int what, int a, int b)
     switch (what)
     {
         case UI_FOCUS:   return ui_focus();
+        case UI_MOVE:
+            canon_set_focus(CANON_MAIN, live_widget(MOD(ui_focus() + a, MAX(live_count, 1))));
+            canon_update(CANON_MAIN);
+            break;
         case UI_TAB:     return ui_canon_tab();
         case UI_DRAW:    ui_draw(a); break;
         case UI_REFRESH: ui_refresh(); break;
@@ -1410,6 +1941,7 @@ static int ui_do_now(int what, int a, int b)
         case UI_NUMBERS: ui_numbers(); break;
         case UI_CANON_ROW: return ui_canon_row();
         case UI_LIST:    ui_list(a); break;
+        case UI_FORMAT:  ui_format(); break;
     }
     return 0;
 }
@@ -1454,8 +1986,7 @@ static int live_ui(int what, int a, int b)
     live_ui_result = 0;
     while (take_semaphore(live_ui_done, 1) == 0) {}     /* left over from one that timed out */
     live_ui_busy = 1;
-    /* Canon's timer for CtrlSrv: delay in ms, callback, callback when late, argument */
-    uint32_t timer = canon_ctrlsrv_timer(10, ui_callback, ui_callback, 0);
+    uint32_t timer = canon_ctrlsrv_now(ui_callback);
     if (!timer || timer == 0x17)
     {
         live_ui_busy = 0;       /* no timer left, or CtrlSrv not running */
@@ -1465,8 +1996,6 @@ static int live_ui(int what, int a, int b)
         return 0;
     return live_ui_result;
 }
-
-static int live_page_on_top();
 
 /* from ml_gui_main_task, after Canon has handled an event */
 void live_menu_after_event()
@@ -1509,7 +2038,7 @@ static int live_open()
 static int live_quality_page()
 {
     for (int p = 0; p < pg_num_pages; p++)
-        if (pg_pages[p].count > 1 && pg_rows[pg_pages[p].first].entry == &pg_canon_format)
+        if (pg_pages[p].count > 1 && pg_rows[pg_pages[p].first].entry == &pg_quality[0])
             return p;
     return -1;
 }
@@ -1523,6 +2052,13 @@ static int live_menu_keys(struct event * event)
             live_chosen();
         if (live_shown)
             live_refresh();
+        if (q_say && !CANON_STRIP)
+        {
+            NotifyBox(4000, "Movie quality not set");
+            q_say = 0;
+        }
+        if (q_say && live_shown && live_page_on_top() && live_count && q_row(live_rows[0].entry) >= 0)
+            live_ui(UI_HELP, q_say_row, 0);
         return 0;
     }
     int key = event->param;
@@ -1532,8 +2068,9 @@ static int live_menu_keys(struct event * event)
         if (live_shown && CANON_STRIP)
             switch (key)
             {
-                case BGMT_Q:
                 case BGMT_INFO:
+                    return CANON_HELP.dialog != 0;      /* closes the help */
+                case BGMT_Q:
                 case BGMT_TRASH:
                 case BGMT_WHEEL_LEFT:
                 case BGMT_WHEEL_RIGHT:
@@ -1564,8 +2101,7 @@ static int live_menu_keys(struct event * event)
             int page = live_quality_page();
             if (tab != QUALITY_TAB || page < 0 || live_ui(UI_CANON_ROW, 0, 0) != QUALITY_ROW)
                 return 1;
-            live_show(page, 0);
-            live_quality = 1;
+            live_show(page, -1);
             return 0;
         }
         live_make_ring();
@@ -1578,24 +2114,6 @@ static int live_menu_keys(struct event * event)
         }
         live_go(to);
         return 0;
-    }
-
-    if (live_help)
-    {
-        switch (key)
-        {
-            case BGMT_PRESS_SET:
-            case BGMT_JOY_CENTER:
-            case BGMT_MENU:
-            case BGMT_INFO:
-            case BGMT_Q:
-            case BGMT_TRASH:
-            case BGMT_WHEEL_LEFT:
-            case BGMT_WHEEL_RIGHT:
-                live_draw(live_help - 1);
-                return 0;
-        }
-        return 1;
     }
 
     int row = live_focus();
@@ -1637,6 +2155,19 @@ static int live_menu_keys(struct event * event)
         return 0;
     }
 
+    if (live_dense())                           /* Canon only goes through its own 7 rows */
+        switch (key)
+        {
+            case BGMT_WHEEL_UP:
+            case BGMT_PRESS_UP:
+                live_ui(UI_MOVE, -1, 0);
+                return 0;
+            case BGMT_WHEEL_DOWN:
+            case BGMT_PRESS_DOWN:
+                live_ui(UI_MOVE, 1, 0);
+                return 0;
+        }
+
     switch (key)
     {
         case BGMT_WHEEL_LEFT:
@@ -1651,7 +2182,7 @@ static int live_menu_keys(struct event * event)
                 return 0;
             if (entry == &pg_canon_format)
             {
-                live_leave_to(QUALITY_TAB, QUALITY_ROW);
+                live_ui(UI_FORMAT, 0, 0);
                 return 1;           /* Canon opens its own screen for that row */
             }
             if (live_has_list(entry))
@@ -1685,7 +2216,7 @@ static int live_menu_keys(struct event * event)
             else
             {
                 live_make_ring();
-                live_go(live_ring_next(RING_PAGE + live_page, 1, 1));
+                live_go(live_ring_next(live_here(), 1, 1));
             }
             return 0;
         case BGMT_INFO:

@@ -8,6 +8,7 @@
 #include "menu_icons_5d4.h"
 
 #define PG_ROWS       7
+#define QUALITY_ROWS  9     /* only on the page Movie rec quality */
 #define PG_ITEMS      9     /* per table line; more than PG_ROWS spill to a next page */
 #define PG_MAX_ROWS   320
 #define PG_MAX_PAGES  72
@@ -57,8 +58,14 @@ static const struct pg_group pg_groups[PG_GROUPS] = {
     [PG_DEBUG]   = { "DEBUG",   menu_icon_bug,       THEME_RED },
 };
 
-/* what Canon's "Movie rec quality" opens: Canon's own formats and the RAW ones on one page */
+/* what Canon's "Movie rec quality" opens: Canon's formats and the RAW ones in one list, see menu_sizes_5d4.h */
 #define QUALITY_TITLE "Movie rec quality"
+#define QUALITY_LIST  "Movie quality list"
+static struct menu_entry pg_quality[QUALITY_ROWS] = {
+    { .name = "Codec" }, { .name = "Bit depth" }, { .name = "Movie rec. size" }, { .name = "Destination" }, { .name = "FPS" },
+    { .name = "Compressed" }, { .name = "Crop factor" }, { .name = "Aspect ratio" }, { .name = "Bandwidth" },
+};
+/* Canon's own screen, for 24.00p */
 #define CANON_FORMAT  "Canon format"
 static struct menu_entry pg_canon_format = {
     .name = CANON_FORMAT,
@@ -68,54 +75,56 @@ static struct menu_entry pg_canon_format = {
 
 static const struct pg_def pg_defs[] = {
     { PG_SHOOT, "Exposure", {
-        { "Expo", "ISO" }, { "Expo", "Shutter" }, { "Expo", "Aperture" }, { "Expo", "White Balance" },
-        { "Expo", "Picture Style" }, { "Expo", "Auto Lighting Optimizer" }, { "Expo", "Auto ETTR" }, { "Expo", "Auto exposure" } } },
+        { "Expo", "ISO" }, { "Expo", "Shutter" }, { "Expo", "Aperture" }, { "Expo", "Auto ETTR" },
+        { "Expo", "Auto exposure" }, { "Shoot", "Exposure match" }, { "Shoot", "Motion freeze" } } },
+    { PG_SHOOT, "Color and look", {
+        { "Expo", "White Balance" }, { "Expo", "Picture Style" }, { "Expo", "Auto Lighting Optimizer" }, { "Overlay", "Film simulation" } } },
+    { PG_SHOOT, "Movie", {
+        { "Movie", "HDR video" }, { "Movie", "Canon HDR movie" }, { "Movie", "Canon REC monitor" }, { "Movie", "Shutter planner" },
+        { "Movie", "Scene watch" }, { "Movie", "Long movies" }, { "Movie", "Sharpening" } } },
     { PG_SHOOT, "HDR and ND", {
-        { "Shoot", "HDR+ photo" }, { "Shoot", "HDR range" }, { "Shoot", "HDR shot plan" }, { "Shoot", "HDR next shutter" },
+        { "Shoot", "HDR+ / Night Sight" }, { "Shoot", "HDR range" }, { "Shoot", "HDR shot plan" }, { "Shoot", "HDR next shutter" },
         { "Shoot", "HDR prompts" }, { "Shoot", "ND exposure" }, { "Shoot", "ND by duration" } } },
     { PG_SHOOT, "Photo tools", {
-        { "Shoot", "Silent Picture" }, { "Shoot", "Burst monitor" }, { "Shoot", "Exposure match" }, { "Shoot", "Motion freeze" },
-        { "Shoot", "Shot continuity" }, { "Shoot", "Series review" }, { "Shoot", "Post Deflicker" } } },
+        { "Shoot", "Silent Picture" }, { "Shoot", "Burst monitor" }, { "Shoot", "Canon Bulb Timer" }, { "Shoot", "Shot continuity" },
+        { "Shoot", "Photo sequence" }, { "Shoot", "Sequence cues" }, { "Shoot", "Series review" } } },
     { PG_SHOOT, "Timelapse", {
         { "Shoot", "Timelapse plan" }, { "Shoot", "Interval cues" }, { "Shoot", "Exposure ramp" }, { "Shoot", "Ramping options" },
-        { "Shoot", "Photo sequence" }, { "Shoot", "Sequence cues" }, { "Shoot", "Timelapse review" },
-        { "Shoot", "Canon Bulb Timer" } } },
-    { PG_SHOOT, "Movie", {
-        { "Movie", "Sharpening" }, { "Movie", "HDR video" }, { "Movie", "Canon HDR movie" }, { "Movie", "Canon REC monitor" },
-        { "Movie", "Shutter planner" }, { "Movie", "Scene watch" } } },
+        { "Shoot", "Timelapse review" }, { "Shoot", "Post Deflicker" } } },
     { PG_SHOOT, "More", { { "Movie", 0 }, { "Movie Tweaks", 0 }, { "Audio", 0 }, { "Expo", 0 }, { "Shoot", 0 } } },
 
     { PG_RAW, QUALITY_TITLE, {
-        { "RAW video", CANON_FORMAT }, { "Movie", "RAW video" }, { "RAW video", "1080p format" }, { "RAW video", "Frame rate" }, { "RAW video", "RAW standby" },
-        { "RAW video", "Time left" }, { "RAW video", "Clip timing" } } },
+        { "RAW video", QUALITY_LIST } } },
     { PG_RAW, "Sound and takes", {
-        { "RAW video", "Sound" }, { "RAW video", "Sound recording" }, { "RAW video", "Audio monitor" }, { "RAW video", "Pre-record" },
-        { "RAW video", "Pre trigger" }, { "RAW video", "Take controls" } } },
+        { "RAW video", "Sound" }, { "RAW video", "Audio monitor" }, { "RAW video", "Slate and markers" }, { "RAW video", "Take controls" },
+        { "RAW video", "Pre-record" }, { "RAW video", "Pre trigger" }, { "RAW video", "Rec trigger" } } },
     { PG_RAW, "Picture", {
-        { "RAW video", "RAW histogram" }, { "RAW video", "FHD review" }, { "RAW video", "Log settings" }, { "RAW video", "HDR+ output" },
-        { "RAW video", "Canon video" }, { "RAW video", "Playback" } } },
+        { "RAW video", "RAW standby" }, { "RAW video", "RAW histogram" }, { "RAW video", "FHD review" }, { "RAW video", "Playback" },
+        { "RAW video", "HDR+ output" }, { "RAW video", "Canon video" }, { "RAW video", "Time left" } } },
+    { PG_RAW, "Special clips", {
+        { "RAW video", CANON_FORMAT },
+        { "Movie", "Two-card RAW" }, { "Movie", "Crop mode" }, { "Movie", "High speed RAW clip" }, { "Movie", "Long-row RAW take" },
+        { "Shoot", "Long-row RAW take" }, { "Shoot", "Creative modes" } } },
     { PG_RAW, "Card and memory", {
-        { "RAW video", "RAW card" }, { "RAW video", "Card warm-up" }, { "RAW video", "Adaptive writes" }, { "RAW video", "Write while recording" },
-        { "RAW video", "Frame buffers" }, { "RAW video", "Extra RAW buffer" }, { "RAW video", "Spare memory" } } },
-    { PG_RAW, "Compression", {
-        { "RAW video", "LJ next take" }, { "RAW video", "Huffman advice" }, { "RAW video", "Profile LJ92" }, { "RAW video", "Profile batch" },
-        { "RAW video", "Verify LJ92" }, { "RAW video", "Verify RAW copy" } } },
-    { PG_RAW, "Recorder", {
-        { "RAW video", "Resolution" }, { "RAW video", "Crop factor" }, { "RAW video", "Rec trigger" }, { "RAW video", "Digital dolly" },
-        { "RAW video", "H.264 proxy" }, { "RAW video", "Use SRM memory" }, { "RAW video", "Sync beep" } } },
+        { "RAW video", "Card warm-up" }, { "RAW video", "Adaptive writes" }, { "RAW video", "Write while recording" },
+        { "RAW video", "Frame buffers" }, { "RAW video", "Extra RAW buffer" }, { "RAW video", "Spare memory" },
+        { "RAW video", "Card Spanning" } } },
+    { PG_RAW, "Logs and checks", {
+        { "RAW video", "Clip timing" }, { "RAW video", "Log settings" }, { "RAW video", "LJ next take" }, { "RAW video", "Huffman advice" },
+        { "RAW video", "Profile LJ92" }, { "RAW video", "Profile batch" }, { "RAW video", "Verify LJ92" } } },
     { PG_RAW, "More", { { "RAW video", 0 }, { "RAW video (MLV)", 0 } } },
 
     { PG_FOCUS, "Manual focus", {
-        { "Focus", "MF Confirm" }, { "Focus", "Focus marks" }, { "Focus", "Focus preset" }, { "Focus", "Focus travel" },
-        { "Focus", "Focus sequence" }, { "Focus", "Pull rehearsal" }, { "Focus", "Depth of field" } } },
-    { PG_FOCUS, "Stacking and AF", {
-        { "Focus", "Stack guide" }, { "Focus", "Stack auto-next" }, { "Focus", "DOF Settings" }, { "Focus", "Focus Patterns" },
-        { "Focus", "DotTune AFMA" }, { "Focus", "OVF focus log" } } },
+        { "Focus", "MF Confirm" }, { "Focus", "Focus marks" }, { "Focus", "Focus travel" }, { "Focus", "Pull rehearsal" },
+        { "Focus", "Focus sequence" }, { "Focus", "Focus preset" } } },
+    { PG_FOCUS, "Depth and AF", {
+        { "Focus", "Depth of field" }, { "Focus", "DOF Settings" }, { "Focus", "Stack guide" }, { "Focus", "Stack auto-next" },
+        { "Focus", "Focus Patterns" }, { "Focus", "DotTune AFMA" }, { "Focus", "OVF focus log" } } },
     { PG_FOCUS, "More", { { "Focus", 0 } } },
 
     { PG_DISPLAY, "Overlays", {
-        { "Overlay", "Global Draw" }, { "Overlay", "Histogram" }, { "Overlay", "Waveform" }, { "Overlay", "Film simulation" },
-        { "Overlay", "LCD aid" }, { "Overlay", "Shutter angle" } } },
+        { "Overlay", "Global Draw" }, { "Overlay", "Histogram" }, { "Overlay", "Waveform" }, { "Overlay", "LCD aid" },
+        { "Overlay", "Shutter angle" } } },
     { PG_DISPLAY, "Framing", {
         { "Overlay", "Cropmark guides" }, { "Overlay", "Movie framing" }, { "Overlay", "Photo grid" } } },
     { PG_DISPLAY, "More", { { "Overlay", 0 }, { "Display", 0 } } },
@@ -124,7 +133,8 @@ static const struct pg_def pg_defs[] = {
         { "Prefs", "Config options" }, { "Prefs", "Card settings" }, { "Shoot", "Image file naming" }, { "Debug", "File Manager" },
         { "Prefs", "Lens Info Prefs" }, { "Prefs", "Customize Menus" } } },
     { PG_SETUP, "Computer", {
-        { "MCP", "MCP USB writes" }, { "MCP", "MCP confirm next" }, { "MCP", "MCP confirm each" } } },
+        { "MCP", "MCP USB writes" }, { "MCP", "MCP confirm next" }, { "MCP", "MCP confirm each" },
+        { "Prefs", "USB mode" }, { "Prefs", "Ask USB mode" }, { "Prefs", "USB card writes" } } },
     { PG_SETUP, "My Menu", { { MY_MENU_NAME, 0 }, { "Recent", 0 } } },
     { PG_SETUP, "Changed", { { MOD_MENU_NAME, 0 } } },
     { PG_SETUP, "Help", { { "Help", 0 } } },
@@ -143,13 +153,15 @@ static const struct pg_def pg_defs[] = {
         { "Debug", "Save RAW video status" }, { "Debug", "Save RAW USB snapshot" }, { "Debug", "Modules debug" } } },
     { PG_DEBUG, "Tests", {
         { "Debug", "Self tests" }, { "Debug", "Menu edit tests" }, { "Debug", "Fault emulation" }, { "Debug", "Benchmarks" },
-        { "Debug", "RAW benchmarks" }, { "RAW video", "Test capture RAM" }, { "RAW video", "Test LJ92 RAM" } } },
+        { "Debug", "RAW benchmarks" }, { "RAW video", "Test capture RAM" }, { "RAW video", "Test LJ92 RAM" }, { "RAW video", "Verify RAW copy" } } },
     { PG_DEBUG, "RAW and USB", {
         { "Debug", "Test RAW buffer rotation" }, { "Debug", "Test RAW DMA frame size" }, { "Debug", "Test RAW DMA scratch copy" },
         { "Debug", "Trace USB Live View exit" }, { "Debug", "EDMAC channel" },
         { "RAW video", "Show graph" }, { "RAW video", "Show EDMAC" } } },
     { PG_DEBUG, "More", { { "Debug", 0 } } },
 };
+
+#include "menu_text_5d4.h"
 
 struct pg_row  { struct menu * menu; struct menu_entry * entry; };
 struct pg_page {
@@ -191,7 +203,7 @@ static void pg_add_row(const struct pg_def * def, struct menu * menu, struct men
         return;
 
     struct pg_page * page = *page_open ? &pg_pages[pg_num_pages - 1] : 0;
-    if (!page || page->count >= PG_ROWS)
+    if (!page || page->count >= (streq(def->title, QUALITY_TITLE) ? QUALITY_ROWS : PG_ROWS))
     {
         if (pg_num_pages >= PG_MAX_PAGES)
             return;
@@ -217,15 +229,34 @@ static void pg_add_row(const struct pg_def * def, struct menu * menu, struct men
 
 /* Rebuild the page list from the menus as they are now (modules can add and
  * remove entries, and entries can be hidden). Call with menu_sem taken. */
-/* a page with a row or two goes on the page before it, if that has room */
+/* pages that may share one when they have little on them, and what that is called then */
+static const char * pg_family(const struct pg_def * def)
+{
+    static const char * const photo[] = { "HDR and ND", "Photo tools", "Timelapse" };
+    if (def->group == PG_FOCUS)
+        return "Focus";
+    for (int i = 0; def->group == PG_SHOOT && i < COUNT(photo); i++)
+        if (streq(def->title, photo[i]))
+            return "Photo tools";
+    return 0;
+}
+
+/* a small page goes on the one before it, if both belong together and there is room */
 static void pg_join(const struct pg_def * def, int pages_before)
 {
     int more = streq(def->title, "More");
     if (pg_num_pages != pages_before + 1 || !pages_before || (!def->items[0].entry && !more))
         return;
     struct pg_page * page = &pg_pages[pages_before];
-    if (page[-1].group != page->group || page[-1].count + page->count > PG_ROWS || (page->count > 2 && !more))
+    if (page[-1].group != page->group || page[-1].count + page->count > PG_ROWS)
         return;
+    if (!more)
+    {
+        const char * mine = pg_family(def), * before = pg_family(&pg_defs[page[-1].slot / 4]);
+        if (!mine || !before || !streq(mine, before))
+            return;
+        page[-1].title = mine;
+    }
     page[-1].count += page->count;      /* the rows follow each other already */
     pg_num_pages--;
 }
@@ -246,6 +277,13 @@ static void pg_build()
             for (const struct pg_item * it = def->items; it < def->items + PG_ITEMS && it->menu; it++)
             {
                 int any_menu = streq(it->menu, "*");
+                if (it->entry && streq(it->entry, QUALITY_LIST))
+                {
+                    struct menu * raw = menu_find_by_name_internal(it->menu, 0);
+                    for (int r = 0; raw && is_movie_mode() && r < QUALITY_ROWS; r++)
+                        pg_add_row(def, raw, &pg_quality[r], &page_open);
+                    continue;
+                }
                 if (it->entry && streq(it->entry, CANON_FORMAT))
                 {
                     struct menu * raw = menu_find_by_name_internal(it->menu, 0);
@@ -275,7 +313,7 @@ static void pg_build()
 
                     for (struct menu_entry * entry = menu->children; entry; entry = entry->next)
                     {
-                        if (!entry->name || !is_visible(entry))
+                        if (!entry->name || !is_visible(entry) || pg_is_hidden(menu, entry))
                             continue;
                         if (entry->select == menu_advanced_toggle)
                             continue;   /* only means something inside its submenu */
