@@ -9,6 +9,49 @@ Film simulation
 Live View hold SET + dial or joystick L/R to change it. Tap SET to compare.
 While you compare, photos and movies also get Canon's own color.
 
+Darkroom
+--------
+
+Load filmlook.mo and open Shoot > Darkroom in photo mode with Live View
+off. Film simulation can stay off. No picture is taken.
+
+1. Set CR2 number to the four digits of a full-size 5D4 RAW in the
+   current shooting folder. Zero selects the newest CR2 and keeps its
+   number for another print.
+2. Pick a stock or Copy Filmlook. SET on Develop JPEG. Keep power on
+   and leave both cards in place. SET again requests cancellation.
+3. Wait for Saved. Change Film stock and develop again. Each JPEG has
+   its own name, even when you repeat the same stock.
+
+Darkroom adjustments
+--------------------
+
+Copy Filmlook copies the current still look, including effect levels.
+Or choose an engine and stock here. Edit strength, warmth, saturation,
+contrast, expiry, haze, halation, grain and monochrome independently.
+Each print uses the settings at SET. Changing stocks resets the trims
+and effects. Changing age or monochrome resets haze and grain.
+
+Nonzero glow and grain print even with capture switches off. Turn them
+down to zero for a clean print. Monochrome skips color grading.
+WB defaults to As shot. Film uses the CR2 tungsten gains for 3200 K or
+an estimate between daylight and cloudy for 5500 K on M-Film stocks.
+Card LUT trims start at zero unless copied from Film simulation.
+
+Darkroom files
+--------------
+
+On the shooting card, DARKROOM/IMG_1234/F01_0001.JPG means source
+IMG_1234.CR2, stock 01, version 0001. The JPEG description includes the
+source and stock names. S, L and P indicate Sony, LUT and process.
+Use a card reader to view these outside DCIM.
+
+This uses Canon's hardware RAW decoder and the full-size 6720x4480
+renderer with automatic tone adjustment (up to one stop of lift).
+Allow 96 MiB free.
+The shutter is locked while the photo buffers are in use. If Restart
+camera appears, power off and restart. Camera testing is pending.
+
 Photos and video
 ----------------
 

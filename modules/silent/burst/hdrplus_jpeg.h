@@ -10,6 +10,9 @@ enum { HJ_BUFFER = 1 << 20 };
 
 struct hj_writer
 {
+#ifdef HJ_FILMLOOK
+    char description[96];
+#endif
     void *context;
     int (*write)(void *context, const void *data, unsigned bytes);
     uint8_t *out;           /* HJ_BUFFER bytes */
@@ -124,10 +127,17 @@ static inline void hj_exif(struct hj_writer *j, const struct cr2_photo *p,
     static const char model[] = "Canon EOS 5D Mark IV";
     uint8_t t[SIZE] = {0};
     const struct dng_tag tags[] = {
+#ifdef HJ_FILMLOOK
+        {270, 2, strlen(j->description) + 1, 320},
+#endif
         {271, 2, 6, MAKE},
         {272, 2, sizeof(model), MODEL},
         {274, 3, 1, p->orientation},
+#ifdef HJ_FILMLOOK
+        {305, 2, sizeof("Filmlook"), DATED},
+#else
         {305, 2, 5, DATED},
+#endif
         {306, 2, 20, DATE},
         {34665, 4, 1, EXIF},
     };
@@ -147,7 +157,12 @@ static inline void hj_exif(struct hj_writer *j, const struct cr2_photo *p,
     memcpy(t + MAKE, "Canon", 6);
     memcpy(t + MODEL, model, sizeof(model));
     memcpy(t + DATE, p->date, sizeof(p->date));
+#ifdef HJ_FILMLOOK
+    memcpy(t + DATED, "Filmlook", sizeof("Filmlook"));
+    memcpy(t + 320, j->description, sizeof(j->description));
+#else
     memcpy(t + DATED, "HDR+", 5);
+#endif
     dng_ratio(t + SHOT, p->shutter_num, p->shutter_den);
     dng_ratio(t + SHOT + 8, p->aperture_num, p->aperture_den);
     hj_word(j, 0xffe1);

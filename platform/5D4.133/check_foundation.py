@@ -330,7 +330,7 @@ def check_build(entries):
     # Modules call optional providers through weak references. Check that the
     # package actually supplies each one, even if its .en flag is absent.
     providers = {sym: mod for mod, names in {
-        'longexp': 'longexp_run', 'silent': 'hdrplus_run',
+        'longexp': 'longexp_run', 'silent': 'hdrplus_run hdrplus_running',
         'mlv_lite': 'raw4k2c_last_clip mlv_lite_5d4_busy',
         'hfr_clip': 'hfr_clip_run',
         'rawusb': 'rawusb_assert_count rawusb_apply rawusb_crc32 usbplus_lj_v1',
@@ -344,11 +344,13 @@ def check_build(entries):
             kind, name = line.split()
             if kind == 'w' and name in providers:
                 consumer = {'usbplus_lj_v1': 'mlv_lite',
+                            'hdrplus_running': 'filmlook',
                             'mlv_lite_5d4_busy': 'mfconf'}.get(name, 'mcpusb')
                 require(path.stem == consumer, f'unexpected weak import {name} in {path.name}')
                 provider = products[providers[name]]
                 defined = run('arm-none-eabi-nm', '-g', '--defined-only', provider)
-                require(any(row.endswith(' T ' + name) for row in defined.splitlines()),
+                symbol_kind = ' B ' if name == 'hdrplus_running' else ' T '
+                require(any(row.endswith(symbol_kind + name) for row in defined.splitlines()),
                         f'{provider.name} does not export {name}')
                 imports.append(f'{path.name}\t{name}\tweak:{provider.name}')
                 continue

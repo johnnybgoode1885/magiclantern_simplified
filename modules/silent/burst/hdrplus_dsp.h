@@ -533,6 +533,10 @@ struct hd_run
 
 void hdrplus_decode_run(struct hd_run *run);
 
+/* A hardware-only user needs the CR2 header reader, not a second global
+ * definition of the software decoder in a different ML module. */
+#ifndef HD_SKIP_DECODE_ASM
+
 /* r0 bits, r1 held, r2 in, r3 last, r4 even, r5 odd, r6 seen, r7 out, r8 end
  * A table entry is used << 16 | 32 - length << 8 | code length. An unknown
  * code has 255 used, more than there ever are. */
@@ -594,6 +598,7 @@ asm (
     ".purgem hd_sample\n\t"
     ".size hdrplus_decode_run, . - hdrplus_decode_run\n\t"
     ".popsection");
+#endif
 #endif
 
 #endif

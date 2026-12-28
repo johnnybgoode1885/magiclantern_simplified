@@ -51,6 +51,11 @@ struct hf_grid { int32_t gain, weight; };
 
 struct hf_look
 {
+#ifdef HF_PIXEL
+    const void *pixel_context;
+    void *effects;
+    int (*emit)(void *, unsigned, const int16_t *);
+#endif
     int base, lift;             /* darkest and brightest exposure, 1/256 stop */
     uint16_t log2_table[257], exp2_table[256];
     uint16_t show[4097];        /* linear >> 3 to display, plain sRGB */
@@ -580,14 +585,23 @@ static inline void hf_colour(const struct hf_look *k, const int16_t *m, int quad
                 hf_fade(v, v0 > v1 ? v0 > v2 ? v0 : v2 : v1 > v2 ? v1 : v2);
                 v0 = v[0]; v1 = v[1]; v2 = v[2];
             }
-            const int r = hf_tone(k->tone, v0), g = hf_tone(k->tone, v1), b = hf_tone(k->tone, v2);
+            int r = hf_tone(k->tone, v0), g = hf_tone(k->tone, v1), b = hf_tone(k->tone, v2);
+#ifdef HF_PIXEL
+            /* Full-size RGB, before chroma subsampling. */
+            HF_PIXEL(k->pixel_context, &r, &g, &b);
+#endif
             const int Y = hd_dual(29 * b + 128, hd_pack(r, g), 77 | 150 << 16) >> 8;
             luma[(i >> 1) * a + (i & 1)] = Y;
             sb += b - Y;
             sr += r - Y;
         }
+#ifdef HF_PIXEL
+        /* The grade already sets the saturation. */
+        *tint++ = hd_pack((sb * 144) >> 10, (sr * 183) >> 10);
+#else
         /* 0.564 and 0.713 over four samples, saturation 1.08 */
         *tint++ = hd_pack((sb * 156) >> 10, (sr * 197) >> 10);
+#endif
         line += 2; green += 2; luma += 2; gain++;
     }
 #undef DIFF
@@ -698,6 +712,19 @@ static inline void hf_denoise(const struct hf_look *k, const uint32_t *tint, con
     }
 }
 
+/* Filmlook may need neighbouring rows before it can encode a block. */
+static inline int hf_emit(const struct hf_look *k, struct hj_writer *out,
+                          unsigned channel, const int16_t *block)
+{
+#ifdef HF_PIXEL
+    if (k->emit) return k->emit(k->effects, channel, block);
+#else
+    (void)k;
+#endif
+    hj_block(out, channel, block);
+    return 1;
+}
+
 /* Render the photo after hf_analyse, in the same work memory. */
 static inline int hf_render(const struct hf_look *k, const struct hf_photo *p,
                             struct hj_writer *out)
@@ -795,7 +822,7 @@ static inline int hf_render(const struct hf_look *k, const struct hf_photo *p,
                 {
                     const int x0 = mx + (n & 1) * 8, y0 = HF_EDGE + my + (n >> 1) * 8;
                     hf_detail(k, &AT(luma, y0, x0), across, &QT(guide, y0 >> 1, x0 >> 1), half, block);
-                    hj_block(out, 0, block);
+                    if (!hf_emit(k, out, 0, block)) return 0;
                 }
                 for (unsigned c = 1; c < 3; c++)
                 {
@@ -803,7 +830,7 @@ static inline int hf_render(const struct hf_look *k, const struct hf_photo *p,
                     for (int j = 0; j < 8; j++)
                         for (int i = 0; i < 8; i++)
                             block[j * 8 + i] = in[j * (w / 2) + i];
-                    hj_block(out, c, block);
+                    if (!hf_emit(k, out, c, block)) return 0;
                 }
             }
         if (out->failed)

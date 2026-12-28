@@ -19,6 +19,10 @@
 #include "notify_box.h"
 
 extern int display_is_on(void);
+#define DARK_CATALOG
+#include "dark_settings.h"
+void darkroom_add(const char *labels[][STOCKS]);
+void darkroom_stop(void);
 static CONFIG_INT("film.engine", family, 0);
 static CONFIG_INT("film.stock", stock, 0);
 static CONFIG_INT("film.recipe", recipe, 0);
@@ -186,13 +190,26 @@ static void auto_load(void) {
     tried=slot;load_request=1+slot;
 }
 
-static void load_cube(int index) {
-    loaded=-1;
+void dark_copy(struct dark_settings *s)
+{
+    int e=limit(family,0,ENGINES-1);
+    *s=(struct dark_settings){
+        .engine=e,.index=limit(*engines[e].pick,0,engines[e].count-1),
+        .film_wb=!wb_camera,.amount=limit(amount,0,4),
+        .warmth=step_limit(warmth),.saturation=step_limit(saturation),
+        .contrast=step_limit(contrast),.years=limit(expired,0,EXPIRED_MAX),
+        .haze=limit(haze,0,HAZE_MAX),.halo=limit(halation,0,3),
+        .grain=limit(grain,0,GRAIN_MAX),.mono=!!monochrome
+    };
+}
+
+/* The caller owns the returned grid. Darkroom never borrows the live LUT. */
+int dark_cube(int index,struct lut *lut) {
     char path[]="ML/LUTS/LOOK1.CUBE";
     path[12]+=index;
     uint32_t size=0;
     if(RECORDING || FIO_GetFileSize(path,&size) || !size || size>1536*1024) {
-        status=custom_note="No file / too large"; return;
+        return -1;
     }
     char *data=fio_malloc(size+1);
     unsigned char (*dst)[3]=malloc(MAX_SAMPLES*3);
@@ -204,10 +221,22 @@ static void load_cube(int index) {
     if(data) fio_free(data);
     if(!n) {
         if(dst) free(dst);
-        status=custom_note="Load failed"; return;
+        return 0;
+    }
+    *lut=(struct lut){n,dst};
+    return 1;
+}
+
+static void load_cube(int index) {
+    loaded=-1;
+    struct lut lut;
+    int ok=dark_cube(index,&lut);
+    if(ok!=1) {
+        status=custom_note=ok<0?"No file / too large":"Load failed";
+        return;
     }
     if(custom.rgb) free((void *)custom.rgb);
-    custom=(struct lut){n,dst};
+    custom=lut;
     loaded=index;
     status="LUT loaded";
 }
@@ -308,9 +337,11 @@ static unsigned start_module(void) {
     burn_running=1;
     if((int32_t)task_create("filmburn",0x19,0x2000,burn_task,NULL)<=0) burn_running=0;
     menu_add("Overlay",items,COUNT(items));
+    darkroom_add(names);
     return 0;
 }
 static unsigned stop_module(void) {
+    darkroom_stop();
     enabled=0;stop=1;
     while(running || burn_running) msleep(10);
     if(custom.rgb) free((void *)custom.rgb);

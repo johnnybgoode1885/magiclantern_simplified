@@ -7,11 +7,7 @@
  * color. The includer supplies RD and WR (tests use a fake memory). */
 enum { TABLES=24, WORDS=1024, TABLE_WORDS=TABLES*WORDS, LIVE_TABLES=8 };
 #define LUCKY_STATE   0xb784u     /* valid flag, semaphore, table pointer */
-#define LUCKY_WHITE   512
-
-/* Warmth in steps, saturation and contrast in 64ths, on top of the table.
- * The aging curves come last and count only when expired is set. */
-struct look { struct lut lut; int strength,warmth,saturation,contrast,mono,expired,tape; int16_t age[3][AGE_NODES]; };
+#include "film_grade.h"
 
 static uint32_t table_at(uint32_t base,int k) {
     return base+(k<12?0x18:0xc050-12*4096)+k*4096;
@@ -22,29 +18,6 @@ static int node(int r,int g,int b) {
     return r-5*x+5*(g-5*y)+25*(b-5*z)+128*(x+2*y+4*z)+x+y+z;
 }
 static int chroma(uint32_t v) {return (int)((v&1023)^512)-512;}
-static int limit(int v,int low,int high) {return v<low?low:v>high?high:v;}
-
-/* Same lookup as grade(), with 8 fractional bits kept. */
-static void film_rgb(const struct lut *t,const int in[3],int out[3]) {
-    int n=t->n,f[3],base=0;
-    for(int j=2;j>=0;j--) {
-        int pos=in[j]*(n-1)/2, lo=pos>>8;
-        if(lo==n-1) lo--;
-        f[j]=pos-lo*256;
-        base=base*n+lo;
-    }
-    for(int c=0;c<3;c++) {
-        int z[2];
-        for(int k=0;k<2;k++) {
-            const unsigned char (*p)[3]=t->rgb+base+k*n*n;
-            int a=p[0][c]*(256-f[0])+p[1][c]*f[0];
-            int b=p[n][c]*(256-f[0])+p[n+1][c]*f[0];
-            z[k]=(a*(256-f[1])+b*f[1]+128)>>8;
-        }
-        unsigned v=(z[0]*(256-f[2])+z[1]*f[2]+128)>>8;
-        out[c]=(v*32897u+(1u<<21))>>22;     /* 255*256 to 512 */
-    }
-}
 /* Video tape: no film, gray blacks (14 of 255) and pressed whites (above 216). */
 static uint32_t tape_word(uint32_t word,int mono) {
     int y=28+(int)(word>>20&1023)*230/256;
@@ -56,15 +29,7 @@ static uint32_t film_word(uint32_t word,const struct look *look) {
     if(look->tape) return tape_word(word,look->mono);
     if(look->mono) return (uint32_t)(look->expired?aged(look->age[1],y):y)<<20;
     int x[3]={y+((359*v+128)>>8),y-((88*u+183*v+128)>>8),y+((454*u+128)>>8)};
-    int in[3],film[3];
-    for(int c=0;c<3;c++) {
-        x[c]+=(x[c]-y)*look->saturation/64+8*look->warmth*(1-c);
-        x[c]+=(x[c]-LUCKY_WHITE/2)*look->contrast/64;
-        in[c]=limit(x[c],0,LUCKY_WHITE);
-    }
-    film_rgb(&look->lut,in,film);
-    for(int c=0;c<3;c++) x[c]+=((film[c]-x[c])*look->strength+128)>>8;
-    if(look->expired) for(int c=0;c<3;c++) x[c]=aged(look->age[c],x[c]);
+    film_adjust(x,y,look);
     y=limit((306*x[0]+601*x[1]+117*x[2]+512)>>10,0,LUCKY_WHITE);
     u=limit(((x[2]-y)*578+512)>>10,-512,511);
     v=limit(((x[0]-y)*730+512)>>10,-512,511);
