@@ -38,6 +38,7 @@ struct hb_frame
     int dx, dy;             /* global shift, raw pixels, even */
     unsigned gain[4];       /* 4096 = same light as the reference */
     unsigned used;
+    int alt_x, alt_y;       /* second peak in thumbnail pixels */
 };
 
 struct hb_burst
@@ -61,6 +62,8 @@ static inline unsigned hb_thumb_bytes(const struct hb_burst *b)
     return (b->width / HB_THUMB) * (b->height / HB_THUMB) * 2;
 }
 
+struct hb_choice { int dx, dy, band; };
+
 /* One line of tiles: donor rows, reference rows, per-tile sums and output. */
 static inline unsigned hb_tiles_across(const struct hb_burst *b)
 {
@@ -69,7 +72,7 @@ static inline unsigned hb_tiles_across(const struct hb_burst *b)
 
 static inline unsigned hb_work_bytes(const struct hb_burst *b)
 {
-    return b->width * HB_ROWS * 2 + b->width * HB_TILE * 2 +
+    return hb_tiles_across(b) * sizeof(struct hb_choice) + b->width * HB_ROWS * 2 + b->width * HB_TILE * 2 +
            hb_tiles_across(b) * HB_TILE * HB_TILE * 6 +
            b->width * HB_TILE * 4 + b->width * HB_STEP * 2;
 }
@@ -141,34 +144,111 @@ static inline uint32_t hb_thumb_cost(const uint16_t *a, const uint16_t *d,
     return n < 16 ? UINT32_MAX : (uint32_t)((sum * 64) / n);
 }
 
-/* Global shift from the thumbnails: +-40 thumbnail pixels = +-320 raw. */
+/* A sparse grid keeps the search cost independent of sensor size. Compare
+ * 4x4 samples per block, spaced 24 raw pixels apart. Subtract each block's
+ * own mean. A match earns at most 256, a mismatch or missing block zero.
+ * Never renormalize by overlap (cropping away the TV must not help). */
+static inline unsigned hb_support(const struct hb_burst *b, unsigned f, int dx, int dy)
+{
+    const int w = b->width / HB_THUMB, h = b->height / HB_THUMB;
+    const uint16_t *a = b->frame[b->reference].thumb, *d = b->frame[f].thumb;
+    unsigned score = 0;
+    for (int y = (h % 12) / 2; y + 9 < h; y += h / 16 > 12 ? h / 16 : 12)
+    {
+        if (y + dy < 0 || y + dy + 9 >= h) continue;
+        for (int x = (w % 12) / 2; x + 9 < w; x += w / 24 > 12 ? w / 24 : 12)
+        {
+            if (x + dx < 0 || x + dx + 9 >= w) continue;
+            int av = 0, dv = 0, diff[16], sample[16];
+            for (int j = 0; j < 4; j++)
+                for (int i = 0; i < 4; i++)
+                {
+                    int p = (y + 3*j) * w + x + 3*i, k = 4*j + i;
+                    av += sample[k] = a[p];
+                    dv += diff[k] = a[p] - d[p + dy*w + dx];
+                }
+            av = (av + 8) / 16;
+            dv /= 16;
+            /* A local offset handles flicker. Discard gross brightness
+             * changes even when the shapes happen to line up. */
+            if (hb_abs(dv) > 64 + hb_abs(av - 4*(int)b->black)/2) continue;
+            unsigned contrast = 0, error = 0;
+            for (int i = 0; i < 16; i++)
+            {
+                contrast += hb_abs(sample[i] - av);
+                error += hb_abs(diff[i] - dv);
+            }
+            /* Thumbnail = 4 times the mean of 64 pixels, variance V/4.
+             * Require mean absolute contrast above two thumbnail sigmas. */
+            unsigned signal = av/4 > (int)b->black ? av/4 - b->black : 0;
+            unsigned var = b->read_var/16 + ((signal * b->shot_gain) >> 12);
+            if (error < contrast && (uint64_t)contrast * contrast > 256ull * var)
+                score += 256 - 256 * error / contrast;
+        }
+    }
+    return score;
+}
+
 static inline void hb_align_global(struct hb_burst *b, unsigned f)
 {
-    const struct hb_frame *ref = &b->frame[b->reference];
     struct hb_frame *fr = &b->frame[f];
-    const int w = b->width / HB_THUMB, h = b->height / HB_THUMB;
-    int64_t light = 0;
-    for (int i = 0; i < w * h; i++)
-        light += (int)ref->thumb[i] - (int)fr->thumb[i];
-    const int offset = (int)(light / (w * h));
     int bx = 0, by = 0;
-    uint32_t best = hb_thumb_cost(ref->thumb, fr->thumb, w, h, 0, 0, 4, 0, 0, w, h, offset);
-    for (int dy = -40; dy <= 40; dy += 2)
-        for (int dx = -40; dx <= 40; dx += 2)
+    unsigned best = hb_support(b, f, 0, 0);
+    unsigned grid[41][41];
+    for (int y = -40; y <= 40; y += 2)
+        for (int x = -40; x <= 40; x += 2)
         {
-            uint32_t c = hb_thumb_cost(ref->thumb, fr->thumb, w, h, dx, dy, 4, 0, 0, w, h, offset);
-            if (c < best) { best = c; bx = dx; by = dy; }
+            unsigned c = hb_support(b, f, x, y);
+            grid[20+y/2][20+x/2] = c;
+            if (c > best) { best = c; bx = x; by = y; }
         }
-    const int cx = bx, cy = by;
-    best = UINT32_MAX;
-    for (int dy = cy - 2; dy <= cy + 2; dy++)
-        for (int dx = cx - 2; dx <= cx + 2; dx++)
+    int cx = bx, cy = by;
+    for (int y = cy - 2; y <= cy + 2; y++)
+        for (int x = cx - 2; x <= cx + 2; x++)
         {
-            uint32_t c = hb_thumb_cost(ref->thumb, fr->thumb, w, h, dx, dy, 2, 0, 0, w, h, offset);
-            if (c < best) { best = c; bx = dx; by = dy; }
+            unsigned c = hb_support(b, f, x, y);
+            if (c > best) { best = c; bx = x; by = y; }
         }
+    /* Less than two full votes gives no dependable displacement. */
+    if (best < 512) bx = by = 0;
     fr->dx = bx * HB_THUMB;
     fr->dy = by * HB_THUMB;
+    /* Best independent peak outside the local search. */
+    unsigned second = 0;
+    fr->alt_x = fr->alt_y = 0;
+    for (int y = -40; y <= 40; y += 2)
+        for (int x = -40; x <= 40; x += 2)
+        {
+            unsigned c = grid[20+y/2][20+x/2];
+            if (c > second && (hb_abs(x-bx) > 4 || hb_abs(y-by) > 4))
+            {
+                second = c;
+                fr->alt_x = x;
+                fr->alt_y = y;
+            }
+        }
+    cx = fr->alt_x;
+    cy = fr->alt_y;
+    for (int y = cy - 2; y <= cy + 2; y++)
+        for (int x = cx - 2; x <= cx + 2; x++)
+        {
+            unsigned c = hb_support(b, f, x, y);
+            if (c > second && (hb_abs(x-bx) > 4 || hb_abs(y-by) > 4))
+            {
+                second = c;
+                fr->alt_x = x;
+                fr->alt_y = y;
+            }
+        }
+    if (second > best && second >= 512)
+    {
+        fr->dx = fr->alt_x * HB_THUMB;
+        fr->dy = fr->alt_y * HB_THUMB;
+        fr->alt_x = bx;
+        fr->alt_y = by;
+    }
+    else if (second < 512)
+        fr->alt_x = fr->alt_y = 0;
 }
 
 /* Lamps flicker. Match each colour's brightness over the stationary middle,
@@ -261,8 +341,8 @@ struct hb_strip
 
 /* Local shift of one tile, in raw pixels, even. The incumbent wins ties
  * within 3%, or flat tiles would chase noise. */
-static inline void hb_align_tile(const struct hb_burst *b, const struct hb_strip *s,
-                                 unsigned f, int x, int y, int *dx, int *dy)
+static inline void hb_choose_tile(const struct hb_burst *b,
+                                 unsigned f, int x, int y, struct hb_choice *pick)
 {
     const struct hb_frame *fr = &b->frame[f], *rf = &b->frame[b->reference];
     const int w = b->width, h = b->height, tw = w / HB_THUMB, th = h / HB_THUMB;
@@ -279,8 +359,50 @@ static inline void hb_align_tile(const struct hb_burst *b, const struct hb_strip
                                        tx - 4, ty - 4, tx + 12, ty + 12, 0);
             if (c < best) { best = c; bx = i; by = j; }
         }
-    *dx = bx * HB_THUMB;
-    *dy = by * HB_THUMB;
+    /* Only leave the winning neighbourhood for a clear improvement
+     * over its best local match. Require a full donor tile. */
+    pick->band = 0;
+    for (int k = 1; k <= 2; k++)
+    {
+        int i = k == 1 ? 0 : fr->alt_x, j = k == 1 ? 0 : fr->alt_y;
+        if (tx < 0 || ty < 0 || tx+8 > tw || ty+8 > th ||
+            (hb_abs(i-gx) <= 4 && hb_abs(j-gy) <= 4) ||
+            tx+i < 0 || ty+j < 0 || tx+i+8 > tw || ty+j+8 > th)
+            continue;
+        uint32_t c = hb_thumb_cost(rf->thumb, fr->thumb, tw, th, i, j, 1,
+                                   tx - 4, ty - 4, tx + 12, ty + 12, 0);
+        if (c < best - best/4)
+        {
+            /* A different patch of flat wall can match by chance. Demand
+             * reference texture and an error small relative to that texture.
+             * Both contrast and c are scaled by 64. */
+            unsigned mean = 0, contrast = 0;
+            const uint16_t *p = rf->thumb + ty*tw + tx;
+            for (int v = 0; v < 8; v++)
+                for (int u = 0; u < 8; u++)
+                    mean += p[v*tw+u];
+            mean /= 64;
+            for (int v = 0; v < 8; v++)
+                for (int u = 0; u < 8; u++)
+                    contrast += hb_abs((int)p[v*tw+u] - (int)mean);
+            unsigned level = mean/4 > b->black ? mean/4 - b->black : 0;
+            unsigned var = b->read_var/16 + ((level * b->shot_gain) >> 12);
+            if (c >= contrast/2 || (uint64_t)c * c > 4096ull * var ||
+                (uint64_t)contrast * contrast <= 4096ull * var)
+                continue;
+            bx = i; by = j; best = c;
+            pick->band = hb_abs(j-gy)*HB_THUMB + 10 <= HB_REACH ? 0 : k;
+        }
+    }
+    pick->dx = bx * HB_THUMB;
+    pick->dy = by * HB_THUMB;
+}
+
+static inline void hb_refine_tile(const struct hb_burst *b, const struct hb_strip *s,
+                                  int x, int y, int *dx, int *dy)
+{
+    const int w = b->width, h = b->height;
+    uint32_t best;
     if (x < 0 || y < 0 || x + HB_TILE > w || y + HB_TILE > h)
         return;
     const uint16_t *a = s->ref + x;
@@ -408,9 +530,13 @@ static inline void hb_merge_tile(struct hb_burst *b, struct hb_strip *s, unsigne
             cells++;
             cells_merged += weight;
         }
+#ifdef _OPENMP
 #pragma omp atomic
+#endif
     b->cells += cells;
+#ifdef _OPENMP
 #pragma omp atomic
+#endif
     b->cells_merged += cells_merged;
     uint32_t *sum = s->tile_sum + index * HB_TILE * HB_TILE;
     uint16_t *tw = s->tile_weight + index * HB_TILE * HB_TILE;
@@ -490,25 +616,45 @@ static inline unsigned hb_merge(struct hb_burst *b, void *work)
             const struct hb_frame *fr = &b->frame[f];
             if (!fr->used)
                 continue;
-            s.donor_y = y + fr->dy - HB_REACH;
-            int d0 = hb_clamp(s.donor_y, 0, h), d1 = hb_clamp(s.donor_y + HB_ROWS, 0, h);
-            if (d1 <= d0)
-                continue;
-            if (!b->read(b->context, f, d0, d1 - d0, s.donor + (d0 - s.donor_y) * w))
-                return 0;
-            /* Every tile has its own sums. */
-#pragma omp parallel for schedule(dynamic, 4)
+            /* Choose on thumbnails first. Reuse one strip for all bands,
+             * reading alternate rows only if a tile actually needs them. */
+            struct hb_choice *pick = (struct hb_choice *)(s.out + w * HB_STEP);
+            unsigned bands = 0;
+#ifdef _OPENMP
+#pragma omp parallel for reduction(|:bands) schedule(dynamic, 4)
+#endif
             for (unsigned t = 0; t < across; t++)
             {
-                const int x = (int)t * HB_STEP - HB_STEP;
-                int dx, dy;
-                hb_align_tile(b, &s, f, x, y, &dx, &dy);
-                hb_merge_tile(b, &s, f, t, x, y, dx, dy);
+                hb_choose_tile(b, f, (int)t * HB_STEP - HB_STEP, y, pick + t);
+                bands |= 1u << pick[t].band;
+            }
+            for (int k = 0; k < 3; k++)
+            {
+                if (!(bands & (1u << k))) continue;
+                int shift = k == 0 ? fr->dy : k == 1 ? 0 : fr->alt_y * HB_THUMB;
+                s.donor_y = y + shift - HB_REACH;
+                int d0 = hb_clamp(s.donor_y, 0, h), d1 = hb_clamp(s.donor_y + HB_ROWS, 0, h);
+                if (d1 <= d0) continue;
+                if (!b->read(b->context, f, d0, d1 - d0, s.donor + (d0 - s.donor_y) * w))
+                    return 0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 4)
+#endif
+                for (unsigned t = 0; t < across; t++)
+                {
+                    if (pick[t].band != k) continue;
+                    const int x = (int)t * HB_STEP - HB_STEP;
+                    int dx = pick[t].dx, dy = pick[t].dy;
+                    hb_refine_tile(b, &s, x, y, &dx, &dy);
+                    hb_merge_tile(b, &s, f, t, x, y, dx, dy);
+                }
             }
         }
         /* Tiles overlap their neighbours only: even ones, then odd ones. */
         for (unsigned odd = 0; odd < 2; odd++)
+#ifdef _OPENMP
 #pragma omp parallel for
+#endif
         for (unsigned t = odd; t < across; t += 2)
         {
             const int x = (int)t * HB_STEP - HB_STEP;
