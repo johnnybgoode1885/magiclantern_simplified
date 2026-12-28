@@ -41,11 +41,17 @@ CONFIG_INT("module.console", module_console_enabled, 0);
 CONFIG_INT("module.show_hidden", module_show_hidden, 0);
 char *module_lockfile = MODULE_PATH"LOADING.LCK";
 
-/* While this file exists, modules load even after an unclean shutdown.
+/* While this file exists on either card, modules load even after an unclean shutdown.
  * It is a file and not a config setting, so that deleting it on a PC
  * restores the skip when a module crashes the camera at every start. */
 #define MODULE_NOSKIP_FILE "ML/SETTINGS/NOSKIP"
 static int module_ignore_crashes = 0;
+
+static int module_noskip_load()
+{
+    return config_flag_file_setting_load("A:/" MODULE_NOSKIP_FILE)
+        || config_flag_file_setting_load("B:/" MODULE_NOSKIP_FILE);
+}
 
 static struct msg_queue * module_mq = 0;
 // #define MSG_MODULE_LOAD_ALL 1
@@ -2107,9 +2113,16 @@ static struct menu_entry module_menu[] = {
 
 static MENU_SELECT_FUNC(module_ignore_crashes_toggle)
 {
-    config_flag_file_setting_save(MODULE_NOSKIP_FILE, !module_ignore_crashes);
-    /* show what is on the card, in case the write failed */
-    module_ignore_crashes = config_flag_file_setting_load(MODULE_NOSKIP_FILE);
+    int on = !module_ignore_crashes;
+    /* off must remove it from both cards; on puts it on the card with ML */
+    if (config_flag_file_setting_load("A:/" MODULE_NOSKIP_FILE))
+        config_flag_file_setting_save("A:/" MODULE_NOSKIP_FILE, 0);
+    if (config_flag_file_setting_load("B:/" MODULE_NOSKIP_FILE))
+        config_flag_file_setting_save("B:/" MODULE_NOSKIP_FILE, 0);
+    if (on)
+        config_flag_file_setting_save(MODULE_NOSKIP_FILE, 1);
+    /* show what is on the cards, in case the write failed */
+    module_ignore_crashes = module_noskip_load();
 }
 
 static struct menu_entry module_debug_menu[] = {
@@ -2137,8 +2150,9 @@ static struct menu_entry module_debug_menu[] = {
                 .priv = &module_ignore_crashes,
                 .select = module_ignore_crashes_toggle,
                 .max = 1,
+                .script_set = SCRIPT_SET_YES,
                 .help = "ON: never skip module loading after an unclean shutdown.",
-                .help2 = "To undo on a PC, delete ML/SETTINGS/NOSKIP from the card.",
+                .help2 = "To undo on a PC, delete ML/SETTINGS/NOSKIP from both cards.",
             },
             {
                 .name = "Show hidden modules",
@@ -2249,7 +2263,7 @@ static void module_load_task(void* unused)
     boot_mark("module task", "");
     char *lockstr = "If you can read this, ML crashed last time. To save from faulty modules, autoload gets disabled.";
 
-    module_ignore_crashes = config_flag_file_setting_load(MODULE_NOSKIP_FILE);
+    module_ignore_crashes = module_noskip_load();
 
     if(!module_autoload_disabled)
     {
