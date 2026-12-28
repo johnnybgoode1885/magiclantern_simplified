@@ -31,8 +31,8 @@ int main(void){
         goal=sum(t[z:z+8,y:y+8,x:x+8] for z,y,x in grid(2)).reshape(-1,3)/8
         approx=(rgb@Y.T@m.T@np.linalg.inv(Y).T).clip(0,1)
         errs.append(np.abs(approx-goal).mean()*255)
-    assert len(matrices)==95
-    for i in range(80,95):
+    assert len(matrices)==165
+    for i in range(len(matrices)-15,len(matrices)):
         assert not np.any(np.all(matrices[:i]==matrices[i],axis=(1,2))), i
     print(len(matrices)*121*5,'preset/adjustment combinations, no undefined arithmetic detected')
     print('Estimated full-strength MAE on RGB midpoints %.2f/255, worst preset %.2f/255'%(np.mean(errs),max(errs)))

@@ -164,11 +164,20 @@ int main(int argc,char **argv) {
     for(int i=0;i<300;i++) step(10);
     assert(writes==n);
     if(argc>2) {FILE *f=fopen(argv[2],"wb");assert(f && fwrite(files->ours,1,sizeof(files->ours),f)==sizeof(files->ours));fclose(f);}
+    assert(STOCKS==79);
+    for(int k=0;k<STOCKS;k++) {
+        assert(own_grain(stocks[k].name,0)>0);
+        for(int j=0;j<k;j++) {
+            assert(strcmp(stocks[k].name,stocks[j].name));
+            assert(memcmp(stocks[k].rgb,stocks[j].rgb,sizeof(film_grid)));
+        }
+    }
     double worst=0;
     for(stock=0;stock<STOCKS;stock++) {
         step(10);
         struct look look;const char *name;
         choose_look(&look,&name);assert(status==name);
+        assert(preset==(stock<9?stock:1000+stock));
         double e=reference_error(files->stock,files->ours,&look);
         if(e>worst) worst=e;
     }
@@ -185,6 +194,7 @@ int main(int argc,char **argv) {
             warmth=saturation=contrast=halation=77;step(10);
             struct look look;const char *name;
             choose_look(&look,&name);
+            if(e==1) assert(preset==9+recipe);
             assert(!look.warmth && !look.saturation && !look.contrast && contrast==own.contrast && warmth==own.warmth && saturation==own.saturation);
             assert(warmth>=-5 && warmth<=5 && saturation>=-5 && saturation<=5 && halation>=0 && halation<=3);
             seen_w|=1<<(warmth+5);seen_s|=1<<(saturation+5);seen_h|=1<<halation;

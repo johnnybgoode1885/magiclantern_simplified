@@ -245,11 +245,14 @@ static int pick(struct lut *lut,const char **name) {
         *lut=custom;*name="Custom LUT";key+=loaded;
     }
     if(own_key!=key) {own=measure(*lut);own_key=key;}
-    if(preset!=key) {
+    /* Saved slider IDs predate the expanded shelf. Keep the original nine
+     * and every other engine in their old slots. Runtime keys stay dense. */
+    int saved=key<9?key:key<STOCKS?1000+key:key-STOCKS+9;
+    if(preset!=saved) {
         warmth=own.warmth;saturation=own.saturation;contrast=own.contrast;halation=stock_halation(i);
-        preset=key;
+        preset=saved;
     }
-    follow_haze(*name,key);
+    follow_haze(*name,saved);
     return key;
 }
 /* The look picked in the menu. Returns its id, or -1 with the reason in name. */

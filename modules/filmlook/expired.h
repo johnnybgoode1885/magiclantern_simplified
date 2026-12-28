@@ -30,7 +30,7 @@ static const struct { const char *part; uint8_t kind,rate; } stock_aging[]={
     {"Centuria",KONICA_FILM,100},{"VX 400",KONICA_FILM,75},{"Infrared",GRAY_FILM,150},{"Minolta",KONICA_FILM,100},
     {"Portra 160",KODAK_FILM,40},{"Portra 400",KODAK_FILM,60},{"Portra 800",KODAK_FILM,90},
     {"Gold",KODAK_FILM,80},{"Ultra Max",KODAK_FILM,100},{"Color Plus",KODAK_FILM,80},{"Ektar",EKTAR_FILM,100},
-    {"500T",KODAK_FILM,110},{"200T",KODAK_FILM,80},{"50D",KODAK_FILM,50},{"800T",KODAK_FILM,130},
+    {"500T",KODAK_FILM,110},{"200T",KODAK_FILM,80},{"250D",KODAK_FILM,90},{"50D",KODAK_FILM,50},{"800T",KODAK_FILM,130},
     {"Reala",FUJI_FILM,60},{"Superia",FUJI_FILM,100},{"C200",FUJI_FILM,80},{"Natura 1600",FUJI_FILM,180},{"400H",FUJI_FILM,80},
     {"Nostalgic Neg",FUJI_FILM,90},{"Classic Neg",FUJI_FILM,100},{"Pro Neg",FUJI_FILM,60},
     {"Velvia",SLIDE_FILM,70},{"Provia",SLIDE_FILM,80},{"Astia",SLIDE_FILM,80},{"Fortia",SLIDE_FILM,70},

@@ -67,7 +67,7 @@ static void burn_lights_out(int hold);
 
 /* Each engine has its own stocks and remembers the last one. The lists have
  * equal length, padded with "", so a half-updated menu entry stays valid. */
-enum { ENGINES=4, LONGEST=SONY };
+enum { ENGINES=4, LONGEST=STOCKS>SONY?STOCKS:SONY };
 static const char *names[ENGINES][LONGEST];
 static struct { int *pick,count; } engines[ENGINES]={
     {&stock,STOCKS},{&recipe,SONY},{&lut_pick,LUTS+4},{&process,PROCESSES}

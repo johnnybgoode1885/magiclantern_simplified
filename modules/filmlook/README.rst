@@ -69,6 +69,11 @@ engine has its own stocks and remembers the last one. SET + dial steps
 through the stocks of the current engine. A LUT from
 the card loads when picked.
 
+M-Film has 79 stocks. The first nine keep their positions. The added
+stocks include Vision3 50D, 200T, 250D and 500T, Portra 800 with separate
+Push 1 and Push 2 looks, slide films, cross processing and black and white.
+Push changes the color and grain. Set the shooting ISO yourself.
+
 Picking a stock also sets Warmth, Saturation, Contrast and Halation. The
 first three show what the stock does by itself, so nothing is added on top of it.
 Move them to change the picture from there, until the next stock.
@@ -88,7 +93,7 @@ White balance
 -------------
 
 White balance > Film sets the Kelvin an M-Film stock is made for: 3200 K
-for CineStill 800T, 5500 K for the others. You can change it by hand.
+for CineStill 800T and Vision3 200T and 500T, 5500 K for the others. You can change it by hand.
 The next stock sets it again. Other engines, Camera and OFF bring back
 your own setting. This is a Canon setting. After power off with a film
 on, it is brought back about three seconds after the next start.
