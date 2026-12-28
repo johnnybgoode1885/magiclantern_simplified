@@ -105,6 +105,7 @@ class TestConsole(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.folder = tmp.name
+        QSettings("MagicLantern", "5D4 Console").setValue("folder", tmp.name)     # not the home folder
 
     def test_exposure(self):
         self.assertEqual((ISO["100"], SHUTTER["1/50"], APERTURE["ƒ/2.8"]), (72,101,32))
