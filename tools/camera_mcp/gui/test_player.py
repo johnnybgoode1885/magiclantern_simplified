@@ -4,8 +4,10 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -19,7 +21,7 @@ import pc_sound
 from .full_raw import FullRaw
 from .main_window import MainWindow
 from .player import Player
-from .rawusb_session import RawUsbSession
+from .rawusb_session import RawUsbSession, SharedPTP
 from .settings import Controller
 from .test_pc_sound_panel import MIC, MONITOR, Stream
 from .usb_movies import MovieLink
@@ -342,6 +344,43 @@ class Playback(unittest.TestCase):
             self.assertFalse(w.fast_session)
             w.pause()
             w.session = None
+
+    def test_refused_pictures(self):
+        w = self.window("usb")
+        w.session = Controller("fake", "control", None, None)
+        w.session.tx = None
+        calls = []
+        refuse = lambda n: n % 3
+        def frame(session):
+            calls.append(session)
+            if session is not w.session and refuse(len(calls)):
+                raise RuntimeError("preview refused")
+            return QImage(32, 16, QImage.Format_RGB888), None
+        with patch("gui.main_window.SharedPTP"), patch.object(RawUsbSession, "set_mode"), patch.object(w, "frame", frame):
+            w.toggle_preview()
+            self.wait(lambda: len(calls) > 20)
+            self.assertTrue(w.fast_session)
+            self.assertNotIn("unavailable", w.history.toPlainText())
+            refuse = lambda n: True
+            self.wait(lambda: not w.fast_session)
+            self.assertTrue(w.live)
+            self.assertIn("Using normal preview", w.history.toPlainText())
+            w.pause()
+            self.wait(lambda: not w.preview_job)
+            w.session = None
+
+    def test_control_waits_for_the_wire(self):
+        tx = SimpleNamespace(wire=threading.Lock(), broken=False, tid=0, ep_in=None, ep_out=None)
+        s = RawUsbSession()
+        s.ptp = SharedPTP(tx)
+        with patch("gui.rawusb_session.bridge.exchange", return_value=(0x2001, b"")) as sent:
+            with tx.wire:
+                job = threading.Thread(target=s._request, args=(1,))
+                job.start()
+                time.sleep(.1)
+                self.assertFalse(tx.broken or sent.called)
+            job.join(2)
+            self.assertTrue(sent.called)
 
     def test_fast_rate(self):
         w = self.window("usb")

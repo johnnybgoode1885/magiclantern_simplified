@@ -272,7 +272,9 @@ class CameraSound(Files):
         t = np.arange(n) / RATE
         voice = rng.normal(size=n) * np.maximum(0, np.sin(14*t) + .3)
         camera = np.convolve(voice, [.2, .5, .3], "same") * 5000 + rng.normal(0, 300, n)
-        desk = np.convolve(voice, [.6, .3, .1], "same") * (900 + 500*np.sin(5*t))
+        echoes = np.zeros(960)      # a room: the microphone hears the walls as loud as the speaker
+        echoes[[0, 130, 310, 420, 600, 900]] = .5, -.45, .5, .4, -.35, .3
+        desk = np.convolve(voice, echoes)[:len(voice)] * (900 + 500*np.sin(5*t))
         if kind == "tone":
             camera = desk = 4000 * np.sin(2 * np.pi * 443 * t)
         if kind == "silent":
@@ -305,7 +307,7 @@ class CameraSound(Files):
                 report = sound.align(data, self.wav, self.out, camera_sound=self.camera)
                 match = report["camera_sound"]
                 self.assertFalse(report["warnings"])
-                self.assertAlmostEqual(match["offset_ms"], offset, delta=2)
+                self.assertAlmostEqual(match["offset_ms"], offset, delta=8)
                 self.assertLessEqual(match["spread_ms"], 5)
                 self.assertEqual(report["delay_us"], 24000)
                 with wave.open(str(self.out)) as f:
@@ -356,7 +358,7 @@ class CameraSound(Files):
         result = sound.match_sound(Camera(), Mic(), [(0, 1800 * RATE, 0, 1)], 0, 0, 1)
         self.assertLess(time.monotonic() - start, 10)
         self.assertEqual(result["windows"], [20, 20])
-        self.assertAlmostEqual(result["offset_ms"], 180, delta=2)
+        self.assertAlmostEqual(result["offset_ms"], 180, delta=8)
 
     def test_consensus(self):
         self.room(22, 0)

@@ -214,8 +214,8 @@ class Panel(unittest.TestCase):
         self.assertEqual(set(self.folder.glob("SIM_*")), {wav, take.path})
         self.assertIn("muted in the system", w.history.toPlainText())
         self.assertIn("Sound: " + wav.name, w.history.toPlainText())
-        self.assertIn("up to two frames", w.history.toPlainText())
-        self.assertIn('"delay_us": 80000', w.history.toPlainText())
+        self.assertNotIn("up to two frames", w.history.toPlainText())
+        self.assertIn('"delay_us": 166000', w.history.toPlainText())
         self.assertFalse(self.streams[0].closed)
 
     def test_camera_match(self):
@@ -268,8 +268,8 @@ class Panel(unittest.TestCase):
         audio = take.path.with_suffix(".audf").read_bytes()
         self.assertEqual(audio[:4], b"AUDF")
         self.assertEqual(len(audio), 25 * (3840 + 24))
-        self.assertEqual(json.loads(times.read_text())["summary"], dict(frames=25, mode="2232x1261 mirror"))
-        with patch.dict(pc_sound.DELAYS, {"2232x1261 mirror": 35000}):
+        self.assertEqual(json.loads(times.read_text())["summary"], dict(frames=25, mode="2232x1261 usb"))
+        with patch.dict(pc_sound.DELAYS, {"2232x1261 usb": 35000}):
             for delay, expected in [(None, 35000), (0, 0)]:
                 out = self.folder / f"{expected}.wav"
                 self.assertEqual(pc_sound.align(times, wav, out, delay)["delay_us"], expected)

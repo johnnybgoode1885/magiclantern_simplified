@@ -765,6 +765,7 @@ class MainWindow(QMainWindow, Panels):
         def begin(result):
             if self.fast_session or isinstance(self.session, RawUsbSession):
                 self.fast_timer.start(4)
+                self.fast_seen = time.monotonic()
             if result:
                 self.telemetry(result)
             self.fast.setEnabled(False)
@@ -1158,12 +1159,15 @@ class MainWindow(QMainWindow, Panels):
                     if note and note[0]:
                         self.log(note[0], True)
                     if img is not None:
+                        self.fast_seen = now
                         self.monitor.image, self.monitor.scope = img, scope
                         self.monitor.update()
                         self.source.setText("CAMERA SCREEN" if self.mirror else "LIVE")
                         self.resolution.setText(f"{img.width()} × {img.height()}")
                 except Exception as e:
-                    if self.fast_session:
+                    if self.fast_session and not getattr(self.session.tx, "broken", False) and now < self.fast_seen + 2:
+                        self.next_frame = now + .05     # the camera refuses single pictures when its memory is short
+                    elif self.fast_session:
                         self.fast_session = None
                         self.fast_timer.stop()
                         self.log(f"Fast USB unavailable. Using normal preview. {e}")

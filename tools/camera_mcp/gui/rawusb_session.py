@@ -1,4 +1,5 @@
 """Share one PTP session across control, webcam, RAW and lossless mirror."""
+from contextlib import nullcontext
 import importlib
 import struct
 import sys
@@ -38,12 +39,13 @@ class RawUsbSession:
         # Small control pages can carry uploads. Share the streaming TID and
         # leave the session marked broken after any incomplete exchange.
         p = self.ptp
-        if not p or p.broken:
-            raise RuntimeError("Reconnect rawusb")
-        p.tid += 1
-        p.broken = True
-        result = bridge.exchange(p.inp, p.out, opcode, p.tid, *params, **kwargs)
-        p.broken = False
+        with p.tx.wire if isinstance(p, SharedPTP) else nullcontext():
+            if not p or p.broken:
+                raise RuntimeError("Reconnect rawusb")
+            p.tid += 1
+            p.broken = True
+            result = bridge.exchange(p.inp, p.out, opcode, p.tid, *params, **kwargs)
+            p.broken = False
         return result
 
     def refresh_state(self):

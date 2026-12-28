@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 
 # microseconds from the camera's frame stamp to its arrival, measured with a clap, per size
-DELAYS = {}
+DELAYS = {"2232x1261 usb": 166_000}     # measured against the camera's own sound, two takes within 1 ms
 DEFAULT_DELAY = 80_000
 RATE = 48000
 BLOCK = RATE // 50
@@ -550,7 +550,8 @@ def render(src, dst, lines, start, slope, total):
 
 
 SEARCH = round(1.5 * RATE)     # the camera may hold frames back for long
-
+ECHOES = np.hanning(round(.008 * RATE))
+APART = round(.04 * RATE)
 
 def peak(camera, mic):
     n = 1 << (len(camera) + SEARCH - 1).bit_length()
@@ -579,11 +580,11 @@ def peak(camera, mic):
         bins = np.zeros(n // 2 + 1, complex)
         bins[band] = cross / np.maximum(mag, .01 * mag.mean())
         corr = np.fft.irfft(bins)
-        scores = np.abs(np.r_[corr[-SEARCH:], corr[:SEARCH+1]])
+        # A room answers with many echoes within some 20 ms, so add up the energy around each delay.
+        scores = np.convolve(np.r_[corr[-SEARCH:], corr[:SEARCH+1]]**2, ECHOES, "same")
         i = int(scores.argmax())
-        other = scores.copy()
-        other[max(0, i-96):i+97] = 0
-        if 0 < i < 2 * SEARCH and scores[i] > 10 * np.sqrt(np.mean(scores**2)) and scores[i] > 1.8 * other.max():
+        far = np.r_[scores[:max(0, i-APART)], scores[i+APART:]]
+        if 0 < i < 2 * SEARCH and scores[i] > 2.5 * far.max():
             peaks.append(i - SEARCH)
     if peaks and max(peaks) - min(peaks) <= .005 * RATE:
         return float(np.mean(peaks)) * 1000 / RATE

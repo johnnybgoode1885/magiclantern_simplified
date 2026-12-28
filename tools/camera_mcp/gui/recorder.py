@@ -219,7 +219,7 @@ class Take:
 
     def finish_sound(self, report, result, times, wav, audio):
         self.phase = "Matching sound to video"
-        summary = dict(frames=report["frames"], mode=f'{report["width"]}x{report["height"]} mirror')
+        summary = dict(frames=report["frames"], mode=f'{report["width"]}x{report["height"]} {"usb" if self.usb_only else "mirror"}')
         with times.open("x") as file:
             json.dump(dict(summary=summary, rows=self.times), file)
         if result.get("error"):
