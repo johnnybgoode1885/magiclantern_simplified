@@ -33,6 +33,7 @@ static CONFIG_INT("film.expired_years",expired,0);
 static CONFIG_INT("film.haze",haze,0);
 static CONFIG_INT("film.haze_for2",haze_for,-1);
 static CONFIG_INT("film.grain",grain,0);
+static CONFIG_INT("film.halo_jpeg",halo_jpeg,0);
 static CONFIG_INT("film.grain_jpeg",grain_jpeg,0);
 static CONFIG_INT("film.motion",motion_kind,0);
 static CONFIG_INT("film.motion_wear",motion_wear,3);
@@ -146,8 +147,11 @@ static struct menu_entry items[]={{
          .help="Milky veil over the picture. Grows with Expired.",
          .help2="Change it by hand any time. Not shown with LCD only."},
         {.name="Halation",.priv=&halation,.max=3,.choices=CHOICES("OFF","Low","Medium","High"),
-         .help="Set by the stock. Highlight glow on the LCD only.",
-         .help2="Idle FHD 25p, Global Draw off. Not in photos or movies."},
+         .help="Highlight glow. Pick a stock to reset its strength.",
+         .help2="LCD preview in idle FHD 25p with Global Draw off."},
+        {.name="Halation in JPEGs",.priv=&halo_jpeg,.max=1,.choices=CHOICES("OFF","ON"),
+         .help="Bake highlight glow into JPEG photos before grain.",
+         .help2="Photos and video only. Skips split buffers. Slower saving."},
         {.name="Grain",.priv=&grain,.max=GRAIN_MAX,.update=grain_update,.icon_type=IT_PERCENT_OFF,
          .help="Set by the stock and its age. Preview on the LCD only.",
          .help2="Idle FHD 25p, Global Draw off. For photos: next item, or grain.py."},
@@ -239,8 +243,10 @@ static void worker(void *unused){
         if((lcd_only && !(files && files->base)) || applied>=0 || restore_state!=IDLE) poll();
         else files_poll(enabled && !lcd_only);
         halo_update();
-        if(!photo_update(enabled && grain_jpeg && !lcd_only && !bypass?grain:0,monochrome||own.gray)) {
-            grain_jpeg=0;NotifyBox(2000,"Grain in JPEGs: not available");
+        int photos=enabled && !lcd_only && !bypass;
+        if(!photo_effects(photos && grain_jpeg?grain:0,monochrome||own.gray,
+                          photos && halo_jpeg?halation:0)) {
+            grain_jpeg=halo_jpeg=0;NotifyBox(2000,"JPEG effects unavailable");
         }
         /* Let the camera settle first. Then undo a film WB left from before. */
         if((unsigned)get_ms_clock()-started>=WB_START_MS) {
@@ -266,7 +272,7 @@ static void worker(void *unused){
         if(halo->visible) msleep(10);
     }
     if(halo) {free(halo);halo=NULL;}
-    for(int n=0;(photo_at[0] || photo_at[1] || photo_work) && n<200;n++) {photo_remove();if(photo_work) msleep(10);}
+    while(photo_at[0] || photo_at[1] || photo_work) {photo_remove();if(photo_work) msleep(10);}
     running=0;
 }
 /* Both Darkroom and Live View use the same immutable grids after startup.
@@ -344,6 +350,7 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(haze)
     MODULE_CONFIG(haze_for)
     MODULE_CONFIG(grain)
+    MODULE_CONFIG(halo_jpeg)
     MODULE_CONFIG(grain_jpeg)
     MODULE_CONFIG(motion_kind)
     MODULE_CONFIG(motion_wear)

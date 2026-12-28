@@ -138,11 +138,18 @@ computer: python3 grain.py "Kodak Ektar 100" IMG_0001.JPG. It writes a copy.
 Halation
 --------
 
-Set by the stock: the M-Film level, or OFF where none is known. It is an
-LCD preview for idle 1x FHD 25p Movie Live View on the internal LCD, never
-part of photos or movies. Turn Global Draw off. Black and white film
-glows white. It may lag, flicker or appear offset. Restart if any glow
-remains.
+Choose Low, Medium or High for glow around highlights. Picking a stock
+resets the strength. Black and white looks use white glow.
+
+For saved photos, choose Photos and video and turn Halation in JPEGs ON
+(default OFF). It works independently of Grain in JPEGs. The camera spreads
+light from bright areas into their surroundings before adding grain and
+compressing the JPEG. Saving takes longer. RAW+JPEG may also show the
+effect in the CR2 preview. RAW samples and movies are unchanged.
+Split buffers skip glow to avoid seams. Camera validation is pending.
+
+The LCD preview is separate and approximate. Use idle 1x FHD 25p Movie
+Live View on the internal LCD with Global Draw off. Restart if glow remains.
 
 Compatibility
 -------------
