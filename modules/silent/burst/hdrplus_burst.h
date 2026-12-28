@@ -61,7 +61,7 @@ struct hb_burst
     hb_borrow_rows borrow;
     hb_write_rows write;
     struct hb_frame frame[HB_MAX_FRAMES];
-    uint32_t cells, cells_merged;   /* weight sum / 256, for the report */
+    uint64_t cells, cells_merged;   /* weight sum / 256, for the report */
 };
 
 /* A test build may time the parts of the merge. */
