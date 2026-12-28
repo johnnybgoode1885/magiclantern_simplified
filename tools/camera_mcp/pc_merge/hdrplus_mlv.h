@@ -78,10 +78,12 @@ static int hm_blocks(struct hm_series *m, unsigned part, const char *name, unsig
         else if (!memcmp(b, "LENS", 4)) p->aperture_num = cr2_u16(b + 20);
         else if (!memcmp(b, "WBAL", 4) && hm_u32(b + 24) && hm_u32(b + 28) && hm_u32(b + 32))
         {
-            const double g = 1024.0 / hm_u32(b + 28);
-            p->balance[0] = hm_u32(b + 24) * g;
+            /* Magic Lantern stores what grey reads in each colour, so a
+             * smaller number needs more gain. */
+            const double g = 1024.0 * hm_u32(b + 28);
+            p->balance[0] = g / hm_u32(b + 24);
             p->balance[1] = 1024;
-            p->balance[2] = hm_u32(b + 32) * g;
+            p->balance[2] = g / hm_u32(b + 32);
         }
         else if (!memcmp(b, "RTCI", 4) && cr2_u16(b + 22) >= 1)
             snprintf(p->date, sizeof(p->date), "%04u:%02u:%02u %02u:%02u:%02u", (cr2_u16(b + 26) + 1900u) % 10000,
