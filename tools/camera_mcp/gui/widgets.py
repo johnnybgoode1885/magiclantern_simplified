@@ -18,6 +18,7 @@ QPushButton, QToolButton, QComboBox, QSpinBox, QLineEdit {background:#232b36;bor
 QComboBox {padding-right:18px}
 QComboBox::drop-down {border:0;width:20px}
 QComboBox QAbstractItemView {background:#202932;selection-background-color:#336963;outline:0}
+QToolButton::menu-button {border:0;width:18px}
 QPushButton:hover,QToolButton:hover,QComboBox:hover {background:#324051}
 QPushButton:pressed,QPushButton:checked {background:#23504b;color:#9cf4e2}
 QPushButton#primary {background:#78e3cc;color:#0d2324;font-weight:700;border:0;padding:8px 18px}

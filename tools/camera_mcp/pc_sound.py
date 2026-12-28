@@ -407,7 +407,29 @@ def picture(sidecar, delay):
     low = np.full(12, np.inf)
     np.minimum.at(low, bins, offsets[-count:] - base)
     fit = low[np.isfinite(low)].max() * 1000
-    return frames, seconds, base + slope * start - delay / 1e6, slope, float(fit)
+    clock = camera_clock(sidecar.get("clock"), x, stamps, slope)
+    if clock:
+        # A frame is stamped as its readout begins. The middle of its exposure is
+        # then half a readout later, less half the exposure time. That belongs
+        # in the middle of the time the frame is shown.
+        one = period / block * 1e6
+        info = sidecar["summary"]
+        delay = (one + info.get("shutter_us", one / 2) - info.get("readout_us", one)) / 2
+        clock["arrival_ms"] = (base - clock["base"]) * 1000
+        base = clock["base"]
+    return frames, seconds, base + slope * start - delay / 1e6, slope, float(fit), clock, delay
+
+
+def camera_clock(readings, x, stamps, slope):
+    """Status answers carry the clock of the frame stamps, in ms: [asked ns, camera ms, answered ns].
+    Each one puts the PC time of that moment between question and answer."""
+    if not readings:
+        return None
+    asked, ms, answered = np.array(readings, np.int64).T
+    after = (ms * 1000 + 500 - stamps[-1] + 2**31) % 2**32 - 2**31
+    at = slope * (x[-1] + after / 1e6)
+    low, high = (asked / 1e9 - at).max() - .0005, (answered / 1e9 - at).min() + .0005
+    return dict(base=(low + high) / 2, error_ms=abs(high - low) * 500, readings=len(readings))
 
 
 def support_line(x, y, seconds, ppm):
@@ -527,12 +549,15 @@ def align(sidecar, sound, out, delay_us=None):
     if not isinstance(sidecar, dict):
         sidecar = json.loads(Path(sidecar).read_text())
     warnings = []
-    if delay_us is None:
+    if delay_us is not None:
+        sidecar = dict(sidecar, clock=None)     # an offset given by hand wins
+    else:
         delay_us = DELAYS.get(sidecar.get("summary", {}).get("mode"))
         if delay_us is None:
             delay_us = DEFAULT_DELAY
+        if delay_us == DEFAULT_DELAY and not sidecar.get("clock"):
             warnings.append("The sound offset has not been measured for this size. It can be off by up to two frames.")
-    frames, seconds, start, slope, fit = picture(sidecar, delay_us)
+    frames, seconds, start, slope, fit, clock, delay_us = picture(sidecar, delay_us)
     total = round(seconds * RATE)
     sound, out = Path(sound), Path(out)
     if out.exists():
@@ -555,7 +580,7 @@ def align(sidecar, sound, out, delay_us=None):
         warnings.append("The microphone was silent.")
     if head + tail > RATE // 50 or gaps:
         warnings.append("Parts of the picture have no sound.")
-    if fit > 20:
+    if fit > 20 and not clock or clock and (clock["error_ms"] > 20 or not 0 < clock["arrival_ms"] < 1000):
         warnings.append("The picture timing is uncertain by more than 20 ms.")
     if info.get("error"):
         warnings.append("The recorder reported an error: " + info["error"])
@@ -564,7 +589,8 @@ def align(sidecar, sound, out, delay_us=None):
                 sound_latency_ms=latency, sound_ppm=(1 / speed - 1) * 1e6, fit_ms=fit,
                 missing_start_ms=head / 48,
                 missing_end_ms=tail / 48, gaps=gaps, silent=info.get("silent", False),
-                clipped=clipped, delay_us=delay_us, warnings=warnings)
+                clipped=clipped, delay_us=delay_us, warnings=warnings,
+                clock=clock and {k: v for k, v in clock.items() if k != "base"})
 
 
 class Parser(argparse.ArgumentParser):

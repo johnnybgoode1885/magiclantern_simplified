@@ -126,6 +126,31 @@ class Alignment(Files):
                 self.check_clicks(clicks, 1, seconds, tolerance)
                 self.out.unlink()
 
+    def test_camera_clock(self):
+        """The arrival of the frames is unknown here, the camera's status answers tell its clock."""
+        for seconds, block, answers in [(60, 1, [-8, -3.3, -1.7, -.9, 60.8, 61.5]), (600, 1, [-2.2, -1.1]), (20, 5, [-1.5, 21])]:
+            with self.subTest(seconds=seconds):
+                clicks = self.movie(seconds, block=block)
+                self.audio(seconds + 1, clicks)
+                data = json.loads(self.pic.read_text())
+                rng = np.random.default_rng(5)
+                data["clock"] = []
+                for t in answers:
+                    before, after = rng.uniform(.001, .012, 2)
+                    ms = int((t - seconds / 2) * CAMERA * 1e6 % 2**32) // 1000
+                    data["clock"].append([round((ZERO + t - before) * 1e9), ms, round((ZERO + t + after) * 1e9)])
+                data["summary"].update(shutter_us=10000, readout_us=50000)      # together: shown when it is stamped
+                self.pic.write_text(json.dumps(data))
+                report = sound.align(self.pic, self.wav, self.out)
+                self.assertEqual(report["warnings"], [])
+                self.assertAlmostEqual(report["clock"]["arrival_ms"], 45, delta=9)
+                self.check_clicks(clicks, 1, seconds, 9)
+                self.out.unlink()
+                data["clock"] = [[a + 2 * 10**9, ms, b + 2 * 10**9] for a, ms, b in data["clock"]]
+                report = sound.align(data, self.wav, self.out)
+                self.assertIn("uncertain", report["warnings"][-1])
+                self.out.unlink()
+
     def test_missing_threshold(self):
         rows = [[i, round((ZERO + .045 + i / 25) * 1e9), i * 40000] for i in range(50)]
         self.pic.write_text(json.dumps(dict(rows=rows, summary=dict(frames=50))))
