@@ -121,6 +121,10 @@ def draw_sound(p, box, sound):
     p.drawText(area.adjusted(8, 5, -8, 0), Qt.AlignTop | Qt.AlignLeft,
                text + ("   ·   CLIPPED" if clipped else f"   ·   {behind:.0f} s behind"))
     bar = QRectF(area.left() + 8, area.bottom() - 13, area.width() - 16, 6)
+    draw_level(p, bar, rms, peak)
+
+
+def draw_level(p, bar, rms, peak):
     p.setPen(Qt.NoPen)
     p.setBrush(QColor("#2a3441"))
     p.drawRect(bar)

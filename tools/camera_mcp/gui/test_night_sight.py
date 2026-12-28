@@ -75,6 +75,9 @@ def series(number, *photos):
 
 class TestNightSight(unittest.TestCase):
     def setUp(self):
+        for mock in (patch("pc_sound.sources", return_value=[]), patch("pc_sound.Recorder")):
+            mock.start()
+            self.addCleanup(mock.stop)
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
         self.top = Path(t.name)

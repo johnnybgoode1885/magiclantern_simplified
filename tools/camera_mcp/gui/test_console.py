@@ -99,6 +99,9 @@ class TestConsole(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        for mock in (patch("pc_sound.sources", return_value=[]), patch("pc_sound.Recorder")):
+            mock.start()
+            self.addCleanup(mock.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.folder = tmp.name

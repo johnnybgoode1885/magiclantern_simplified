@@ -1,12 +1,14 @@
 """Desktop recording paths. Never open a second USB owner."""
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+import json
 import struct
 from pathlib import Path
 import shutil
 import threading
 import time
 import numpy as np
+import pc_sound
 
 from .preview import raw_monitor, lossless_monitor
 from .scopes import SoundMeter
@@ -37,7 +39,7 @@ class TestSource:
 
 
 class Take:
-    def __init__(self, directory, lossless=False, simulate=False, usb_only=False):
+    def __init__(self, directory, lossless=False, simulate=False, usb_only=False, sound=None):
         if not directory.strip():
             raise ValueError("Choose a destination folder")
         self.directory = Path(directory).expanduser().resolve()
@@ -57,6 +59,8 @@ class Take:
         self.monitor_error = "" if self.decoder.is_file() else "Build preview with make preview"
         self.decoded = deque(maxlen=1)
         self.scope = None
+        self.source = sound if lossless else None
+        self.times = []
         self.sound = SoundMeter()
         self.sound_blocks = deque()     # filled here, read by the window
         self.next_decode = 0
@@ -147,15 +151,60 @@ class Take:
                 raise ValueError("Unsupported lossless raster")
             self.geometry = w, h, black, white
             self.phase = "REC   /   USB ONLY" if self.usb_only else "Receiving MLV"
-        elif (data[:4] == b"VIDF" and not self.monitor_error and time.monotonic() >= self.next_decode
-              and (not self.decode_job or self.decode_job.done())):
-            self.next_decode = time.monotonic() + 0.08
-            self.decode_job = self.pool.submit(self.decode, data)
+        elif data[:4] == b"VIDF":
+            if self.source:
+                arrival = time.monotonic_ns()
+                stamp, number = struct.unpack_from("<I4xI", data, 8)
+                self.times.append([number, arrival, stamp])
+            if (not self.monitor_error and time.monotonic() >= self.next_decode
+                    and (not self.decode_job or self.decode_job.done())):
+                self.next_decode = time.monotonic() + 0.08
+                self.decode_job = self.pool.submit(self.decode, data)
         elif data[:4] == b"AUDF":
             self.sound_blocks.append(bytes(data[24 + struct.unpack_from("<I", data, 20)[0]:]))
         self.progress(frames, size)
 
     def mirror_take(self, transport):
+        if not self.source:
+            return self.capture(transport)
+        wav = self.path.with_suffix(".sound.wav")
+        times = self.path.with_suffix(".times.json")
+        info = wav.with_suffix(".json")
+        try:
+            for path in (times, info):
+                if path.exists() or path.is_symlink():
+                    raise FileExistsError(path)
+            mic = pc_sound.Recorder(self.source, wav)
+            mic.start()
+        except Exception as error:
+            report = self.capture(transport)
+            report["sound_error"] = f"Could not start the microphone: {error}"
+            return report
+
+        report = {}
+        try:
+            report = self.capture(transport)
+        finally:
+            try:
+                result = mic.stop()
+                if report:
+                    self.finish_sound(report, result, times, wav)
+            except Exception as error:
+                report["sound_error"] = f"{error}. Kept the available sound and timing files beside the video."
+        return report
+
+    def finish_sound(self, report, result, times, wav):
+        self.phase = "Matching sound to video"
+        summary = dict(frames=report["frames"], mode=f'{report["width"]}x{report["height"]} mirror')
+        with times.open("x") as file:
+            json.dump(dict(summary=summary, rows=self.times), file)
+        if result.get("error"):
+            raise RuntimeError(result["error"])
+        report["sound"] = pc_sound.align(times, wav, self.path.with_suffix(".wav"))
+        for path in (wav, wav.with_suffix(".json"), times):
+            path.unlink()
+
+    def capture(self, transport):
         # Poll the mirror while MCP waits for the body. The shared wire lock
         # permits only one outstanding PTP command, including its response.
         start = finish = None

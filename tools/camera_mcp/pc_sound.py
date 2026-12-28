@@ -18,6 +18,9 @@ from pathlib import Path
 
 import numpy as np
 
+# microseconds from the camera's frame stamp to its arrival, measured with a clap, per size
+DELAYS = {}
+DEFAULT_DELAY = 80_000
 RATE = 48000
 BLOCK = RATE // 50
 HEADER = struct.Struct("<qQ")
@@ -443,9 +446,15 @@ def render(src, dst, lines, start, slope, total):
     return head, total - cursor, gaps, clipped      # a microphone often pops when it opens, before the picture
 
 
-def align(sidecar, sound, out, delay_us=0):
+def align(sidecar, sound, out, delay_us=None):
     if not isinstance(sidecar, dict):
         sidecar = json.loads(Path(sidecar).read_text())
+    warnings = []
+    if delay_us is None:
+        delay_us = DELAYS.get(sidecar.get("summary", {}).get("mode"))
+        if delay_us is None:
+            delay_us = DEFAULT_DELAY
+            warnings.append("The sound offset has not been measured for this size. It can be off by up to two frames.")
     frames, seconds, start, slope, fit = picture(sidecar, delay_us)
     total = round(seconds * RATE)
     sound, out = Path(sound), Path(out)
@@ -465,7 +474,6 @@ def align(sidecar, sound, out, delay_us=0):
                 os.link(tmp.name, out)  # atomic, even if another writer finished first
             finally:
                 os.unlink(tmp.name)
-    warnings = []
     if info.get("silent"):
         warnings.append("The microphone was silent.")
     if head + tail > RATE // 50 or gaps:
@@ -499,7 +507,7 @@ def main():
     cut.add_argument("sidecar")
     cut.add_argument("sound")
     cut.add_argument("out")
-    cut.add_argument("--delay-us", type=int, default=0)
+    cut.add_argument("--delay-us", type=int)
     args = parser.parse_args()
     if args.command == "list":
         print(json.dumps(sources(), indent=2, ensure_ascii=False))

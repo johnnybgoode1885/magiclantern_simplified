@@ -15,6 +15,8 @@ from .camera_menu import CameraMenu, HEIGHT, WIDTH
 from .canon_remote import CanonRemote, copy_from_card
 from .formats import apply as apply_format
 from .ml_menu import read_menus
+from .full_raw import FullRaw
+from .mic_panel import MicPanel
 from .night_panel import NightPanel
 from .panels import Panels
 from .preview import mcp_image, uyvy_to_qimage
@@ -55,6 +57,7 @@ class MainWindow(QMainWindow, Panels):
         self.job = self.preview_job = self.session = self.take = self.card_id = None
         self.started = self.next_frame = self.next_disk = 0
         self.link = self.movie = None   # Canon movies over USB, and the one started here
+        self.full_raw = None
         self.link_clip, self.link_mark = "", (0, 0)
         self.fast_session = self.health_job = self.remote = self.lens = self.cards = None
         self.next_health = self.next_cards = 0
@@ -139,6 +142,7 @@ class MainWindow(QMainWindow, Panels):
         self.info = label("No camera data", "muted", True)
         left.addWidget(self.info)
         self.routes = combo([])
+        self.routes.setToolTip("Choose the video format and where to save the recording.")
         self.routes.setFixedWidth(252)
         self.routes.setAccessibleName("Recording destination")
         self.clock = label("00:00:00", "time")
@@ -157,6 +161,8 @@ class MainWindow(QMainWindow, Panels):
         self.browse = button("Browse…", self.choose_folder, tip="Choose the PC folder for recordings and photos")
         self.reveal = button("Folder", self.reveal_folder, tip="Open this folder in the file manager")
         left.addLayout(row(self.folder, self.browse, self.reveal, self.free))
+        self.mic = MicPanel(self)
+        left.addLayout(self.mic.row)
         self.stats_label = label("No take yet", "muted", True)
         self.stats_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self.convert = button("RAW to MLV…", self.convert_raw, tip="Check a direct RAW recording and save it as an MLV file")
@@ -189,7 +195,7 @@ class MainWindow(QMainWindow, Panels):
         raw = self.backend.currentData() == "rawusb"
         route = self.routes.currentData()
         online = bool(self.session)
-        idle = not self.job and not self.card_id
+        idle = not self.job and not self.card_id and not self.full_raw
         writable = raw or self.mode() != "read-only"
         self.backend.setEnabled(not online and idle)
         self.profile.setEnabled(idle)
@@ -201,6 +207,7 @@ class MainWindow(QMainWindow, Panels):
         self.fast.setVisible(self.backend.currentData() == "usb" and writable)
         self.fast.setEnabled(idle and not self.live)
         usb = bool(self.link and self.link.active)
+        self.mic.combo.setEnabled(idle and not usb)
         self.preview.setEnabled(online and idle and not usb)
         self.photo.setVisible(not raw)
         self.menu_view.setVisible(not raw)
@@ -217,7 +224,10 @@ class MainWindow(QMainWindow, Panels):
         self.prepare.setVisible(route == "usb_only" and not raw and writable)
         self.prepare.setEnabled(online and idle)
         self.prepare.setText("Restore camera" if self.setup else "Set up camera")
-        if route == "usb_only":
+        if route == "full_raw":
+            msg = ("Every RAW size from the camera's RAW video menu  ·  start and stop with the camera's record button"
+                   "  ·  saved as MP4 with the microphone's sound. On the camera: RAW video on, RAW card USB.")
+        elif route == "usb_only":
             msg = "2232 × 1261  ·  14-bit lossless  ·  25p  ·  48 kHz mono  ·  PC only"
             msg += ("  ·  SIMULATED" if self.backend.currentData()=="fake" else
                     "  ·  Camera is set up." if self.setup else
@@ -242,8 +252,9 @@ class MainWindow(QMainWindow, Panels):
         if not writable:
             msg = "View only. Choose Control above to shoot and change settings."
         self.guide.setText(msg)
-        active = bool(self.take or self.card_id or usb)
-        self.rec.setEnabled((online and idle and writable) or
+        active = bool(self.take or self.card_id or usb or self.full_raw)
+        self.rec.setEnabled(((online or route == "full_raw") and idle and writable) or
+                            bool(self.full_raw and not self.full_raw.stopping) or
                             bool(self.take and not self.take.stop.is_set()) or bool((self.card_id or usb) and not self.job))
         if self.take and self.take.stop.is_set():
             title = "Finishing…"
@@ -504,14 +515,14 @@ class MainWindow(QMainWindow, Panels):
         finally:
             self.session.close()
 
-    def disconnected(self, result):
+    def disconnected(self, result, keep_key=False):
         self.setup = None
         self.session = self.remote = self.link = self.movie = self.lens = self.cards = self.programs = self.health_seen = self.cap = None
         if self.menus:
             self.menus.show([])
         self.health.clear()
         self.health.setToolTip("")
-        if getattr(self, "chose_key", False):
+        if not keep_key and getattr(self, "chose_key", False):
             os.environ.pop("CAMERA_MCP_GRANT_KEY_FILE", None)
             self.chose_key = False
         self.info.setText("No camera data")
@@ -892,7 +903,50 @@ class MainWindow(QMainWindow, Panels):
         elif app:
             self.log("MLV App failed to launch", True)
 
+    def start_full_raw(self):
+        try:
+            recorder = FullRaw(self.folder.text(), self.mic.recording())
+        except ValueError as error:
+            self.log(error, True)
+            return
+        if not self.mic.source:
+            self.log("No microphone chosen. The video will have no sound.")
+        self.reconnect = bool(self.session)
+
+        def begin(result):
+            if self.reconnect:
+                self.disconnected(result, keep_key=True)
+            try:
+                recorder.start()
+            except OSError as error:
+                self.log(f"Could not start the RAW recorder: {error}", True)
+                self.end_full_raw()
+                return
+            self.full_raw = recorder
+            self.log("Starting the RAW recorder…")
+            self.configure()
+
+        if self.reconnect:
+            self.submit("Disconnect", self.leave, begin)
+        else:
+            begin(None)
+
+    def end_full_raw(self):
+        self.full_raw = None
+        self.source.setText("STANDBY")
+        self.resolution.clear()
+        self.monitor.caption, self.monitor.detail = "Camera offline", "Connect a camera to begin"
+        self.monitor.update()
+        self.disk()
+        self.configure()
+        if self.reconnect:
+            self.connect_camera()
+
     def record(self):
+        if self.full_raw:
+            self.full_raw.stop()
+            self.configure()
+            return
         if self.take:
             if self.take.lossless and not self.take.usb_only and isinstance(self.session, RawUsbSession):
                 self.confirm("Interrupt the PC mirror? The card keeps recording. For a complete file stop on the camera.",
@@ -923,6 +977,9 @@ class MainWindow(QMainWindow, Panels):
         self.pause()
         kind = self.routes.currentData()
         self.clock.setText("00:00:00")
+        if kind == "full_raw":
+            self.start_full_raw()
+            return
         if kind == "canon_usb":
             if not self.link:
                 self.log("Connect with Control access first.", True)
@@ -940,7 +997,8 @@ class MainWindow(QMainWindow, Panels):
             self.submit("Start card take", lambda: self.session.invoke("video_start", backend=kind), began)
             return
         try:
-            t = Take(self.folder.text(), kind=="mirror", self.backend.currentData()=="fake", usb_only=kind=="usb_only")
+            t = Take(self.folder.text(), kind=="mirror", self.backend.currentData()=="fake", usb_only=kind=="usb_only",
+                     sound=self.mic.recording() if kind in ("usb_only", "mirror") else None)
         except ValueError as err:
             self.log(err, True)
             return
@@ -962,6 +1020,12 @@ class MainWindow(QMainWindow, Panels):
         self.history.appendPlainText(f"{t.path}\n" + json.dumps(report, indent=2))
         self.log(f"{t.path.name}   ·   {gaps} missing ordinals   ·   {missing} estimated skips   {warning}",
                  bool(missing or gaps or warning))
+        if "sound" in report:
+            self.log("Sound: " + t.path.with_suffix(".wav").name)
+            for message in report["sound"]["warnings"]:
+                self.log(message, True)
+        if "sound_error" in report:
+            self.log("Sound: " + report["sound_error"], True)
 
     def tick(self):
         now = time.monotonic()
@@ -992,6 +1056,9 @@ class MainWindow(QMainWindow, Panels):
         self.watch_health(now)
         self.watch_movies(now)
         self.night.tick(now)
+        self.mic.tick(now)
+        if self.full_raw and self.full_raw.tick(self):
+            self.end_full_raw()
         if self.take:
             t = self.take
             self.source.setText(t.phase)
@@ -1079,7 +1146,7 @@ class MainWindow(QMainWindow, Panels):
             if QMessageBox.question(self, "5D IV", "Leave card REC unmanaged and exit? Check the camera before unplugging.",
                                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
                 self.card_id = None
-        if self.job or self.card_id or self.link and self.link.active:
+        if self.full_raw or self.job or self.card_id or self.link and self.link.active:
             self.log("Stop recording and wait for the current operation to finish before closing.", True)
             event.ignore()
             return
@@ -1087,6 +1154,7 @@ class MainWindow(QMainWindow, Panels):
             event.ignore()
             return
         self.timer.stop()
+        self.mic.close()
         self.pause()
         if self.session:
             self.io.submit(self.leave)
