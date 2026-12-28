@@ -64,7 +64,7 @@ const char *mcp_menu_why(const mcp_menu_item *it, int same_name)
     const char *why;
     unsigned i;
     if (it->own) return "MCP's own settings change only on the camera";
-    if (it->modules) return "modules have their own tools";
+    if (it->modules && it->mark != 1) return "modules have their own tools";
     if (same_name > 1) return "another entry has the same names";
     if (it->mark == 2) return "its module does not allow it";
     if ((why = menu_denied(it))) return why;

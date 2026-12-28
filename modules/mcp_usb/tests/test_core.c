@@ -723,6 +723,7 @@ static void test_menu_list_and_rules(void)
         {"Expo", "Hidden", "hidden", 1},
         {"Debug", "Task list", "shows information", 1},
         {"Modules debug", "Disable all modules", "modules have their own tools", 1},
+        {"Modules debug", "Load modules after crash", "\"value\":1", 1},      /* marked by the core */
         {"MCP", "MCP USB writes", "only on the camera", 4},
         {"MCP", "MCP confirm each", "only on the camera", 0},   /* marked, and still refused */
         {"mcp", "MCP USB writes", "NOT_FOUND", 4},
