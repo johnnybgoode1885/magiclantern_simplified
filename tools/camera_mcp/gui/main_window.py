@@ -1069,7 +1069,8 @@ class MainWindow(QMainWindow, Panels):
         self.log(f"{t.path.name}   ·   {gaps} missing ordinals   ·   {missing} estimated skips   {warning}",
                  bool(missing or gaps or warning))
         if "sound" in report:
-            self.log("Sound: " + t.path.with_suffix(".wav").name)
+            matched = " · matched to the camera's own sound" if report["sound"].get("camera_sound") else ""
+            self.log("Sound: " + t.path.with_suffix(".wav").name + matched)
             for message in report["sound"]["warnings"]:
                 self.log(message, True)
         if "sound_error" in report:

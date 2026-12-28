@@ -260,6 +260,129 @@ class Alignment(Files):
         self.assertEqual(self.out.read_bytes(), b"original")
 
 
+class CameraSound(Files):
+    def room(self, seconds, offset, kind="", lost=()):
+        rng = np.random.default_rng(724)
+        slope = 1.000035
+        stamp = 2**32 - 600000
+        rows = [[i, round((ZERO + .080 + slope * i / 25) * 1e9),
+                 (stamp + i * 40000) % 2**32] for i in range(25 * seconds)]
+        sidecar = dict(rows=rows, summary=dict(frames=len(rows), exposure_us=-4000))
+        n = seconds * RATE
+        t = np.arange(n) / RATE
+        voice = rng.normal(size=n) * np.maximum(0, np.sin(14*t) + .3)
+        camera = np.convolve(voice, [.2, .5, .3], "same") * 5000 + rng.normal(0, 300, n)
+        desk = np.convolve(voice, [.6, .3, .1], "same") * (900 + 500*np.sin(5*t))
+        if kind == "tone":
+            camera = desk = 4000 * np.sin(2 * np.pi * 443 * t)
+        if kind == "silent":
+            camera.fill(0)
+        if kind == "noise":
+            desk.fill(0)
+        self.camera = self.top / "TAKE.audf"
+        with self.camera.open("wb") as f:
+            for i, chunk in enumerate(np.split(camera, seconds * 5)):
+                if i in lost:
+                    continue
+                us = stamp + 200000*i + int(rng.integers(-800, 801))
+                f.write(struct.pack("<4sIQII4x", b"AUDF", 28 + 2*len(chunk), us, i, 4))
+                f.write(chunk.astype("<i2").tobytes())
+        at = np.arange(n + RATE) / RATE - .5 - offset / 1000
+        mic = np.interp(at / slope, t, desk, left=0, right=0)
+        noise = rng.normal(0, 160, (len(mic), 2))
+        noise[:, 1] += mic
+        with wave.open(str(self.wav), "wb") as f:
+            f.setparams((2, 2, RATE, 0, "NONE", ""))
+            f.writeframes(noise.astype("<i2").tobytes())
+        anchors = [[i, round((ZERO - .5 + i / RATE) * 1e9), 0] for i in range(0, len(mic), RATE)]
+        self.info.write_text(json.dumps(dict(anchors=anchors)))
+        return sidecar
+
+    def test_offsets(self):
+        for seconds, offset in [(2, -250), (6, 0), (18, 180)]:
+            with self.subTest(offset=offset):
+                data = self.room(seconds, offset, lost=(4,))
+                report = sound.align(data, self.wav, self.out, camera_sound=self.camera)
+                match = report["camera_sound"]
+                self.assertFalse(report["warnings"])
+                self.assertAlmostEqual(match["offset_ms"], offset, delta=2)
+                self.assertLessEqual(match["spread_ms"], 5)
+                self.assertEqual(report["delay_us"], 24000)
+                with wave.open(str(self.out)) as f:
+                    self.assertEqual(f.getnframes(), seconds * RATE)
+                    output = np.frombuffer(f.readframes(RATE), "<i2")[1::2]
+                with wave.open(str(self.wav)) as f:
+                    f.setpos(round((.5 + offset / 1000 - .024) * RATE))
+                    expected = np.frombuffer(f.readframes(RATE), "<i2")[1::2]
+                self.assertLess(abs(sound.peak(expected, output[:, None])), 2)
+                self.out.unlink()
+
+    def test_fallback(self):
+        for kind in ("tone", "noise", "silent"):
+            with self.subTest(kind=kind):
+                data = self.room(3, 180, kind)
+                report = sound.align(data, self.wav, self.out, camera_sound=self.camera)
+                self.assertIsNone(report["camera_sound"])
+                self.assertIn("has not been measured", report["warnings"][0])
+                self.assertEqual(report["delay_us"], 80000)
+                self.out.unlink()
+
+    def test_half_hour(self):
+        # Repeat a short recording without building either long file.
+        pcm = np.random.default_rng(8).integers(-3000, 3000, RATE * 10, dtype="<i2")
+        size = 24 + 19200
+
+        class Camera(io.BytesIO):
+            def read(self, count):
+                i = self.tell() // size
+                if i >= 9000:
+                    return b""
+                self.seek(count, 1)
+                if count == 24:
+                    return struct.pack("<4sIQII", b"AUDF", size, i * 200000, i, 0)
+                return pcm.reshape(50, -1)[i % 50].tobytes()
+
+        class Mic:
+            def getnchannels(self):
+                return 1
+
+            def setpos(self, pos):
+                self.pos = pos
+
+            def readframes(self, count):
+                return pcm.take(np.arange(self.pos, self.pos + count) - 8640, mode="wrap").tobytes()
+
+        start = time.monotonic()
+        result = sound.match_sound(Camera(), Mic(), [(0, 1800 * RATE, 0, 1)], 0, 0, 1)
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertEqual(result["windows"], [20, 20])
+        self.assertAlmostEqual(result["offset_ms"], 180, delta=2)
+
+    def test_consensus(self):
+        self.room(22, 0)
+        with self.camera.open("rb") as camera, wave.open(str(self.wav)) as mic:
+            lines = [(0, mic.getnframes(), 0, 1)]
+            for values in ([10, 41, 73], [10, None, 73], [10, 11, 73]):
+                camera.seek(0)
+                with patch.object(sound, "peak", side_effect=values):
+                    match = sound.match_sound(camera, mic, lines, .5, 2**32 - 600000, 1)
+                if values[1] == 11:
+                    self.assertEqual(match["windows"], [2, 3])
+                    self.assertEqual(match["offset_ms"], 10.5)
+                else:
+                    self.assertIsNone(match)
+
+    def test_precedence(self):
+        data = self.room(2, 180)
+        data["clock"] = [[int(ZERO * 1e9), data["rows"][0][2] // 1000, int(ZERO * 1e9)]]
+        for delay in (None, 0):
+            report = sound.align(data, self.wav, self.out, delay, self.camera)
+            self.assertIsNone(report["camera_sound"])
+            self.assertEqual(bool(report["clock"]), delay is None)
+            self.assertEqual(report["delay_us"], 24000 if delay is None else 0)
+            self.out.unlink()
+
+
 class Stream:
     def __init__(self, blocks, fail=False, hang=False):
         self.blocks, self.fail, self.hang = blocks, fail, hang

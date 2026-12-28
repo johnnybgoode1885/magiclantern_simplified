@@ -376,7 +376,7 @@ class Recorder:
         return self.report
 
 
-def picture(sidecar, delay):
+def picture(sidecar, delay, sound_offset=None):
     rows = sidecar.get("rows")
     if not rows:
         raise ValueError("The picture file has no timing rows.")
@@ -408,13 +408,17 @@ def picture(sidecar, delay):
     np.minimum.at(low, bins, offsets[-count:] - base)
     fit = low[np.isfinite(low)].max() * 1000
     clock = camera_clock(sidecar.get("clock"), x, stamps, slope)
-    if clock:
+    if clock or sound_offset is not None:
         # A frame is stamped as its readout begins. The middle of its exposure is
         # then half a readout later, less half the exposure time. That belongs
         # in the middle of the time the frame is shown.
         one = period / block * 1e6
         info = sidecar["summary"]
-        delay = (one + info.get("shutter_us", one / 2) - info.get("readout_us", one)) / 2
+        middle = (info.get("readout_us", one) - info.get("shutter_us", one / 2)) / 2
+        delay = one / 2 - info.get("exposure_us", middle)
+    if sound_offset is not None and not clock:
+        base += sound_offset / 1000 - DEFAULT_DELAY / 1e6
+    if clock:
         clock["arrival_ms"] = (base - clock["base"]) * 1000
         base = clock["base"]
     return frames, seconds, base + slope * start - delay / 1e6, slope, float(fit), clock, delay
@@ -545,18 +549,135 @@ def render(src, dst, lines, start, slope, total):
     return head, total - cursor, gaps, clipped      # a microphone often pops when it opens, before the picture
 
 
-def align(sidecar, sound, out, delay_us=None):
+SEARCH = round(.4 * RATE)
+
+
+def peak(camera, mic):
+    n = 1 << (len(camera) + SEARCH - 1).bit_length()
+    band = slice(round(150 * n / RATE), round(6000 * n / RATE))
+    taper = np.hanning(len(camera))
+
+    def spectrum(data):
+        bins = np.fft.rfft((data - data.mean()) * taper, n)[band]
+        power = np.abs(bins)**2
+        if power.sum()**2 <= 50 * np.sum(power**2):
+            return None
+        return bins
+
+    a = spectrum(camera)
+    if a is None:
+        return None
+    peaks = []
+    for channel in mic.T:
+        b = spectrum(channel)
+        if b is None:
+            continue
+        cross = b * a.conj()
+        mag = np.abs(cross)
+        if not mag.any():
+            continue
+        bins = np.zeros(n // 2 + 1, complex)
+        bins[band] = cross / np.maximum(mag, .01 * mag.mean())
+        corr = np.fft.irfft(bins)
+        scores = np.abs(np.r_[corr[-SEARCH:], corr[:SEARCH+1]])
+        i = int(scores.argmax())
+        other = scores.copy()
+        other[max(0, i-96):i+97] = 0
+        if 0 < i < 2 * SEARCH and scores[i] > 10 * np.sqrt(np.mean(scores**2)) and scores[i] > 1.8 * other.max():
+            peaks.append(i - SEARCH)
+    if peaks and max(peaks) - min(peaks) <= .005 * RATE:
+        return float(np.mean(peaks)) * 1000 / RATE
+
+
+def mic_window(src, lines, start, slope, count):
+    data = np.zeros((count, src.getnchannels()))
+    for left, right, base, speed in lines:
+        pos = (start - base) * RATE / speed
+        step = slope / speed
+        begin = max(0, math.ceil((left - pos) / step))
+        end = min(count, math.ceil((right - pos) / step))
+        if begin >= end:
+            continue
+        at = pos + step * np.arange(begin, end)
+        lo, hi = max(left, math.floor(at[0])), min(right, math.ceil(at[-1]) + 1)
+        src.setpos(lo)
+        pcm = np.frombuffer(src.readframes(hi - lo), "<i2").reshape(-1, src.getnchannels())
+        for j, channel in enumerate(pcm.T):
+            data[begin:end, j] = np.interp(at, np.arange(lo, hi), channel)
+    return data
+
+
+def match_sound(camera, src, lines, start, stamp, slope):
+    """Find the correction to the guessed PC time of the first video stamp."""
+    blocks = []
+    while header := camera.read(24):
+        if len(header) != 24 or header[:4] != b"AUDF":
+            return None
+        size, us, number, space = struct.unpack_from("<IQII", header, 4)
+        length = size - 24 - space
+        if length <= 0 or length % 2 or (blocks and number <= blocks[-1][0]):
+            return None
+        blocks.append((number, us, camera.tell() + space, length // 2))
+        camera.seek(size - 24, 1)
+    if not blocks:
+        return None
+
+    step = int(np.median([b[3] for b in blocks]))
+    total = min(20, math.ceil(len(blocks) * step / (10 * RATE)))
+    width = min(len(blocks) // total, 10 * RATE // step)
+    origin = blocks[0][1]
+    lead = ((origin - stamp + 2**31) % 2**32 - 2**31) / 1e6
+    offsets = []
+    for first in np.linspace(0, len(blocks) - width, total, dtype=int):
+        group = blocks[first:first+width]
+        pcm = np.zeros(10 * RATE)
+        times = []
+        end = 0
+        previous = group[0][0] - 1
+        for number, us, pos, samples in group:
+            # Keep contiguous samples together despite interrupt jitter.
+            begin = end + (number - previous - 1) * step
+            if begin + samples > len(pcm):
+                break
+            end = begin + samples
+            previous = number
+            times.append(lead + (us - origin) / 1e6 - begin / RATE)
+            camera.seek(pos)
+            chunk = camera.read(samples * 2)
+            if len(chunk) != samples * 2:
+                return None
+            pcm[begin:end] = np.frombuffer(chunk, "<i2")
+        if end < RATE // 2:
+            continue
+        at = start + slope * float(np.median(times))
+        mic = mic_window(src, lines, at, slope, end)
+        value = peak(pcm[:end], mic)
+        if value is not None:
+            offsets.append(value * slope)
+
+    offsets.sort()
+    if not offsets:
+        return None
+    groups = [[v for v in offsets if low <= v <= low + 5] for low in offsets]
+    best = max(groups, key=len)
+    if len(best) <= len(offsets) // 2 or len(best) < min(2, total):
+        return None
+    return dict(offset_ms=float(np.median(best)), spread_ms=best[-1] - best[0],
+                windows=[len(best), total])
+
+
+def align(sidecar, sound, out, delay_us=None, camera_sound=None):
     if not isinstance(sidecar, dict):
         sidecar = json.loads(Path(sidecar).read_text())
     warnings = []
+    match = None
+    automatic = delay_us is None
     if delay_us is not None:
         sidecar = dict(sidecar, clock=None)     # an offset given by hand wins
     else:
         delay_us = DELAYS.get(sidecar.get("summary", {}).get("mode"))
         if delay_us is None:
             delay_us = DEFAULT_DELAY
-        if delay_us == DEFAULT_DELAY and not sidecar.get("clock"):
-            warnings.append("The sound offset has not been measured for this size. It can be off by up to two frames.")
     frames, seconds, start, slope, fit, clock, delay_us = picture(sidecar, delay_us)
     total = round(seconds * RATE)
     sound, out = Path(sound), Path(out)
@@ -568,6 +689,18 @@ def align(sidecar, sound, out, delay_us=None):
             raise ValueError("The microphone recording must be a 48000 Hz, 16-bit WAV.")
         samples = src.getnframes()
         lines, latency = pieces(info["anchors"], samples)
+        if automatic and not clock:
+            if camera_sound and not info.get("silent"):
+                fast = sidecar.get("fast")
+                count = frames // fast[1] if fast else frames
+                stamp = sidecar["rows"][-count][2]
+                guess = start + (delay_us - DEFAULT_DELAY) / 1e6
+                with open(camera_sound, "rb") as camera:
+                    match = match_sound(camera, src, lines, guess, stamp, slope)
+                if match:
+                    _, _, start, _, _, _, delay_us = picture(sidecar, delay_us, match["offset_ms"])
+            if not match and delay_us == DEFAULT_DELAY:
+                warnings.append("The sound offset has not been measured for this size. It can be off by up to two frames.")
         with tempfile.NamedTemporaryFile(dir=out.parent, delete=False) as tmp:
             try:
                 with wave.open(tmp, "wb") as dst:
@@ -589,7 +722,7 @@ def align(sidecar, sound, out, delay_us=None):
                 sound_latency_ms=latency, sound_ppm=(1 / speed - 1) * 1e6, fit_ms=fit,
                 missing_start_ms=head / 48,
                 missing_end_ms=tail / 48, gaps=gaps, silent=info.get("silent", False),
-                clipped=clipped, delay_us=delay_us, warnings=warnings,
+                clipped=clipped, delay_us=delay_us, warnings=warnings, camera_sound=match,
                 clock=clock and {k: v for k, v in clock.items() if k != "base"})
 
 

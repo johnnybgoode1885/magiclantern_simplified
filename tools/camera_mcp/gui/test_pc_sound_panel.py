@@ -10,6 +10,8 @@ import unittest
 from unittest.mock import patch
 import wave
 
+import numpy as np
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
@@ -216,6 +218,36 @@ class Panel(unittest.TestCase):
         self.assertIn('"delay_us": 80000', w.history.toPlainText())
         self.assertFalse(self.streams[0].closed)
 
+    def test_camera_match(self):
+        from . import simulated
+        fixture = simulated.fixture
+        pcm = np.random.default_rng(77).integers(-4000, 4000, 96000, dtype="<i2").tobytes()
+
+        def blocks():
+            pos = 0
+            for block in fixture():
+                if block[:4] == b"AUDF":
+                    block = block[:24] + pcm[pos:pos+3840]
+                    pos += 3840
+                yield block
+
+        def read(stream, size):
+            time.sleep(.02)
+            pos = getattr(stream, "pos", 0)
+            stream.pos = pos + size
+            return pcm[pos:pos+size]
+
+        with patch.object(simulated, "fixture", blocks), patch.object(Stream, "read", read):
+            w = self.window(name="desk")
+            w.connection.click()
+            self.wait(lambda: not w.job)
+            w.rec.click()
+            take = w.take
+            self.wait(lambda: not w.job)
+            self.assertIn("matched to the camera's own sound", w.history.toPlainText())
+            self.assertNotIn("has not been measured", w.history.toPlainText())
+            self.assertEqual(set(self.folder.glob("SIM_*")), {take.path, take.path.with_suffix(".wav")})
+
     def test_failure(self):
         take = Take(str(self.folder), simulate=True, lossless=True, sound=MIC)
         with patch.object(pc_sound, "Recorder", side_effect=OSError("No microphone")):
@@ -233,6 +265,9 @@ class Panel(unittest.TestCase):
         self.assertEqual(report["frames"], 25)
         wav = take.path.with_suffix(".sound.wav")
         times = take.path.with_suffix(".times.json")
+        audio = take.path.with_suffix(".audf").read_bytes()
+        self.assertEqual(audio[:4], b"AUDF")
+        self.assertEqual(len(audio), 25 * (3840 + 24))
         self.assertEqual(json.loads(times.read_text())["summary"], dict(frames=25, mode="2232x1261 mirror"))
         with patch.dict(pc_sound.DELAYS, {"2232x1261 mirror": 35000}):
             for delay, expected in [(None, 35000), (0, 0)]:

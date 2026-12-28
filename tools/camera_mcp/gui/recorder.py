@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import struct
 from pathlib import Path
+from queue import Full, Queue
 import shutil
 import threading
 import time
@@ -61,6 +62,7 @@ class Take:
         self.scope = None
         self.source = sound if lossless else None
         self.times = []
+        self.camera_audio = None
         self.sound = SoundMeter()
         self.sound_blocks = deque()     # filled here, read by the window
         self.next_decode = 0
@@ -161,6 +163,11 @@ class Take:
                 self.next_decode = time.monotonic() + 0.08
                 self.decode_job = self.pool.submit(self.decode, data)
         elif data[:4] == b"AUDF":
+            if self.camera_audio is not None:
+                try:
+                    self.camera_audio.put_nowait(bytes(data))
+                except Full:
+                    self.camera_audio = None
             self.sound_blocks.append(bytes(data[24 + struct.unpack_from("<I", data, 20)[0]:]))
         self.progress(frames, size)
 
@@ -170,8 +177,9 @@ class Take:
         wav = self.path.with_suffix(".sound.wav")
         times = self.path.with_suffix(".times.json")
         info = wav.with_suffix(".json")
+        audio = self.path.with_suffix(".audf")
         try:
-            for path in (times, info):
+            for path in (times, info, audio):
                 if path.exists() or path.is_symlink():
                     raise FileExistsError(path)
             mic = pc_sound.Recorder(self.source, wav)
@@ -181,27 +189,44 @@ class Take:
             report["sound_error"] = f"Could not start the microphone: {error}"
             return report
 
+        queue = self.camera_audio = Queue(32)
+
+        def write_audio():
+            with audio.open("xb") as file:
+                while (data := queue.get()) is not None:
+                    file.write(data)
+
         report = {}
-        try:
-            report = self.capture(transport)
-        finally:
+        with ThreadPoolExecutor(1) as writer:
+            job = writer.submit(write_audio)
             try:
-                result = mic.stop()
-                if report:
-                    self.finish_sound(report, result, times, wav)
-            except Exception as error:
-                report["sound_error"] = f"{error}. Kept the available sound and timing files beside the video."
+                report = self.capture(transport)
+            finally:
+                try:
+                    while not job.done():
+                        try:
+                            queue.put(None, timeout=.1)
+                            break
+                        except Full:
+                            pass
+                    result = mic.stop()
+                    job.result()
+                    if report:
+                        self.finish_sound(report, result, times, wav, audio)
+                except Exception as error:
+                    report["sound_error"] = f"{error}. Kept the available sound and timing files beside the video."
         return report
 
-    def finish_sound(self, report, result, times, wav):
+    def finish_sound(self, report, result, times, wav, audio):
         self.phase = "Matching sound to video"
         summary = dict(frames=report["frames"], mode=f'{report["width"]}x{report["height"]} mirror')
         with times.open("x") as file:
             json.dump(dict(summary=summary, rows=self.times), file)
         if result.get("error"):
             raise RuntimeError(result["error"])
-        report["sound"] = pc_sound.align(times, wav, self.path.with_suffix(".wav"))
-        for path in (wav, wav.with_suffix(".json"), times):
+        camera = audio if self.camera_audio is not None else None
+        report["sound"] = pc_sound.align(times, wav, self.path.with_suffix(".wav"), camera_sound=camera)
+        for path in (wav, wav.with_suffix(".json"), times, audio):
             path.unlink()
 
     def capture(self, transport):
