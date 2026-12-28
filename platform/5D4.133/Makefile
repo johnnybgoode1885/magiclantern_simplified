@@ -23,6 +23,8 @@ ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/function_overrides.o
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/usb_hold.o
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/canon_ui.o
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/afma.o
+ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/mjpeg_heights.o
+ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/mjpeg_size_shim.o
 
 include ../Makefile
 .DEFAULT_GOAL := $(BUILD_DIR)/cam_complete
@@ -62,6 +64,10 @@ endif
 	$(PYTHON3) -B check_recording.py
 	$(PYTHON3) -B check_rawbench.py $(BUILD_DIR)/rawbench.json
 	$(PYTHON3) check_foundation.py $(RESEARCH_5D4)
+
+# the MJPEG width shim (ARM, runs in place inside the core)
+$(BUILD_DIR)/mjpeg_size_shim.o: mjpeg_size_shim.S | $(BUILD_DIR)
+	$(CC) -march=armv7-r -marm -c -o $@ $<
 
 # Include the separate Filmlook data and license notices in the card image.
 zip_contents::
