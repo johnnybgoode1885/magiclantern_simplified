@@ -116,11 +116,11 @@ class TestNightSight(unittest.TestCase):
         for name, data in self.photos.items():
             (self.top / name).write_bytes(data)
         (self.top / "HDR_0001.TXT").write_bytes(series(1, "IMGL3.CR2", "imgl4.cr2"))
-        (self.top / "NSGT_0002.MLV").write_bytes(b"x")
+        (self.top / "NSGT0002.MLV").write_bytes(b"x")
         one, = n.chosen([self.top / "HDR_0001.TXT"])
         self.assertEqual([p.name for p in one.files], ["IMGL3.CR2", "IMGL4.CR2"])
-        silent, photos = n.chosen([self.top / x for x in ("IMGL2.CR2", "NSGT_0002.MLV", "IMGL1.CR2")])
-        self.assertEqual((silent.name, [p.name for p in photos.files]), ("NSGT_0002", ["IMGL1.CR2", "IMGL2.CR2"]))
+        silent, photos = n.chosen([self.top / x for x in ("IMGL2.CR2", "NSGT0002.MLV", "IMGL1.CR2")])
+        self.assertEqual((silent.name, [p.name for p in photos.files]), ("NSGT0002", ["IMGL1.CR2", "IMGL2.CR2"]))
         self.assertIn("silent", str(silent))
         for wrong in (["IMGL1.CR2"], [f"X{i}.CR2" for i in range(101)]):
             with self.assertRaises(RuntimeError):
@@ -132,16 +132,16 @@ class TestNightSight(unittest.TestCase):
     def test_card(self):
         files = {f"IMG_{i}.JPG": b"x" for i in range(40)}
         files |= self.photos | {"HDR_0001.TXT": series(1, "IMGL1.CR2", "IMGL2.CR2"), "HDR_0002.TXT": series(2, "IMGL3.CR2", "GONE.CR2"),
-                                "NSGT_0003.MLV": b"m" * 9, "NSGT_0003.M00": b"n" * 5}
+                                "NSGT0003.MLV": b"m" * 9, "NSGT0003.M00": b"n" * 5, "NSGT_0004.MLV": b"o"}
         card = Card(files)
         sets, notes = n.on_cards(card)
-        self.assertEqual([s.name for s in sets], ["NSGT_0003", "HDR_0001"])
+        self.assertEqual([s.name for s in sets], ["NSGT_0004", "NSGT0003", "HDR_0001"])
         self.assertRegex(notes[0], "HDR_0002.TXT: GONE.CR2")
         here = n.fetch(card, sets, self.out, threading.Event(), lambda text: None)
         self.assertEqual(sorted(p.name for p in (self.out / "HDR_0001").iterdir()), ["HDR_0001.TXT", "IMGL1.CR2", "IMGL2.CR2"])
-        self.assertEqual((self.out / "NSGT_0003/NSGT_0003.M00").read_bytes(), b"n" * 5)
-        self.assertEqual([p.read_bytes() for p in here[1].files], [self.photos["IMGL1.CR2"], self.photos["IMGL2.CR2"]])
-        self.assertEqual([p.name for p in here[0].files], ["NSGT_0003.MLV"])
+        self.assertEqual((self.out / "NSGT0003/NSGT0003.M00").read_bytes(), b"n" * 5)
+        self.assertEqual([p.read_bytes() for p in here[2].files], [self.photos["IMGL1.CR2"], self.photos["IMGL2.CR2"]])
+        self.assertEqual([p.name for p in here[1].files], ["NSGT0003.MLV"])
         before = len(card.reads)
         (self.out / "HDR_0001/IMGL2.CR2").write_bytes(b"short")
         n.fetch(card, sets, self.out, threading.Event(), lambda text: None)
@@ -184,7 +184,10 @@ class TestNightSight(unittest.TestCase):
         self.assertEqual(self.names(), ["HDR_A.DNG", "HDR_A.DNG.JPG", "HDR_OLD.DNG"])     # the unfinished one is gone
         for f in ("HDR_A.DNG", "HDR_A.DNG.JPG"):
             (self.out / f).unlink()
+        (self.top / "NSGT0001.MLV").write_bytes(b"x")
+        os.truncate(self.top / "NSGT0001.MLV", 30 * 54_780_416)       # 30 frames, takes no space
         m = self.merge(source=self.top)
+        self.assertEqual(n.room.call_args.args[1] // n.SCRATCH, 31)
         self.assertIn("2 series found: 2 merged. 1 photos", m.messages[-1][0])
         self.assertEqual(len(m.saved), 2)
 

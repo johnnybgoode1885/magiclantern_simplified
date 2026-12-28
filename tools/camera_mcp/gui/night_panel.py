@@ -116,8 +116,8 @@ class NightPanel:
         folder = self.output()
         if not folder:
             return
-        files, _ = QFileDialog.getOpenFileNames(self.w, "All photos of one series, its HDR_ list, or NSGT_ files", str(folder),
-                                                "Night Sight (*.CR2 *.cr2 HDR_*.TXT NSGT_*.MLV)")
+        files, _ = QFileDialog.getOpenFileNames(self.w, "All photos of one series, its HDR_ list, or NSGT files", str(folder),
+                                                "Night Sight (*.CR2 *.cr2 HDR_*.TXT NSGT*.MLV NSGT*.mlv)")
         if files:
             try:
                 self.start(night_sight.Merge(folder, night_sight.chosen(files)))

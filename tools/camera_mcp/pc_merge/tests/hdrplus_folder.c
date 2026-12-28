@@ -5,7 +5,7 @@
  * A series shot with "Merge later on PC" has a list, HDR_number.TXT, that says
  * which photos belong together. For the rest, shots with equal settings taken
  * right after each other form a burst. A series taken with the electronic
- * shutter is one file, NSGT_number.MLV. Up to 100 shots. Each burst
+ * shutter is one file, NSGTnumber.MLV. Up to 100 shots. Each burst
  * becomes HDR_name.DNG and HDR_name.DNG.JPG. The camera's files are only read, and
  * results that already exist are kept. */
 #define _GNU_SOURCE
@@ -32,7 +32,7 @@ static int is_cr2(const struct dirent *entry)
 static int is_silent(const struct dirent *entry)
 {
     const size_t n = strlen(entry->d_name);
-    return n > 9 && !strncasecmp(entry->d_name, "NSGT_", 5) && !strcasecmp(entry->d_name + n - 4, ".MLV");
+    return n > 8 && !strncasecmp(entry->d_name, "NSGT", 4) && !strcasecmp(entry->d_name + n - 4, ".MLV");
 }
 
 static int photo_info(const char *path, struct cr2_photo *photo)
@@ -85,13 +85,13 @@ static int merge(const char *tool, const char *out, char **path, unsigned count,
  * it was if one is missing. */
 static unsigned take_list(const char *folder, const char *name, struct dirent **files, int total, char **path, char first[256])
 {
-    char line[256], photo[64];
+    char line[256], photo[64], list[4096];
     struct dirent *taken[HB_MAX_FRAMES];
     int at[HB_MAX_FRAMES];
     unsigned shots = 0, count = 0, right = 0;
     int when;
-    snprintf(line, sizeof(line), "%s/%s", folder, name);
-    FILE *in = fopen(line, "r");
+    snprintf(list, sizeof(list), "%s/%s", folder, name);
+    FILE *in = fopen(list, "r");
     while (in && fgets(line, sizeof(line), in))
     {
         if (!strncmp(line, "HDRPLUS 1", 9)) right = 1;

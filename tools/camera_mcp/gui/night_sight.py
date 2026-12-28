@@ -17,7 +17,7 @@ BUILD = Path(__file__).resolve().parent / "build"
 MOST = 100                      # shots in one set
 SCRATCH = 64_000_000            # free disk the merge needs per shot
 LIST = re.compile(r"HDR_\w+\.TXT", re.I)
-SERIES = re.compile(r"NSGT_\w+\.MLV", re.I)
+SERIES = re.compile(r"NSGT\w+\.MLV", re.I)
 
 
 def programs():
@@ -244,7 +244,8 @@ class Merge(threading.Thread):
         self.saved.append(jpg)
 
     def whole_folder(self, folder):
-        most = sum(1 for p in Path(self.source).iterdir() if p.suffix.upper() == ".CR2")
+        here = list(Path(self.source).iterdir())
+        most = max([sum(p.suffix.upper() == ".CR2" for p in here)] + [shots(Set(p.stem, [p])) for p in here if SERIES.fullmatch(p.name)])
         room(self.folder, min(MOST, most) * SCRATCH)
         before = {p.name for p in self.folder.iterdir()}
         self.begin("Looking for series")

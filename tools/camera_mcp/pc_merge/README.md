@@ -1,6 +1,6 @@
 # Night Sight merge for the PC
 
-The merge of the `silent` module, built for the PC. The panel compiles it into `gui/build` when it is first used. Up to 100 shots a series, as CR2s with or without an `HDR_*.TXT` list, or as a silent series `NSGT_*.MLV`.
+The merge of the `silent` module, built for the PC. The panel compiles it into `gui/build` when it is first used. Up to 100 shots a series, as CR2s with or without an `HDR_*.TXT` list, or as a silent series `NSGT*.MLV`.
 
     cd tests
     cc -O2 -fopenmp hdrplus_burst.c -lm -o hdrplus_burst
