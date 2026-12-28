@@ -26,7 +26,7 @@ from .recorder import Take, RESERVE
 from .scopes import display_scope
 from .settings import Controller, exposure_choices
 from .usb_movies import MovieLink, UsbMovie
-from .usb_setup import MENUS, UsbSetup, idle_state
+from .usb_setup import UsbSetup, idle_state
 from .widgets import STYLE, button, combo, label, make_monitor, picture_point, row
 
 
@@ -160,9 +160,7 @@ class MainWindow(QMainWindow, Panels):
         left.addLayout(row(self.routes, None, self.clock, self.rec))
         self.guide = label("", "muted", True)
         self.guide.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        self.prepare = button("Set up camera", self.prepare_usb,
-                              tip="1080p25 movie Live View and ML RAW 14-bit lossless. Your ISO stays, "
-                                  "Auto becomes ISO 800.\nRestore puts your settings back.")
+        self.prepare = button("Set up camera", self.prepare_usb, tip="Prepare movie Live View for RAW")
         left.addLayout(row(self.guide, self.prepare))
         self.folder = QLineEdit(self.prefs.value("folder", str(Path.home())))
         self.folder.setAccessibleName("PC output folder")
@@ -231,16 +229,19 @@ class MainWindow(QMainWindow, Panels):
             w.setEnabled(idle)
         if raw and hasattr(self, "limit"):
             self.limit.setEnabled(route == "direct")
-        self.prepare.setVisible(route == "usb_only" and not raw and writable)
+        prepared = self.setup and self.setup.route == route
+        self.prepare.setVisible(route in ("usb_only", "full_raw") and not raw and writable)
         self.prepare.setEnabled(online and idle)
-        self.prepare.setText("Restore camera" if self.setup else "Set up camera")
+        self.prepare.setText("Restore camera" if prepared else "Set up camera")
+        self.prepare.setToolTip("Put back the original settings" if prepared else
+                                "Movie Live View and RAW over USB. Auto ISO becomes 800.")
         if route == "full_raw":
             msg = ("Every RAW size from the camera's RAW video menu  ·  start and stop with the camera's record button"
-                   "  ·  saved as MP4 with the microphone's sound. On the camera: RAW video on, RAW card USB.")
+                   "  ·  saved as MP4 with the microphone's sound. Choose a USB size in RAW video → Resolution.")
         elif route == "usb_only":
             msg = "2232 × 1261  ·  14-bit lossless  ·  25p  ·  48 kHz mono  ·  PC only"
             msg += ("  ·  SIMULATED" if self.backend.currentData()=="fake" else
-                    "  ·  Camera is set up." if self.setup else
+                    "  ·  Camera is set up." if prepared else
                     "  ·  Use 1080p25 Live View, ML RAW 14-bit lossless, pre-record off." if raw else
                     "  ·  Set up the camera, then record.")
         elif route == "mirror":
@@ -450,36 +451,41 @@ class MainWindow(QMainWindow, Panels):
             before = self.prefs.value(self.setup_key())
             if before:
                 self.setup = self.usb_setup(json.loads(before))
+                index = self.routes.findData(self.setup.route)
+                if index >= 0:
+                    self.routes.setCurrentIndex(index)
                 self.log("The camera still has the USB recording setup. Restore camera puts your settings back.")
+
+    def usb_work(self, route):
+        setup = self.setup or self.usb_setup()
+        iso = exposure_choices(self.backend.currentData() == "fake")["iso"]["800"]
+        if route == "usb_only" and self.fields["iso"].currentData():
+            iso = None
+        def work():
+            try:
+                return setup.prepare(iso, route), setup.targets
+            finally:
+                self.setup = setup if setup.before else None
+        return work
 
     def prepare_usb(self):
         self.pause()
-        call = self.paced
-        def menus():
-            return [(m, e, call("ml_menu_get", menu=m, entry=e)["value"]) for m, e, _ in MENUS]
-        if self.setup:
-            def restored(result):
-                self.setup = None
-                self.telemetry(result[0])
-                self.menus_moved(result[1])
-                self.log("Your camera settings are back")
+        route = self.routes.currentData()
+        if self.setup and self.setup.route == route:
             old = self.setup
-            self.submit("Restore camera", lambda: (old.restore(), menus()), restored)
+            menus = old.before["menus"]
+            def restored(state):
+                self.setup = None
+                self.telemetry(state)
+                self.menus_moved(menus)
+                self.log("Your camera settings are back")
+            self.submit("Restore camera", old.restore, restored)
             return
-        iso = None if self.fields["iso"].currentData() else exposure_choices(
-            self.backend.currentData() == "fake")["iso"]["800"]
-        setup = self.usb_setup()
-        def work():
-            try:
-                return setup.prepare(iso), menus()
-            finally:
-                # A failed setup that could not be undone can still be restored by hand.
-                self.setup = setup if setup.before else None
         def ready(result):
             self.telemetry(result[0])
             self.menus_moved(result[1])
             self.log("Ready to record to the PC")
-        self.submit("Set up camera", work, ready)
+        self.submit("Set up camera", self.usb_work(route), ready)
 
     def link_movies(self):
         """Receive every Canon movie that the camera records with the destination USB, also when REC is pressed there."""
@@ -528,12 +534,12 @@ class MainWindow(QMainWindow, Panels):
         movie, self.movie = self.movie, None
         self.submit("Stop movie", movie.stop, lambda files: self.log("Saved " + ", ".join(map(str, files))))
 
-    def leave(self):
+    def leave(self, restore=True):
         """Restore first, then close. The snapshot stays saved if that fails."""
         if self.link:
             self.link.close()
         try:
-            if self.setup:
+            if restore and self.setup:
                 self.setup.restore()
         finally:
             self.session.close()
@@ -967,10 +973,16 @@ class MainWindow(QMainWindow, Panels):
             self.log("Starting the RAW recorder…")
             self.configure()
 
-        if self.reconnect:
-            self.submit("Disconnect", self.leave, begin)
-        else:
+        if not self.reconnect:
             begin(None)
+        elif self.mode() == "read-only":
+            self.submit("Disconnect", lambda: self.leave(restore=False), begin)
+        else:
+            prepare = self.usb_work("full_raw")
+            def handover():
+                prepare()
+                self.leave(restore=False)
+            self.submit("Set up camera for RAW", handover, begin)
 
     def end_full_raw(self):
         video = self.full_raw.finished_video if self.full_raw else None
@@ -1049,6 +1061,16 @@ class MainWindow(QMainWindow, Panels):
         except ValueError as err:
             self.log(err, True)
             return
+        if kind == "usb_only" and self.setup and self.setup.route != kind and self.mode() != "read-only":
+            def start(result):
+                self.telemetry(result[0])
+                self.menus_moved(result[1])
+                self.start_take(t)
+            self.submit("Set up camera for 1080p", self.usb_work(kind), start)
+            return
+        self.start_take(t)
+
+    def start_take(self, t):
         self.take = t
         self.started = self.rate = 0
         self.stats_label.setText(t.path.name)
@@ -1126,6 +1148,7 @@ class MainWindow(QMainWindow, Panels):
             self.clock.setText(f"{sec//3600:02}:{sec//60%60:02}:{sec%60:02}")
         if self.job and self.job[0].done():
             future, title, done = self.job
+            take = self.take
             self.job = None
             try:
                 result = future.result()
@@ -1140,7 +1163,7 @@ class MainWindow(QMainWindow, Panels):
                     hint = " · USB only. Check the PC folder for a partial take."
                 self.log(str(error)+hint, True)
             finally:
-                if self.take:
+                if take:
                     self.take = None
                     self.source.setText("STANDBY")
                     self.monitor.caption = "Monitor ready"

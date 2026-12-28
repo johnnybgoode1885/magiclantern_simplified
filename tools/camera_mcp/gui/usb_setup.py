@@ -1,11 +1,12 @@
 """Prepare the body for a USB-only take, and put its settings back afterwards."""
 import time
 
+from .settings import MissingMenu
+
 FORMATS = ("fhd-25-all-i", "fhd-25-ipb")
 MENUS = (("Movie", "Two-card RAW", 0), ("Movie", "RAW video", 1),
          ("RAW video", "1080p format", 1), ("RAW video", "Pre-record", 0))
-DEFAULT_ISO = "ISO 800"
-
+FULL_RAW = (MENUS[0], MENUS[1], ("RAW video", "RAW card", 3), MENUS[3])
 
 
 def idle_state(call):
@@ -86,51 +87,80 @@ class UsbSetup:
         if self.inspect()["liveview"] == "on":
             self.liveview(False)
 
-    def prepare(self, iso):
+    @property
+    def route(self):
+        return self.before.get("route", "usb_only") if self.before else None
+
+    def prepare(self, iso, route="usb_only"):
         """iso is a raw code. None keeps a fixed ISO and refuses auto."""
         state = idle_state(self.invoke)
         if state["activity"] != "idle":
             raise RuntimeError("Stop recording and close the camera menus first")
-        if self.canon("high_frame_rate") != "off":
+        full = route == "full_raw"
+        if not full and self.canon("high_frame_rate") != "off":
             raise RuntimeError("Turn Canon’s high frame rate off first")
-        found = {"mode": state["mode"], "liveview": state["liveview"],
-                 "format": self.canon("movie_format"), "iso": self.canon("iso"),
-                 "menus": [[m, e, self.invoke("ml_menu_get", menu=m, entry=e)["value"]] for m, e, _ in MENUS]}
-        if iso is None and found["iso"] == "0":
+        current = self.canon("iso")
+        if iso is None and current == "0":
             raise RuntimeError("Auto ISO is on. Choose a fixed ISO")
-        self.before = found
+        before = self.before or dict(mode=state["mode"], liveview=state["liveview"], iso=current, menus=[])
+        original = {(m, e): v for m, e, v in before["menus"]}
+        self.targets = []
+        changed = False
+        for m, e, v in FULL_RAW if full else MENUS:
+            try:
+                value = self.invoke("ml_menu_get", menu=m, entry=e)["value"]
+            except MissingMenu as error:
+                if full and e in ("Two-card RAW", "Pre-record"):
+                    continue
+                if self.before:
+                    self.undo(error)
+                raise
+            changed |= value != v
+            original.setdefault((m, e), value)
+            self.targets.append((m, e, v))
+        change_format = False
+        if not full:
+            fmt = self.canon("movie_format")
+            before.setdefault("format", fmt)
+            change_format = fmt not in FORMATS
+        self.before = dict(before, route=route, menus=[[m, e, v] for (m, e), v in original.items()])
         if self.saved:
-            self.saved(found)
+            self.saved(self.before)
         try:
-            if found["format"] not in FORMATS:
+            if change_format:
                 self.photo()
                 self.put_canon("movie_format", FORMATS[0])
-            for item in MENUS:
+            for item in self.targets:
                 self.put_menu(*item)
             self.put_mode("video")
             if self.inspect()["liveview"] != "on":
                 self.liveview(True)
-            # The recorder may restart Live View once by itself.
-            self.wait(6)
-            if iso is not None:
+            if changed or change_format or state["mode"] != "video" or state["liveview"] != "on":
+                self.wait(6)
+            if iso is not None and (not full or self.canon("iso") == "0"):
                 self.put_canon("iso", iso)
             state = self.full_state()
             if state["mode"] != "video" or state["liveview"] != "on":
                 raise RuntimeError("Movie Live View did not start, check the camera")
+            if full and state["settings"].get("iso") in (None, 0, "0"):
+                raise RuntimeError("Auto ISO is on. Choose a fixed ISO")
             return state
         except Exception as error:
-            try:
-                self.restore()
-            except Exception as second:
-                raise RuntimeError(f"{error}. Settings not restored: {second}") from error
-            raise RuntimeError(f"{error}. Your settings are restored") from error
+            self.undo(error)
+
+    def undo(self, error):
+        try:
+            self.restore()
+        except Exception as second:
+            raise RuntimeError(f"{error}. Settings not restored: {second}") from error
+        raise RuntimeError(f"{error}. Your settings are restored") from error
 
     def restore(self):
         b = self.before
         # RAW video off comes first, then the mode, then Canon's movie format.
         for item in sorted(b["menus"], key=lambda m: m[2]):
             self.put_menu(*item)
-        if self.canon("movie_format") != b["format"]:
+        if "format" in b and self.canon("movie_format") != b["format"]:
             self.photo()
             self.put_canon("movie_format", b["format"])
         self.put_mode(b["mode"])
@@ -139,7 +169,7 @@ class UsbSetup:
         self.put_canon("iso", b["iso"])
         state = self.full_state()
         wrong = [e for m, e, v in b["menus"] if self.invoke("ml_menu_get", menu=m, entry=e)["value"] != v]
-        wrong += [k for k in ("format", "iso") if self.canon("movie_format" if k == "format" else k) != b[k]]
+        wrong += [k for k in ("format", "iso") if k in b and self.canon("movie_format" if k == "format" else k) != b[k]]
         wrong += [k for k in ("mode", "liveview") if state[k] != b[k]]
         if wrong:
             raise RuntimeError("Not restored: " + ", ".join(wrong))

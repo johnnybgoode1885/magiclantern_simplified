@@ -50,11 +50,17 @@ SHOWN = ["iso", "shutter", "aperture", "wb_kelvin", "wb_mode", "movie_format", "
          "picture_style_contrast", "picture_style_saturation", "picture_style_color_tone"]
 
 
+class MissingMenu(RuntimeError):
+    pass
+
+
 class Controller(CameraSession):
     def invoke(self, name, **args):
         reply = self.call_tool(name, args)
         if not reply["ok"]:
             err = reply["error"]
+            if name == "ml_menu_get" and isinstance(err, dict) and err.get("code") == "NOT_FOUND":
+                raise MissingMenu(f'No {args["entry"]} in {args["menu"]}')
             raise RuntimeError(err.get("message", str(err)) if isinstance(err, dict) else str(err))
         result = reply["result"]
         if name == "ml_menu_set" and result.get("value") != args["value"]:

@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QApplication
 import pc_sound
 from .main_window import MainWindow
 from .recorder import Take
+from .settings import Controller, MissingMenu
 
 
 MIC = dict(name="desk", description="Desk mic", channels=1, muted=False, monitor=False)
@@ -274,7 +275,45 @@ class Panel(unittest.TestCase):
                 out = self.folder / f"{expected}.wav"
                 self.assertEqual(pc_sound.align(times, wav, out, delay)["delay_us"], expected)
 
-    def launch(self, mode, connected=False):
+    def body(self):
+        # Keep the same camera settings when the simulator process restarts.
+        self.values = dict(mode="photo", liveview="off", iso="0", movie_format="4k-25-mjpeg")
+        self.menus = {"Two-card RAW": 1, "RAW video": 0, "RAW card": 1, "Pre-record": 2, "1080p format": 0}
+        self.writes = []
+        invoke = Controller.invoke
+        def call(session, name, **args):
+            if name in ("ml_menu_get", "ml_menu_set"):
+                entry = args["entry"]
+                if entry not in self.menus:
+                    raise MissingMenu(f"No {entry}")
+                if name == "ml_menu_set":
+                    self.writes.append((entry, args["value"]))
+                    self.menus[entry] = args["value"]
+                return dict(value=self.menus[entry])
+            if name in ("liveview_enable", "liveview_disable"):
+                self.writes.append(name)
+                self.values["liveview"] = "on" if name == "liveview_enable" else "off"
+                return {}
+            if name in ("camera_mode_set", "canon_settings_set"):
+                key = args.get("key", "mode")
+                value = args.get("value", args.get("mode"))
+                self.writes.append((key, value))
+                self.values[key] = str(value)
+                return {}
+            result = invoke(session, name, **args)
+            if name in ("camera_state", "camera_mode_get"):
+                result["mode"] = self.values["mode"]
+                result["liveview"] = self.values["liveview"]
+            if name == "canon_settings_get":
+                for row in result["values"]:
+                    if row["key"] in self.values:
+                        row["value"] = self.values[row["key"]]
+            return result
+        mock = patch.object(Controller, "invoke", call)
+        mock.start()
+        self.addCleanup(mock.stop)
+
+    def launch(self, mode, connected=False, start=True):
         home = self.folder / "recorder-root"
         home.mkdir()
         dev = home / "dev"
@@ -290,6 +329,8 @@ class Panel(unittest.TestCase):
                          CAMERA_MCP_GRANT_KEY_FILE="unused", HOME=str(self.folder))
         env.start()
         self.addCleanup(env.stop)
+        if connected:
+            self.body()
         w = self.window("fake" if connected else "usb", "desk" if mode == "two" else "")
         if connected:
             w.connection.click()
@@ -297,8 +338,150 @@ class Panel(unittest.TestCase):
             self.before = w.session
             w.routes.addItem("Test recorder", "full_raw")
         w.routes.setCurrentIndex(w.routes.findData("full_raw"))
-        w.rec.click()
+        if start:
+            w.rec.click()
         return w
+
+    def press(self, button):
+        button.click()
+        self.wait(lambda: not self.w.job and not self.w.full_raw)
+
+    def test_full_raw_handover(self):
+        w = self.launch("wait", True, False)
+        before = self.values.copy(), self.menus.copy()
+        w.rec.click()
+        self.assertIn("Set up camera", w.status.text())
+        self.wait(lambda: w.monitor.caption.startswith("Ready ·"))
+        self.assertIsNone(self.before.tx)
+        self.assertEqual(self.writes, [("Two-card RAW", 0), ("RAW video", 1), ("RAW card", 3),
+                                       ("Pre-record", 0), ("mode", "video"), "liveview_enable", ("iso", 800)])
+        self.press(w.rec)
+        self.assertIs(w.setup.s, w.session)
+        self.assertEqual(w.prepare.text(), "Restore camera")
+        self.press(w.rec)
+        self.assertEqual(len(self.writes), 7)
+        self.press(w.connection)
+        self.assertEqual((self.values, self.menus), before)
+        self.assertLess(self.writes.index(("RAW video", 0)), self.writes.index(("Two-card RAW", 1)))
+        self.assertFalse(w.prefs.contains("usb_setup/fake"))
+
+    def test_full_raw_restart(self):
+        w = self.launch("wait", True, False)
+        before = self.values.copy(), self.menus.copy()
+        w.rec.click()
+        self.wait(lambda: w.monitor.caption.startswith("Ready ·"))
+        # Simulate losing the panel before it can handle the recorder's exit.
+        recorder, w.full_raw = w.full_raw, None
+        self.assertTrue(w.close())
+        recorder.stop()
+        self.wait(lambda: recorder.child.poll() is not None)
+        w = self.window()
+        w.routes.addItem("Test recorder", "full_raw")
+        self.press(w.connection)
+        self.assertEqual(w.routes.currentData(), "full_raw")
+        self.assertEqual(w.prepare.text(), "Restore camera")
+        self.press(w.prepare)
+        self.assertEqual((self.values, self.menus), before)
+
+    def test_full_raw_menus(self):
+        w = self.launch("error", True, False)
+        self.assertTrue(w.prepare.isVisible())
+        for entry in ("Two-card RAW", "Pre-record"):
+            del self.menus[entry]
+        for entry in ("RAW video", "RAW card"):
+            value = self.menus.pop(entry)
+            self.press(w.rec)
+            self.assertIn(entry, w.status.text())
+            self.assertIs(w.session, self.before)
+            self.assertFalse(self.writes)
+            self.menus[entry] = value
+        self.press(w.prepare)
+        self.assertEqual(self.menus["RAW card"], 3)
+        self.press(w.prepare)
+        self.assertEqual(self.menus["RAW card"], 1)
+        self.assertIsNone(w.setup)
+
+    def test_missing_card_after_1080p(self):
+        w = self.launch("error", True, False)
+        del self.menus["RAW card"]
+        before = self.values.copy(), self.menus.copy()
+        w.routes.setCurrentIndex(w.routes.findData("usb_only"))
+        self.press(w.prepare)
+        w.routes.setCurrentIndex(w.routes.findData("full_raw"))
+        self.press(w.rec)
+        self.assertIn("RAW card", w.status.text())
+        self.assertEqual((self.values, self.menus), before)
+        self.assertIs(w.session, self.before)
+        self.assertIsNone(w.setup)
+
+    def test_full_raw_setup_failure(self):
+        w = self.launch("error", True, False)
+        before = self.values.copy(), self.menus.copy()
+        invoke = w.session.invoke
+        def refuse(name, **args):
+            if name == "ml_menu_set" and args["entry"] == "RAW card":
+                raise RuntimeError("USB refused")
+            return invoke(name, **args)
+        w.session.invoke = refuse
+        self.press(w.rec)
+        self.assertIn("USB refused", w.status.text())
+        self.assertIs(w.session, self.before)
+        self.assertEqual((self.values, self.menus), before)
+        self.assertIsNone(w.setup)
+        self.assertNotIn("Starting the RAW recorder", w.history.toPlainText())
+
+    def test_switch_routes(self):
+        w = self.launch("error", True, False)
+        before = self.values.copy(), self.menus.copy()
+        def route(name):
+            w.routes.setCurrentIndex(w.routes.findData(name))
+            self.assertEqual(w.prepare.text(), "Set up camera")
+        route("usb_only")
+        self.press(w.prepare)
+        self.assertEqual(self.values["movie_format"], "fhd-25-all-i")
+        route("full_raw")
+        self.press(w.rec)
+        self.assertIn("no video", w.history.toPlainText())
+        self.assertEqual(w.setup.route, "full_raw")
+        route("usb_only")
+        self.press(w.prepare)
+        route("full_raw")
+        self.press(w.prepare)
+        route("usb_only")
+        with patch.object(Take, "run", return_value={}) as run, patch.object(w, "saved"):
+            self.press(w.rec)
+            run.assert_called_once()
+        self.assertEqual(w.setup.route, "usb_only")
+        self.assertEqual(self.writes.count("liveview_enable"), 1)
+        self.assertNotIn("liveview_disable", self.writes)
+        self.press(w.prepare)
+        self.assertEqual((self.values, self.menus), before)
+
+    def test_full_raw_start_failure(self):
+        w = self.launch("error", True, False)
+        with patch("gui.full_raw.FullRaw.start", side_effect=OSError("cannot launch")):
+            self.press(w.rec)
+        self.assertIn("cannot launch", w.history.toPlainText())
+        self.assertIsNot(w.session, self.before)
+        self.assertIs(w.setup.s, w.session)
+
+    def test_full_raw_already_ready(self):
+        w = self.launch("error", True, False)
+        self.values.update(mode="video", liveview="on", iso="400")
+        self.menus.update({"RAW video": 1, "RAW card": 3, "Two-card RAW": 0, "Pre-record": 0})
+        self.press(w.rec)
+        self.assertIn("no video", w.history.toPlainText())
+        self.press(w.connection)
+        self.assertFalse(self.writes)
+
+    def test_full_raw_read_only(self):
+        w = self.launch("error", True, False)
+        w.profile.setCurrentIndex(w.profile.findData("read-only"))
+        w.record()
+        self.wait(lambda: w.session and not w.job)
+        self.assertIn("no video", w.history.toPlainText())
+        self.assertFalse(self.writes)
+        self.assertIsNone(w.setup)
 
     def test_two_takes(self):
         w = self.launch("two", True)
