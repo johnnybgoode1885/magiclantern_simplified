@@ -2,6 +2,12 @@
 
 ## Unreleased 5D4 1.3.3 work
 
+### 2026-12-28
+
+- Add an experimental electronic shutter to Night Sight on the 5D4. It
+  saves 2 to 100 RAW shots for merging on the PC. Use a tripod. Mechanical
+  can merge in the camera or save the CR2 list for the PC.
+
 ### 2026-12-26
 
 The complete package with these changes has not been tested on a camera.
