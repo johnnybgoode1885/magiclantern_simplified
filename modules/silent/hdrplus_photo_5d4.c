@@ -15,6 +15,8 @@ enum { HDRPLUS_PHOTO_WIDTH = 6720, HDRPLUS_PHOTO_HEIGHT = 4480, HDRPLUS_IO = 655
 #include "burst/hdrplus_control.h"
 int hdrplus_first_number = 1;
 #else
+#define night_space(path, bytes) get_card_free_bytes(get_shooting_card(), bytes)
+#define night_written(path, bytes) ((void)0)
 static int hdrplus_first_number = 1;
 static volatile int hdrplus_running;
 static volatile int hdrplus_cancelled;
@@ -106,7 +108,7 @@ static void hdrplus_photo_task(void *context)
     const uint32_t bytes = CR2_DNG_DATA + HDRPLUS_PHOTO_WIDTH * HDRPLUS_PHOTO_HEIGHT * 2u;
     uint64_t space;
     if (photo_stopped() || is_file(job->final) || is_file(job->temp) ||
-        !get_card_free_bytes(get_shooting_card(), &space) || space < 2ull * bytes + (64u << 20) ||
+        !night_space(job->final, &space) || space < 2ull * bytes + (64u << 20) ||
         !photo_open(&job->a, &job->ref, job->first) || !photo_open(&job->b, &job->donor, job->second) ||
         !cr2_photo_info(&job->ref, &job->dng.photo) || !cr2_photo_info(&job->donor, &donor) ||
         !cr2_same_exposure(&job->dng.photo, &donor) || job->dng.photo.model != 0x80000349 ||
@@ -156,7 +158,10 @@ static void hdrplus_photo_task(void *context)
          * destination behind even though it was absent before publication. */
         if (FIO_RenameFile(job->temp, job->final) == 0 &&
             FIO_GetFileSize(job->final, &length) == 0 && length == bytes)
+        {
+            night_written(job->final, length);
             ok = 1;
+        }
         else
             FIO_RemoveFile(job->final);
     }

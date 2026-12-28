@@ -237,6 +237,7 @@ static const char *quick_run(struct quick *k)
     if (FIO_GetFileSize(job->final, &length) != 0 ||
         length != HDRPLUS_DNG_DATA + q->photo.width * q->photo.height * 2)
         return "HDR+: save failed";
+    night_written(job->final, length);
     job->final_made = 0;
     return NULL;
 }
@@ -245,7 +246,7 @@ static const char *quick_run(struct quick *k)
 static const char *quick_merge(struct photo_job *job)
 {
     uint64_t space;
-    if (!get_card_free_bytes(get_shooting_card(), &space) || space < 2 * (63u << 20))
+    if (!night_space(job->final, &space) || space < 2 * (63u << 20))
         return "HDR+: not enough card space";
     struct quick *k = malloc(sizeof(*k));
     if (!k) return "HDR+: not enough memory";

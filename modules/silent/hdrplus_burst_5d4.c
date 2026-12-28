@@ -1,6 +1,7 @@
 /* HDR+ and Night Sight for the 5D4: merge the last handheld burst of Canon
  * CR2s on the card to one RAW DNG. Runs after the shots, from the originals.
- * Only the explicit Q action can request new exposures. */
+ * Only Shoot Night Sight can request new exposures. Its electronic shutter
+ * reads the sensor in movie Live View and never releases the mechanical one. */
 #include <dryos.h>
 #include <exmem.h>
 #include <fileprefix.h>
@@ -15,6 +16,9 @@
 #include <propvalues.h>
 #include <tasks.h>
 #include <timer.h>
+#include <raw.h>
+#include <powersave.h>
+#include <bmp.h>
 #include "hdrplus_session.h"
 #include "hdrplus_quick.h"
 #include "hdrplus_control.h"
@@ -29,7 +33,8 @@ enum
     HDRPLUS_SKIP = 100,       /* newer photos and clips passed over */
     HDRPLUS_SPARE = 24 << 20,   /* photo memory left for Canon */
 };
-extern int hdrplus_shots, hdrplus_method;        /* saved, see silent.c */
+extern int hdrplus_shots, hdrplus_method, hdrplus_later, hdrplus_shutter;    /* saved, see silent_5d4.c */
+enum { SHUTTER_ELECTRONIC, SHUTTER_MECHANICAL };
 enum { METHOD_QUICK, METHOD_CAREFUL };
 static int brighten = 1;
 volatile int hdrplus_running;
@@ -47,6 +52,12 @@ struct photo_job
     unsigned tv, av, iso;
     unsigned most;
     unsigned count;
+    unsigned shot;                          /* released, only for a new capture */
+    int start;                              /* clock at the first release */
+    int when[HQ_SHOTS];                     /* ms after the first release */
+    int up[HQ_SHOTS];                       /* when the button read as up again, -1 for never */
+    int enough;                             /* a half-press ended the series */
+    int later;                              /* leave the merge to the PC */
     struct photo_strip strip[HQ_SHOTS];     /* the newest shot first */
     struct cr2_photo first;                 /* the oldest */
     struct hs_session session;
@@ -72,12 +83,14 @@ static unsigned photo_most(void)
 static unsigned photo_expected(void)
 {
     const unsigned n = photo_most();
-    return hdrplus_method == METHOD_QUICK ? (61 * n + 20) / 50 : 74 + 43 * n;
+    return hdrplus_method == METHOD_QUICK ? (57 * n + 25) / 50 : 74 + 43 * n;
 }
+
+#include "hdrplus_button.h"
 
 static int photo_stopped(void)
 {
-    if (night_active && (lv || get_halfshutter_pressed())) hdrplus_cancelled = 1;
+    if (night_active && (lv || (night_active == 1 && night_pressed()))) hdrplus_cancelled = 1;
     return hdrplus_cancelled || hdrplus_closing || ml_shutdown_requested || RECORDING || is_movie_mode();
 }
 
@@ -193,6 +206,7 @@ static int photo_prefix_valid(const char *prefix)
 }
 
 static int photo_start(int method, unsigned shots, int capture);
+#include "hdrplus_electronic.h"
 #include "hdrplus_capture.h"
 
 /* Walk back from the newest file while shots belong together. */
@@ -303,7 +317,7 @@ static const char *photo_merge(struct photo_job *job)
         /* Exact, confirmed exposures only. Never search backward on failure. */
         const char *problem = night_capture(job);
         if (photo_stopped()) return "Night Sight: cancelled";
-        return problem ? problem : quick_merge(job);
+        return problem || job->later ? problem : quick_merge(job);
     }
     photo_find_prefix(job);
     /* Single photos may follow the burst. */
@@ -321,7 +335,7 @@ static const char *photo_merge(struct photo_job *job)
 
     uint64_t space;
     /* One 63 MB scratch file per shot, and room to publish the result. */
-    if (!get_card_free_bytes(get_shooting_card(), &space) ||
+    if (!night_space(job->final, &space) ||
         space < (uint64_t)(job->count + 3) * (63u << 20))
         return "HDR+: not enough card space";
 
@@ -392,6 +406,7 @@ static const char *photo_merge(struct photo_job *job)
     uint32_t length;
     if (FIO_GetFileSize(job->final, &length) != 0 || length != bytes)
         return "HDR+: save failed";
+    night_written(job->final, length);
     job->final_made = 0;
     return NULL;
 }
@@ -469,6 +484,7 @@ static const char *photo_finish(struct photo_job *job)
     FIO_CloseFile(job->picture_file);
     if (!ok || photo_stopped() || FIO_GetFileSize(job->picture, &length) != 0 || length < 65536)
         return photo_stopped() ? "JPEG cancelled" : "could not write the JPEG";
+    night_written(job->picture, length);
     job->picture_made = 0;
     return NULL;
 }
@@ -490,6 +506,9 @@ static void hdrplus_photo_task(void *context)
     {
         if (problem)
             NotifyBox(5000, "%s", problem);
+        else if (job->later)
+            NotifyBox(8000, "Night Sight: %d shots kept for the PC\n%s", job->count,
+                      job->final + strlen(job->dir) + 1);
         else
         {
             const int quick = job->method == METHOD_QUICK;
@@ -554,6 +573,7 @@ static int photo_start(int method, unsigned shots, int capture)
     if (capture)
     {
         job->card = card;
+        job->later = hdrplus_later;
         job->tv = lens_info.raw_shutter;
         job->av = lens_info.raw_aperture;
         job->iso = lens_info.raw_iso;
@@ -574,7 +594,8 @@ static int photo_start(int method, unsigned shots, int capture)
 }
 
 /* For the menu and for other modules, such as mcpusb. on = 1: merge the last
- * burst, returns 1 if started. on = 0: cancel, returns 1 if one was running. */
+ * burst, returns 1 if started. on = 0: cancel, returns 1 if one was running.
+ * on = 2: shoot Night Sight as set in the menu, returns 1 if started. */
 int hdrplus_run(int on)
 {
     if (!on)
@@ -582,6 +603,8 @@ int hdrplus_run(int on)
         hdrplus_cancelled = 1;
         return hdrplus_running;
     }
+    if (on == 2)
+        return is_camera("5D4", "1.3.3") && !(hdrplus_shutter == SHUTTER_MECHANICAL ? night_begin(1) : electronic_begin());
     const int method = hdrplus_method;
     const int shots = hdrplus_shots;
     if (!is_camera("5D4", "1.3.3") || method < METHOD_QUICK || method > METHOD_CAREFUL ||
@@ -610,33 +633,63 @@ static MENU_UPDATE_FUNC(hdrplus_photo_start_display)
 
 static MENU_UPDATE_FUNC(hdrplus_shots_display)
 {
-    const unsigned s = photo_expected(), shots = photo_most();
+    /* Careful limits merges of existing photos, never the requested series. */
+    const unsigned shots = hdrplus_shots;
+    if (shots != photo_most())
+    {
+        MENU_SET_VALUE("%d (Careful merges %d)", shots, photo_most());
+        return;
+    }
+    const unsigned s = photo_expected();
     if (s < 100)
         MENU_SET_VALUE("%d, about %d s", shots, s);
     else
         MENU_SET_VALUE("%d, about %d min", shots, (s + 30) / 60);
 }
 
+static MENU_UPDATE_FUNC(night_display)
+{
+    if (hdrplus_shutter == SHUTTER_MECHANICAL) return;
+    const char *why = electronic_blocked();
+    if (why) MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "To shoot: %s.", why);
+}
+
+static MENU_UPDATE_FUNC(night_later_display)
+{
+    if (hdrplus_shutter == SHUTTER_MECHANICAL) return;
+    MENU_SET_VALUE("Merge later on PC");
+    MENU_SET_WARNING(MENU_WARN_INFO, "The electronic shutter always leaves the merge to the PC.");
+}
+
 static struct menu_entry hdrplus_photo_menu[] = {
     {
         .name = "HDR+ / Night Sight",
         .select = menu_open_submenu,
-        .depends_on = DEP_PHOTO_MODE,
         .help = "Merge the last handheld burst to one clean RAW photo.",
         .help2 = "Hold the shutter in continuous drive, RAW, manual exposure.",
         .children = (struct menu_entry[]) {
             { .name = "Merge last burst", .select = hdrplus_photo_start,
-              .update = hdrplus_photo_start_display, .icon_type = IT_ACTION,
+              .update = hdrplus_photo_start_display, .depends_on = DEP_PHOTO_MODE, .icon_type = IT_ACTION,
               .help = "Creates HDR_number.DNG. Your original photos are kept.",
               .help2 = "Keep the camera on. Select again to cancel." },
             { .name = "Shoot Night Sight", .select = night_help, .select_Q = night_start,
-              .icon_type = IT_ACTION,
-              .help = "Q: shoot 2-8 full RAWs, then Quick merge with brightening.",
-              .help2 = "M, fixed ISO, Single, MF, LV off. Half-press to cancel." },
+              .update = night_display, .icon_type = IT_ACTION,
+              .help = "Q: start on a steady support. Hold half-press to stop.",
+              .help2 = "Electronic: turn Movie Servo AF off. Use MF or focus first." },
+            { .name = "Shutter", .priv = &hdrplus_shutter, .max = 1,
+              .choices = CHOICES("Electronic", "Mechanical"),
+              .help = "Electronic: movie mode, 4K 25p, Live View, fixed ISO.\n"
+                      "Mechanical: uses the camera shutter for every shot.",
+              .help2 = "Electronic: set shutter time by hand. Photo quality RAW.\n"
+                       "Mechanical: M, fixed ISO, Single, MF, RAW, Live View off." },
+            { .name = "After shooting", .priv = &hdrplus_later, .update = night_later_display, .max = 1,
+              .choices = CHOICES("Merge in camera", "Merge later on PC"),
+              .help = "Mechanical: merge in camera or keep CR2s for the PC.",
+              .help2 = "Electronic: merge the MLV on the PC." },
             { .name = "Shots", .priv = &hdrplus_shots, .min = 2, .max = HQ_SHOTS,
               .update = hdrplus_shots_display,
-              .help = "The last shots of the burst to merge, and how long that takes.",
-              .help2 = "4 to 8 suit most scenes. More give a cleaner picture in the dark." },
+              .help = "Night Sight takes 2 to 100 shots. Time is for merging.",
+              .help2 = "Electronic needs about 55 MB per shot." },
             { .name = "Method", .priv = &hdrplus_method, .max = 1, .choices = CHOICES("Quick", "Careful"),
               .help = "Quick: seconds a shot, saves a full size DNG.",
               .help2 = "Careful: a little cleaner, saves a DNG and a JPG, up to 16 shots." },
@@ -663,6 +716,7 @@ void hdrplus_photo_stop(void)
 {
     hdrplus_closing = 1;
     hdrplus_cancelled = 1;
-    for (unsigned i = 0; hdrplus_running && i < 100; i++)
+    /* An electronic series puts Canon's Live View back first. */
+    for (unsigned i = 0; hdrplus_running && i < (electronic_active ? 600 : 100); i++)
         msleep(20);
 }
