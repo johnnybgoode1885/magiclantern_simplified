@@ -119,3 +119,14 @@ syntax: regexp
 
 # Locally relocated camera firmware
 /src/h264_depth_blob_5d4.h
+
+# Standalone camera research belongs outside the firmware repository.
+/modules/*probe/
+/modules/photograin_menu/
+/modules/photograin_write/
+/modules/crop_log/
+/modules/crop_exp/
+/modules/usbhclk/
+/modules/dprawlog/
+/modules/hfrlog/
+/modules/mcphello/
