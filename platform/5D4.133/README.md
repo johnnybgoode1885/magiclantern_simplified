@@ -1,8 +1,10 @@
 # Canon EOS 5D Mark IV 1.3.3 experimental port
 
 This port targets Canon firmware **1.3.3**. Other firmware revisions are not
-supported by its hardcoded interfaces. See the [changelog](../../CHANGELOG.md)
-and [Python tools guide](../../tools/5D4_TOOLS.md).
+supported by its hardcoded interfaces. See the [feature overview](FEATURES.md),
+[changelog](../../CHANGELOG.md) and [Python tools guide](../../tools/5D4_TOOLS.md).
+
+See [release packaging and source distribution](RELEASE.md).
 
 See [RAW benchmarks](../../tools/5D4_RAWBENCH.md) for profiling, storage
 sweeps, USB test takes, log analysis and buffer simulation.

@@ -70,4 +70,3 @@ No wider geometry, compression, audio or automatic fallback is enabled.
 
 A separate usbbnch synthetic --wide10 test measures the transport budget
 of a 4960 x 2616 packed 10-bit crop. It does not change this RAW12 sender.
-
