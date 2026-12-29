@@ -208,8 +208,12 @@ $(ML_PLATFORM_TARGETS): %: $(BUILD_DIR)/platform_modules_complete | $(BUILD_DIR)
 	$(CP) $(subst /cam_complete,/magiclantern.zip,$*) $(BUILD_DIR)/magiclantern.$(BUILD_DATE).$(subst /build/cam_complete,,$*).zip
 
 $(BUILD_DIR)/magiclantern.zip: zip_contents | $(BUILD_DIR)
+ifeq ($(MODEL),5D4)
+	$(PYTHON3) -B package.py $@ $(ENABLED_MODULES)
+else
 	cd $(BUILD_DIR)/zip; zip -z ../../$@.tmp < ../../$(SRC_DIR)/zip.txt  -r .
 	$(MV) $@.tmp $@
+endif
 
 # Create the directory structure of the output dir
 ifeq ($(IS_PLATFORM_LEVEL_BUILD), true)
@@ -606,6 +610,11 @@ $(BUILD_DIR)/reboot.o: $(SRC_DIR)/reboot.c $(BUILD_DIR)/version.bin $(BUILD_DIR)
 # "build if there are any changes to source since the last build,
 # or build if we can't tell (e.g. no version.bin from last build?)"
 # Could use something like the tcc_status target?
+BUILD_USER = `whoami`@`hostname`
+ifeq ($(MODEL),5D4)
+BUILD_USER = 5D4
+endif
+
 $(BUILD_DIR)/version.bin: FORCE | $(BUILD_DIR)
 	@echo '' > $@.tmp
 	@echo '' >> $@.tmp
@@ -615,7 +624,7 @@ $(BUILD_DIR)/version.bin: FORCE | $(BUILD_DIR)
 	@printf 'Commit: ' >> $@.tmp
 	$(BUILD_TOOLS_DIR)/git_summary.py >> $@.tmp
 	@echo '' >> $@.tmp
-	@echo 'Built on : '`date -u "+%Y-%m-%d %H:%M:%S"`' by '`whoami`@`hostname` >> $@.tmp
+	@echo 'Built on : '`date -u "+%Y-%m-%d %H:%M:%S"`' by '$(BUILD_USER) >> $@.tmp
 	@echo '' >> $@.tmp
 	$(MV) $@.tmp $@
 
@@ -625,7 +634,7 @@ $(BUILD_DIR)/version.c: FORCE | $(BUILD_DIR)
 	$(BUILD_TOOLS_DIR)/git_summary.py >> $(BUILD_DIR)/version.tmp
 	@echo '";' >> $(BUILD_DIR)/version.tmp
 	@echo 'const char build_date[] ="'`$(DATE) "+%Y-%m-%d %H:%M:%S %Z"`'";' >> $(BUILD_DIR)/version.tmp
-	@echo 'const char build_user[] = "'`whoami`@`hostname`'";'  >> $(BUILD_DIR)/version.tmp
+	@echo 'const char build_user[] = "'$(BUILD_USER)'";'  >> $(BUILD_DIR)/version.tmp
 	mv $(BUILD_DIR)/version.tmp $@
 
 $(BUILD_DIR)/xor_chk: $(BUILD_TOOLS_DIR)/xor_chk.c | $(BUILD_DIR)

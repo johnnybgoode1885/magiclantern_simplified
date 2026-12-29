@@ -197,7 +197,9 @@ if len(last_change_info):
 build_date = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC")
 
 # echo called from python in Windows behaves differently, better to avoid it.
-if sys.platform == 'win32':
+if os.environ.get('ML_RELEASE_5D4') == '1':
+    build_user = '5D4'
+elif sys.platform == 'win32':
     build_user = run('whoami').replace("\n", "") + "@" + run('hostname').replace("\n", "")
 else:
     build_user = run("echo `whoami`@`hostname`")

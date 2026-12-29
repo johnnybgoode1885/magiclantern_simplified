@@ -69,8 +69,6 @@ endif
 $(BUILD_DIR)/mjpeg_size_shim.o: mjpeg_size_shim.S | $(BUILD_DIR)
 	$(CC) -march=armv7-r -marm -c -o $@ $<
 
-# Include the separate Filmlook data and license notices in the card image.
-zip_contents::
-	mkdir -p $(ZIP_DIR)/ML/data $(ZIP_DIR)/ML/NOTICE
-	$(PYTHON3) -B -c "import sys; sys.path.insert(0,'../../modules/filmlook'); import pack; open('$(ZIP_DIR)/ML/data/FILM.LUT','wb').write(pack.card_data())"
-	$(CP) ../../modules/filmlook/licenses/*.txt ../../modules/filmlook/SOURCES.md $(ZIP_DIR)/ML/NOTICE/
+.PHONY: release
+release:
+	$(PYTHON3) -B release.py
